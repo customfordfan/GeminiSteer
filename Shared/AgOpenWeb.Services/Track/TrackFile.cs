@@ -62,7 +62,19 @@ public static class TrackFile
     /// </summary>
     public static void MigrateCurveTrack(Models.Track.Track track)
     {
-        if (track == null || !track.IsCurve || track.Points.Count < 3)
+        if (track == null || !track.IsCurve || track.Points.Count < 2)
+            return;
+
+        if (track.IsRow)
+        {
+            track.IsClosed = false;
+            track.NoPassOffset = true;
+            track.NudgeDistance = 0;
+            track.Points = Models.Guidance.CurveProcessing.CalculateHeadings(track.Points);
+            return;
+        }
+
+        if (track.Points.Count < 3)
             return;
 
         // Closed loop if the first and last points coincide.

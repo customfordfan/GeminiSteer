@@ -12,6 +12,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Guidance;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
 using AgOpenWeb.Models.Timing;
@@ -133,6 +134,7 @@ public sealed class GpsPipelineService : IGpsPipelineService
     private int _cycleCounter;
 
     private readonly IPositionEstimator? _positionEstimator;
+    private readonly IPassiveImplementSteerService? _passiveImplementSteerService;
 
     public GpsPipelineService(
         IGpsService gpsService,
@@ -149,7 +151,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
         ILogger<GpsPipelineService> logger,
         ConfigurationStore configStore,
         IPositionEstimator? positionEstimator = null,
-        TurnPlannerService? turnPlanner = null)
+        TurnPlannerService? turnPlanner = null,
+        IPassiveImplementSteerService? passiveImplementSteerService = null)
     {
         _gpsService = gpsService;
         _toolPositionService = toolPositionService;
@@ -157,7 +160,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
         _coverageMapService = coverageMapService;
         _isPointCovered = coverageMapService.IsPointCovered;
         _autoSteerService = autoSteerService;
-        _guidance = new GuidanceStep(configStore, trackGuidanceService, youTurnGuidanceService, autoSteerService, logger);
+        _passiveImplementSteerService = passiveImplementSteerService;
+        _guidance = new GuidanceStep(configStore, trackGuidanceService, youTurnGuidanceService, autoSteerService, logger, passiveImplementSteerService);
         // The search planner is given only when it is switched on (BackendServices registers it then).
         _uTurnStep = new UTurnStep(youTurnStateMachine, audioService, configStore, _isPointCovered, logger,
             turnPlanner is null ? null : new UTurnPlannerLink(turnPlanner, configStore, _isPointCovered));
@@ -209,6 +213,11 @@ public sealed class GpsPipelineService : IGpsPipelineService
 
     public void SetActiveTrack(Models.Track.Track? track, int passNumber, double nudgeOffset)
     {
+        if (track is { IsRow: true })
+        {
+            passNumber = 0;
+            nudgeOffset = 0;
+        }
         lock (_stateLock)
         {
             _activeTrack = track;
@@ -420,6 +429,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
         }
     }
     private volatile bool _synchronousMode;
+    private long _lastUiCycleTicks;
+    private bool _lastDispatchedAutoSteerEngaged;
 
     // #169 stall diagnostics (see OnGpsDataUpdated).
     private static readonly TimeSpan StallLogThreshold = TimeSpan.FromSeconds(1);
@@ -648,6 +659,10 @@ public sealed class GpsPipelineService : IGpsPipelineService
         TurnLines(track, boundary, headlandOn, ref headlandLine, ref headlandCalculatedWidth,
             out bool noPassOffset, out List<Vec3>? turnLine, out List<Vec3>? workHeadland);
 
+        // Individual finite rows exclude U-turns (#954): end-of-row always disengages AutoSteer.
+        if (track is { IsRow: true })
+            youTurnEnabled = false;
+
         _uTurnStep.Mirror(youTurnEnabled, nextUTurnDirectionOverride);
         bool isYouTurnTriggered = _uTurnStep.IsTriggered;
         bool isInYouTurn = _uTurnStep.IsExecuting;
@@ -671,6 +686,18 @@ public sealed class GpsPipelineService : IGpsPipelineService
         _sectionControlService.IsReversing = _poseStep.IsReverse; // Auto sections off in reverse (#173)
 
         // ── Step 6: the pose to the estimator ────────────────────────────
+        _passiveImplementSteerService?.UpdateCycle(
+            data,
+            pos,
+            headingPlane,
+            antennaE,
+            antennaN,
+            headingRad,
+            _poseStep.Roll,
+            driftE,
+            driftN,
+            _poseStep.IsReverse,
+            autoSteerEngaged);
         PublishPose(data, pos, driftedEasting, driftedNorthing, headingRad);
 
         // ── Step 7: the U-turn (UTurnStep), before the guidance: completing a turn moves the pass ──
@@ -715,6 +742,20 @@ public sealed class GpsPipelineService : IGpsPipelineService
         var hitchPos = _toolPositionService.HitchPosition;
         double toolHeading = _toolPositionService.ToolHeading;
         bool isToolReady = _toolPositionService.IsToolPositionReady;
+        if (_passiveImplementSteerService != null &&
+            config.Tool.IsPassiveSteerEnabled &&
+            _passiveImplementSteerService.CurrentEstimatorSnapshot is { IsValid: true } implSnap)
+        {
+            var implCfg = _passiveImplementSteerService.ChainConfig;
+            double centerE = implSnap.WorkingPointE - Math.Cos(implSnap.WorkingPointHeadingRad) * implCfg.ImplementOffset;
+            double centerN = implSnap.WorkingPointN + Math.Sin(implSnap.WorkingPointHeadingRad) * implCfg.ImplementOffset;
+            toolPos = new Vec3(centerE, centerN, implSnap.WorkingPointHeadingRad);
+            toolHeading = implSnap.WorkingPointHeadingRad;
+            var (hE, hN) = ImplementJointGeometry.GetTractorHitchPosition(
+                implCfg, implSnap.TractorAxleE, implSnap.TractorAxleN, implSnap.TractorHeadingRad);
+            hitchPos = new Vec3(hE, hN, implSnap.TractorHeadingRad);
+            isToolReady = true;
+        }
         double toolWidth = config.ActualToolWidth;
 
 
@@ -891,7 +932,33 @@ public sealed class GpsPipelineService : IGpsPipelineService
             YouTurnNotice = youTurnTickEffects is { TellOperator: true } ? youTurnTickEffects.StatusMessage : null,
         };
 
-        CycleCompleted?.Invoke(result);
+        bool shouldDispatchUi = SynchronousMode;
+        if (!shouldDispatchUi)
+        {
+            long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+            double elapsedUi = _lastUiCycleTicks > 0
+                ? (nowTicks - _lastUiCycleTicks) / (double)System.Diagnostics.Stopwatch.Frequency
+                : 1.0;
+
+            // Always dispatch immediately if AutoSteer engaged state changed, or disengaged, or there's a status message
+            bool stateChanged = autoSteerDisengaged
+                                || (autoSteerEngaged != _lastDispatchedAutoSteerEngaged)
+                                || result.StatusMessage != null
+                                || result.FarFromFieldWarning != null;
+
+            // Decimate normal continuous UI updates to ~15 Hz (interval >= 66 ms)
+            if (stateChanged || elapsedUi >= 0.066)
+            {
+                shouldDispatchUi = true;
+                _lastUiCycleTicks = nowTicks;
+                _lastDispatchedAutoSteerEngaged = autoSteerEngaged;
+            }
+        }
+
+        if (shouldDispatchUi)
+        {
+            CycleCompleted?.Invoke(result);
+        }
 
         if (perfGps)
         {
@@ -930,7 +997,7 @@ public sealed class GpsPipelineService : IGpsPipelineService
         // (below) so it stays where you put it — it starts on the boundary (pass 0, seeded from
         // NudgeDistance) instead of jumping to the pass nearest a parked tractor. Laterals,
         // nudges and U-turns still change the pass normally; we don't pin it here.
-        noPassOffset = track != null && track.NoPassOffset;
+        noPassOffset = track != null && (track.NoPassOffset || track.IsRow);
 
         // No-headland workflow: substitute the outer-boundary TURN LINE for the
         // missing headland line — the AgOpen model (CTurn.BuildTurnLines): the
@@ -980,12 +1047,15 @@ public sealed class GpsPipelineService : IGpsPipelineService
             // ImuValid only says the IMU *heading* is usable; a $PAOGI fix leaves it
             // false (the antenna heading needs no fusion) but still carries the dual roll.
             bool hasAttitude = data.ImuValid || data.HasDualHeading;
-            // The sentence's yaw rate field is not used: the estimator derives the rate
-            // from the heading change (a zero here asks for that). What the field holds
-            // depends on the firmware, a $PAOGI has no "no IMU" marker for it, and
-            // AgOpenGPS only displays it. A board sending -103.8 deg/s while parked swung
-            // the predicted heading 10 degrees and back at every fix.
-            const double yawRateRadPerSec = 0.0;
+            // Use real IMU yaw rate when valid and within physical bounds, rejecting
+            // the known Teensy disconnected sentinel (-103.8 deg/s) and wild spikes.
+            // When invalid or sentinel, passing 0.0 signals PositionEstimator to derive
+            // yaw rate smoothly from heading deltas.
+            double yawRateRadPerSec = (data.ImuValid
+                                      && Math.Abs(data.ImuYawRate - (-103.8)) > 0.1
+                                      && Math.Abs(data.ImuYawRate) < 120.0)
+                ? data.ImuYawRate * Math.PI / 180.0
+                : 0.0;
             double rollRad = hasAttitude
                 ? _poseStep.Roll * Math.PI / 180.0
                 : 0.0;
@@ -1128,6 +1198,9 @@ public sealed class GpsPipelineService : IGpsPipelineService
     /// <summary>Why AutoSteer went off at the end of an open curve (AgOpenGPS gsGuidanceStopped, gsPastEndOfCurve).</summary>
     public const string PastEndOfCurveReason = "AutoSteer disengaged - past end of curve";
     public const string RecordedPathEndReason = "AutoSteer disengaged - end of the recorded path";
+    public const string RowEndReason = "AutoSteer disengaged - end of row";
+    public const string RowCaptureLostReason = "AutoSteer disengaged - lost row capture";
+    public const string RowReverseReason = "AutoSteer disengaged - reversing on row";
 
     /// <summary>The lift byte for a tool at this pose (HeadlandStep), reversing as the cycle last saw it.</summary>
     private byte ComputeHydLiftState(Vec3 toolPosition, double toolHeading, double speed, List<Vec3>? headlandLine,

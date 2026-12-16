@@ -106,10 +106,25 @@ public class GpsPipelinePositionEstimatorTests
         Assert.That(snap!.SpeedMps, Is.EqualTo(5.0).Within(1e-9));
         Assert.That(snap.Heading, Is.EqualTo(Math.PI / 2).Within(1e-6),
             "Heading should be in radians (90° → π/2)");
-        Assert.That(snap.YawRateRadPerSec, Is.EqualTo(0),
-            "the sentence's yaw rate is not used for prediction");
+        Assert.That(snap.YawRateRadPerSec, Is.EqualTo(12 * Math.PI / 180).Within(1e-6),
+            "Valid IMU yaw rate is passed to estimator in radians/sec");
         Assert.That(snap.Roll, Is.EqualTo(1.5 * Math.PI / 180).Within(1e-6),
             "Roll should be in radians (1.5° converted)");
+    }
+
+    [Test]
+    public void OnGpsCycle_SentinelYawRate_PublishesZeroYawRate()
+    {
+        // Disconnected Teensy IMU sentinel (-103.8 deg/s) must be rejected even if ImuValid is true
+        _gpsService.UpdateGpsData(BuildGpsData(
+            latitude: 43.7128, longitude: -74.006,
+            heading: 90, speed: 5.0,
+            imuValid: true, imuYawRateDegPerSec: -103.8, imuRollDeg: 1.5));
+
+        var snap = _estimator.GetLatestSnapshot();
+        Assert.That(snap, Is.Not.Null);
+        Assert.That(snap!.YawRateRadPerSec, Is.EqualTo(0),
+            "Teensy disconnected sentinel -103.8 deg/s should publish 0 to signal derivation");
     }
 
     [Test]

@@ -278,6 +278,36 @@ function drawExtraGuidelinesSk(canvas) {
   }
   strokeCmdsSk(canvas, cmds, [SKP.extraGuideShadow, SKP.extraGuide]);
 }
+// Visible inactive individual finite row paths (#292 / #954), batched in one Skia path.
+function drawRowPathsSk(canvas) {
+  const rows = scene && scene.rowPaths;
+  if (!rows || !rows.length) return;
+  const cmds = [];
+  for (const r of rows) {
+    if (r && r.length >= 2) lineCmds(drawnPts(r), false, cmds);
+  }
+  if (cmds.length) strokeCmdsSk(canvas, cmds, [SKP.rowPath]);
+}
+// Synthesized cross-width AutoPath guidance passes and guess-row seams (Phase 4), batched per style.
+function drawAutoPathGuidanceSk(canvas) {
+  if (!scene) return;
+  const guess = scene.guessRowLines;
+  if (guess && guess.length) {
+    const gCmds = [];
+    for (const gl of guess) {
+      if (gl && gl.length >= 2) lineCmds(drawnPts(gl), false, gCmds);
+    }
+    if (gCmds.length) strokeCmdsSk(canvas, gCmds, [SKP.guessRow]);
+  }
+  const passes = scene.autoPathPasses;
+  if (passes && passes.length) {
+    const pCmds = [];
+    for (const pl of passes) {
+      if (pl && pl.length >= 2) lineCmds(drawnPts(pl), false, pCmds);
+    }
+    if (pCmds.length) strokeCmdsSk(canvas, pCmds, [SKP.autoPathPass]);
+  }
+}
 // Live boundary draw-on-map preview — the polygon vertices tapped on the
 // satellite imagery so far. Closed white outline + outlined dots; client-side only.
 function drawSatBoundarySk(canvas) {
@@ -575,6 +605,9 @@ function updateLineWidths() {
   SKP.extraGuide.setStrokeWidth(w(0.9)); // extra guide 0.3 × 3
   SKP.extraGuideShadow.setStrokeWidth(w(1.2));
   SKP.recPath.setStrokeWidth(2 * k); SKP.contourStrip.setStrokeWidth(2 * k);
+  SKP.rowPath.setStrokeWidth(2 * k);
+  SKP.autoPathPass.setStrokeWidth(2.5 * k);
+  SKP.guessRow.setStrokeWidth(2 * k);
 }
 // Screen & Alerts › Smoothing (AgOpenGPS isLineSmooth → GL LineSmooth): anti-aliased
 // map lines, or crisp ones when off (#110).

@@ -189,6 +189,12 @@ public partial class MainViewModel
         SnapLeftCommand = new RelayCommand(() =>
         {
             if (ManualTurnTooFast()) return; // lateral move, AgOpenGPS functionSpeedLimit (#110)
+            if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+            {
+                int delta = SelectedTrack != null && !State.Guidance.IsHeadingSameWay ? 1 : -1;
+                StepAutoPathPass(delta);
+                return;
+            }
             if (SelectedTrack == null)
             {
                 ReportFailure("No track selected");
@@ -201,6 +207,12 @@ public partial class MainViewModel
         SnapRightCommand = new RelayCommand(() =>
         {
             if (ManualTurnTooFast()) return; // lateral move, AgOpenGPS functionSpeedLimit (#110)
+            if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+            {
+                int delta = SelectedTrack != null && !State.Guidance.IsHeadingSameWay ? -1 : 1;
+                StepAutoPathPass(delta);
+                return;
+            }
             if (SelectedTrack == null)
             {
                 ReportFailure("No track selected");
@@ -254,13 +266,138 @@ public partial class MainViewModel
         {
             StartCurveRecordingCommand!.Execute(null);
             _recordingPivot = true;
+            _recordingRow = false;
             StatusMessage = "Pivot: drive part of the way round it, then Finish";
+        });
+
+        // Individual finite row path (#292 / #954): drive along the row recording canonical pivot positions,
+        // then Finish to save as a finite TrackType.Row without pass offset or boundary extension.
+        StartRowRecordingCommand = new RelayCommand(() =>
+        {
+            StartCurveRecordingCommand!.Execute(null);
+            _recordingPivot = false;
+            _recordingRow = true;
+            StatusMessage = "Row: drive along the row, then Finish";
+        });
+
+        SelectNearestRowCommand = new RelayCommand(() =>
+        {
+            var v = State.Vehicle;
+            if (_autoPathGuidance is { IsEnabled: true } apg)
+            {
+                var apMatch = apg.FindNearestPass(
+                    SavedTracks,
+                    new Vec2(v.Easting, v.Northing),
+                    v.Heading * Math.PI / 180.0,
+                    ConfigStore.Guidance.RowCaptureDistance,
+                    ConfigStore.Guidance.RowCaptureHeadingDegrees);
+                if (apMatch is not { } apFound)
+                {
+                    ReportFailure("No AutoPath pass within capture distance");
+                    return;
+                }
+                if (IsAutoSteerEngaged && !ReferenceEquals(SelectedTrack, apFound.Track))
+                    StopGuidanceOnActiveTrack("AutoPath pass changed", "Guidance stopped: AutoPath pass changed");
+                SelectedTrack = apFound.Track;
+                StatusMessage = $"Selected {apFound.Track.Name} ({apFound.DistanceMeters:F2} m)";
+                return;
+            }
+
+            var match = _rowSelectionService.FindNearestRow(
+                SavedTracks,
+                new Vec2(v.Easting, v.Northing),
+                v.Heading * Math.PI / 180.0,
+                ConfigStore.Guidance.RowCaptureDistance,
+                ConfigStore.Guidance.RowCaptureHeadingDegrees);
+            if (match is not { } found)
+            {
+                ReportFailure("No row within capture distance");
+                return;
+            }
+            SelectedTrack = found.Track;
+            StatusMessage = $"Selected {found.Track.Name} ({found.DistanceMeters:F2} m)";
+        });
+
+        StartAutoPathRecordingCommand = new RelayCommand<string?>(rowSetName =>
+        {
+            if (State.Field.ActiveField == null)
+            {
+                ReportFailure("Open a field before recording AutoPath rows");
+                return;
+            }
+            if (_autoPathRecorder.IsRecording)
+            {
+                StatusMessage = $"AutoPath recording already active ({_autoPathRecorder.ActiveRowSetName})";
+                return;
+            }
+            _autoPathRecorder.Start(rowSetName);
+            OnPropertyChanged(nameof(IsAutoPathRecording));
+            StatusMessage = $"AutoPath recording started: {_autoPathRecorder.ActiveRowSetName}";
+        });
+
+        StopAutoPathRecordingCommand = new RelayCommand(() =>
+        {
+            if (!_autoPathRecorder.IsRecording) return;
+            string setName = _autoPathRecorder.ActiveRowSetName ?? "AutoPath";
+            var flushed = _autoPathRecorder.Stop();
+            CommitAutoPathRows(flushed);
+            OnPropertyChanged(nameof(IsAutoPathRecording));
+            StatusMessage = $"AutoPath stopped: {setName} ({_autoPathRecorder.CompletedRowCount} rows)";
+        });
+
+        SetRowSetVisibleCommand = new RelayCommand<(string RowSetId, bool Visible)>(arg =>
+        {
+            if (string.IsNullOrWhiteSpace(arg.RowSetId)) return;
+            bool changed = false;
+            foreach (var t in SavedTracks)
+            {
+                if (t.IsRow && string.Equals(t.RowMeta?.RowSetId, arg.RowSetId, StringComparison.Ordinal))
+                {
+                    t.IsVisible = arg.Visible;
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                _rowSelectionService.Invalidate();
+                SaveTracksToFile();
+            }
+        });
+
+        DeleteRowSetCommand = new RelayCommand<string?>(rowSetId =>
+        {
+            if (string.IsNullOrWhiteSpace(rowSetId)) return;
+            var toRemove = SavedTracks
+                .Where(t => t.IsRow && string.Equals(t.RowMeta?.RowSetId, rowSetId, StringComparison.Ordinal))
+                .ToList();
+            if (toRemove.Count == 0) return;
+
+            if (SelectedTrack != null && toRemove.Contains(SelectedTrack))
+                SelectedTrack = null;
+            if (_autoPathGuidance is { IsEnabled: true } apg
+                && string.Equals(apg.ActiveRowSetId, rowSetId, StringComparison.Ordinal))
+            {
+                if (apg.OwnsTrack(SelectedTrack))
+                    StopGuidanceOnActiveTrack("row set deleted", "Guidance stopped: AutoPath row set deleted");
+                apg.Disable();
+            }
+            else
+            {
+                _autoPathGuidance?.Invalidate();
+            }
+            foreach (var t in toRemove)
+                SavedTracks.Remove(t);
+
+            _rowSelectionService.Invalidate();
+            SaveTracksToFile();
+            StatusMessage = $"Deleted {toRemove.Count} AutoPath rows";
         });
 
         StartCurveRecordingCommand = new RelayCommand(() =>
         {
             State.UI.CloseDialog();
             _recordingPivot = false;
+            _recordingRow = false;
             CurrentABCreationMode = ABCreationMode.Curve;
             _recordedCurvePoints.Clear();
             _lastCurvePoint = null;
@@ -302,10 +439,11 @@ public partial class MainViewModel
                     _recordedCurvePoints.Add(new Vec3(v.Easting, v.Northing, v.Heading * Math.PI / 180.0));
             }
 
-            // Need at least 3 points for a valid curve
-            if (_recordedCurvePoints.Count < 3)
+            // Need at least 2 points for a finite row, 3 points for a curve/pivot
+            int minPoints = _recordingRow ? 2 : 3;
+            if (_recordedCurvePoints.Count < minPoints)
             {
-                ReportFailure($"Need at least 3 points for a curve (have {_recordedCurvePoints.Count})");
+                ReportFailure($"Need at least {minPoints} points (have {_recordedCurvePoints.Count})");
                 return;
             }
 
@@ -314,6 +452,31 @@ public partial class MainViewModel
                 AddPivotFromRecording(); // reports a failure; the recording ends either way, as the map's does
                 _mapService.ClearRecordingPoints();
                 _recordingPivot = false;
+                CurrentABCreationMode = ABCreationMode.None;
+                _recordedCurvePoints.Clear();
+                _lastCurvePoint = null;
+                OnPropertyChanged(nameof(IsRecordingCurve));
+                OnPropertyChanged(nameof(RecordedCurvePointCount));
+                return;
+            }
+
+            if (_recordingRow)
+            {
+                var rowPoints = Models.Guidance.CurveProcessing.CalculateHeadings(_recordedCurvePoints);
+                var rowTrack = Track.FromRow(NextRowName(), rowPoints);
+                foreach (var existingTrack in SavedTracks)
+                    existingTrack.IsActive = false;
+
+                AddSavedTrack(rowTrack);
+                _rowSelectionService.Invalidate();
+                SelectedTrack = rowTrack;
+                SaveTracksToFile();
+
+                StatusMessage = $"Created row with {rowPoints.Count} points: {rowTrack.Name}";
+                _logger.LogDebug($"[Row] Created finite row track: {rowTrack.Name} with {rowPoints.Count} points");
+
+                _mapService.ClearRecordingPoints();
+                _recordingRow = false;
                 CurrentABCreationMode = ABCreationMode.None;
                 _recordedCurvePoints.Clear();
                 _lastCurvePoint = null;
@@ -850,11 +1013,17 @@ public partial class MainViewModel
 
         ToggleYouTurnCommand = new RelayCommand(() =>
         {
-            // No U-turns on a closed/polygon track — there's no field end to turn at (#421).
+            // No U-turns on a closed/polygon track or an individual finite row (#421, #954).
             if (IsActiveTrackClosed)
             {
                 IsYouTurnEnabled = false;
                 StatusMessage = "U-turns aren't available on a closed (polygon) track";
+                return;
+            }
+            if (IsActiveTrackRow)
+            {
+                IsYouTurnEnabled = false;
+                StatusMessage = "U-turns aren't available on individual row paths";
                 return;
             }
 
@@ -874,6 +1043,45 @@ public partial class MainViewModel
             // Disengage is always allowed — the user must be able to stop the
             // tractor even after the track/field has been cleared. Engagement
             // is the only path with preconditions.
+            if (!IsAutoSteerEngaged && !IsContourModeOn && _autoPathGuidance is { IsEnabled: true } apg
+                && ConfigStore.Guidance.IsAutoSelectRowEnabled
+                && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack) || SelectedTrack.IsRow))
+            {
+                var v = State.Vehicle;
+                var apMatch = apg.FindNearestPass(
+                    SavedTracks,
+                    new Vec2(v.Easting, v.Northing),
+                    v.Heading * Math.PI / 180.0,
+                    ConfigStore.Guidance.RowCaptureDistance,
+                    ConfigStore.Guidance.RowCaptureHeadingDegrees);
+                if (apMatch is not { } apFound)
+                {
+                    ReportFailure("AutoSteer not available - no AutoPath pass within capture distance");
+                    return;
+                }
+                if (!ReferenceEquals(SelectedTrack, apFound.Track))
+                    SelectedTrack = apFound.Track;
+            }
+            else if (!IsAutoSteerEngaged && !IsContourModeOn && ConfigStore.Guidance.IsAutoSelectRowEnabled
+                && (SelectedTrack == null || SelectedTrack.IsRow)
+                && SavedTracks.Any(t => t.IsRow && t.IsVisible && t.Points.Count >= 2))
+            {
+                var v = State.Vehicle;
+                var match = _rowSelectionService.FindNearestRow(
+                    SavedTracks,
+                    new Vec2(v.Easting, v.Northing),
+                    v.Heading * Math.PI / 180.0,
+                    ConfigStore.Guidance.RowCaptureDistance,
+                    ConfigStore.Guidance.RowCaptureHeadingDegrees);
+                if (match is not { } found)
+                {
+                    ReportFailure("AutoSteer not available - no row within capture distance");
+                    return;
+                }
+                if (!ReferenceEquals(SelectedTrack, found.Track))
+                    SelectedTrack = found.Track;
+            }
+
             if (!IsAutoSteerEngaged && !IsAutoSteerAvailable)
             {
                 ReportFailure("AutoSteer not available - no active track");
@@ -947,6 +1155,12 @@ public partial class MainViewModel
         {
             IsAutoTrackEnabled = false;
             IsContourModeOn = !IsContourModeOn;
+            if (IsContourModeOn && IsAutoSteerEngaged && IsActiveTrackRow)
+            {
+                ToggleAutoSteerCommand?.Execute("contour mode turned on");
+                ReportFailure("Guidance stopped - switched to contour mode");
+                return;
+            }
             if (!IsContourModeOn && IsAutoSteerEngaged)
             {
                 ToggleAutoSteerCommand?.Execute("contour mode turned off");
@@ -1479,6 +1693,12 @@ public partial class MainViewModel
     /// </summary>
     private void CycleTrack(int step)
     {
+        if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+        {
+            StepAutoPathPass(step);
+            return;
+        }
+
         if (SavedTracks.Count == 0)
         {
             ReportFailure("No tracks to cycle");
@@ -1558,6 +1778,126 @@ public partial class MainViewModel
     /// the given point, along <paramref name="headingDeg"/> (degrees true) (#335).
     /// </summary>
     private bool _recordingPivot;
+    private bool _recordingRow;
+
+    internal void SampleAutoPathSourcePass()
+    {
+        var completed = _autoPathRecorder.Sample();
+        if (completed.Count > 0)
+            CommitAutoPathRows(completed);
+    }
+
+    private void CommitAutoPathRows(IReadOnlyList<Track> rows)
+    {
+        if (rows.Count == 0) return;
+        for (int i = 0; i < rows.Count; i++)
+            AddSavedTrack(rows[i]);
+        _rowSelectionService.Invalidate();
+        _autoPathGuidance?.Invalidate();
+        SaveTracksToFile();
+    }
+
+    public void EnableAutoPathGuidance(string? rowSetId)
+    {
+        if (_autoPathGuidance == null) return;
+        if (!IsFieldOpen)
+        {
+            ReportFailure("Open a field first");
+            return;
+        }
+
+        var snap = _autoPathGuidance.Enable(SavedTracks, rowSetId);
+        if (!snap.IsEnabled || snap.Passes.Count == 0)
+        {
+            ReportFailure("No planted rows available to build AutoPath passes");
+            return;
+        }
+
+        if (IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath enabled", "Guidance stopped: switched to AutoPath passes");
+
+        var v = State.Vehicle;
+        var near = _autoPathGuidance.FindNearestPass(
+            SavedTracks,
+            new Vec2(v.Easting, v.Northing),
+            v.Heading * Math.PI / 180.0,
+            maxCaptureDistanceMeters: 1000.0,
+            maxHeadingDiffDegrees: 89.0);
+        SelectedTrack = near?.Track ?? snap.Passes[0].Track;
+        StatusMessage = $"AutoPath ready: {snap.Passes.Count} pass(es) ({snap.GuidanceRowCount} rows)";
+    }
+
+    public void DisableAutoPathGuidance()
+    {
+        if (_autoPathGuidance == null || !_autoPathGuidance.IsEnabled) return;
+        bool owned = _autoPathGuidance.OwnsTrack(SelectedTrack);
+        if (owned && IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath disabled", "Guidance stopped: AutoPath cross-width turned off");
+        _autoPathGuidance.Disable();
+        if (owned)
+            SelectedTrack = null;
+        StatusMessage = "AutoPath cross-width guidance off";
+    }
+
+    public void StepAutoPathPass(int delta)
+    {
+        if (_autoPathGuidance is not { IsEnabled: true } apg) return;
+        var next = apg.StepPass(SavedTracks, SelectedTrack, delta);
+        if (next == null)
+        {
+            ReportFailure("No AutoPath passes available");
+            return;
+        }
+        if (ReferenceEquals(next.Track, SelectedTrack)) return;
+
+        if (IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath pass changed", "Guidance stopped: AutoPath pass changed");
+        SelectedTrack = next.Track;
+        StatusMessage = $"Active pass: {next.Track.Name}";
+    }
+
+    public void FitAutoPathRowsToTool(string? rowSetId = null)
+    {
+        if (_autoPathGuidance == null) return;
+        bool wasOwned = _autoPathGuidance.OwnsTrack(SelectedTrack);
+        int rows = _autoPathGuidance.FitRowCountToToolWidth(SavedTracks, rowSetId);
+        if (_autoPathGuidance.IsEnabled && wasOwned)
+            RefreshAutoPathGuidanceAfterConfigChange();
+        StatusMessage = $"AutoPath width matched to tool: {rows} row(s)";
+    }
+
+    public void RefreshAutoPathGuidanceAfterConfigChange()
+    {
+        if (_autoPathGuidance is not { IsEnabled: true } apg) return;
+        bool wasOwned = SelectedTrack == null || apg.OwnsTrack(SelectedTrack);
+        var snap = apg.Refresh(SavedTracks);
+        if (!snap.IsEnabled || snap.Passes.Count == 0)
+        {
+            if (wasOwned) SelectedTrack = null;
+            return;
+        }
+        if (wasOwned && !apg.OwnsTrack(SelectedTrack))
+        {
+            if (IsAutoSteerEngaged)
+                StopGuidanceOnActiveTrack("AutoPath layout updated", "Guidance stopped: AutoPath pass layout changed");
+            var v = State.Vehicle;
+            var near = apg.FindNearestPass(
+                SavedTracks,
+                new Vec2(v.Easting, v.Northing),
+                v.Heading * Math.PI / 180.0,
+                maxCaptureDistanceMeters: 1000.0,
+                maxHeadingDiffDegrees: 89.0);
+            SelectedTrack = near?.Track ?? snap.Passes[0].Track;
+        }
+    }
+
+    private string NextRowName()
+    {
+        int n = 1;
+        while (SavedTracks.Any(t => string.Equals(t.Name, $"Row {n}", StringComparison.OrdinalIgnoreCase)))
+            n++;
+        return $"Row {n}";
+    }
 
     /// <summary>
     /// The drawn points with the fence between each two in a row that lie on it (within a

@@ -113,6 +113,11 @@ public static class FieldPropertyKeys
     public const string Current = "current";
     public const string Speeds = "speeds";
     public const string AutoSteer = "autoSteer";
+    public const string RowSetId = "rowSetId";
+    public const string RowSetName = "rowSetName";
+    public const string RowSpacing = "rowSpacing";
+    public const string SourcePassIndex = "sourcePassIndex";
+    public const string RowIndexInPass = "rowIndexInPass";
 }
 
 /// <summary>

@@ -363,11 +363,20 @@ public class AutoSteerService : IAutoSteerService
     internal const long ImuRollStaleMs = 1000;
 
     /// <summary>The roll a fix carries: the sentence's own, else a fresh IMU roll, else 0.</summary>
-    private double FixRoll()
+    private double FixRoll(out bool rollValid)
     {
-        if (_state.RollValid) return _state.Roll;
-        return Environment.TickCount64 - Volatile.Read(ref _imuRollAtMs) <= ImuRollStaleMs
-            ? Volatile.Read(ref _imuRoll) : 0;
+        if (_state.RollValid)
+        {
+            rollValid = true;
+            return _state.Roll;
+        }
+        if (Environment.TickCount64 - Volatile.Read(ref _imuRollAtMs) <= ImuRollStaleMs)
+        {
+            rollValid = true;
+            return Volatile.Read(ref _imuRoll);
+        }
+        rollValid = false;
+        return 0;
     }
 
     private void SetImuRoll(double rawRoll)
@@ -972,6 +981,7 @@ public class AutoSteerService : IAutoSteerService
             imuHeading = moduleHeading;
         }
 
+        double fixRoll = FixRoll(out bool rollValid);
         var gpsData = new GpsData
         {
             CurrentPosition = new Position
@@ -986,13 +996,16 @@ public class AutoSteerService : IAutoSteerService
             SatellitesInUse = _state.Satellites,
             Hdop = _state.Hdop,
             DifferentialAge = _state.DifferentialAge,
-            ImuRoll = FixRoll(),
+            ImuRoll = fixRoll,
             ImuPitch = _state.Pitch,
             ImuYawRate = _state.YawRate,
             ImuHeading = imuHeading,
             ImuValid = imuValid,
             HasDualHeading = _state.HasDualHeading,
+            RollValid = rollValid,
             SentenceType = _state.SentenceType,
+            UtcTimeOfDayMs = _state.UtcTimeOfDayMs,
+            UtcEpochMs = _state.UtcEpochMs,
             Timestamp = DateTime.UtcNow,
         };
         _gpsService.UpdateGpsData(gpsData);
@@ -1223,7 +1236,7 @@ public class AutoSteerService : IAutoSteerService
             Satellites = _state.Satellites,
             Hdop = _state.Hdop,
             DifferentialAge = _state.DifferentialAge,
-            Roll = FixRoll(),
+            Roll = FixRoll(out _),
             Pitch = _state.Pitch,
             YawRate = _state.YawRate,
             Easting = _state.Easting,

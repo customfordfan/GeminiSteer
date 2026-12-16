@@ -38,7 +38,10 @@ public enum TrackType
     RecordedPath = 128,
 
     /// <summary>Contour - contour guidance strip</summary>
-    Contour = 256
+    Contour = 256,
+
+    /// <summary>Individual finite row path - driven directly with no parallel passes, nudge, extension, or U-turn</summary>
+    Row = 512
 }
 
 /// <summary>
@@ -118,6 +121,12 @@ public class Track : INotifyPropertyChanged
     public double NudgeDistance { get; set; }
 
     /// <summary>
+    /// Optional AutoPath source-pass metadata for <see cref="TrackType.Row"/> tracks
+    /// generated during a planting or strip-till source pass.
+    /// </summary>
+    public RowMetadata? RowMeta { get; set; }
+
+    /// <summary>
     /// Set of path numbers that have been worked (driven with sections on).
     /// Used by skip-and-fill mode to find the next unworked path.
     /// </summary>
@@ -136,7 +145,12 @@ public class Track : INotifyPropertyChanged
     /// <summary>
     /// True if this is a multi-point curve (finite track).
     /// </summary>
-    public bool IsCurve => Points.Count > 2 || Type == TrackType.Curve;
+    public bool IsCurve => Points.Count > 2 || Type is TrackType.Curve or TrackType.Row;
+
+    /// <summary>
+    /// True if this is an individual finite row path (no parallel passes, no nudge, no run-on, no U-turn).
+    /// </summary>
+    public bool IsRow => Type == TrackType.Row;
 
     /// <summary>
     /// Overall heading of the track in radians.
@@ -255,6 +269,25 @@ public class Track : INotifyPropertyChanged
             Type = TrackType.Curve, // closed or not: a pivot is made by FromPivot
             Points = new List<Vec3>(points),
             IsClosed = isClosed
+        };
+    }
+
+    /// <summary>
+    /// Create an individual finite row path from a list of recorded points.
+    /// Rows are always open, driven directly (no parallel pass offset, no nudge, no U-turn).
+    /// </summary>
+    public static Track FromRow(string name, List<Vec3> points, RowMetadata? rowMeta = null)
+    {
+        return new Track
+        {
+            Name = name,
+            Type = TrackType.Row,
+            Points = new List<Vec3>(points),
+            IsClosed = false,
+            NoPassOffset = true,
+            NudgeDistance = 0,
+            IsVisible = true,
+            RowMeta = rowMeta
         };
     }
 

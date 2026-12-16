@@ -52,7 +52,7 @@ namespace AgOpenWeb.Services.Gps;
 /// </summary>
 public class GpsHeadingFusionService : IGpsHeadingFusionService
 {
-    private const int TotalFixSteps = 10;           // AgOpenGPS totalFixSteps
+    private const int TotalFixSteps = 64;           // Expanded from 10 to support 20-30+ Hz fixes
     private const double StartSpeedKmh = 1.5;       // no first heading below this (AgOpenGPS)
     private const double HalfPi = Math.PI / 2;      // AgOpenGPS uses 1.57
     /// <summary>The web slider stores the GPS share, 0–1. AgOpenGPS's slider is GPS %
@@ -83,6 +83,7 @@ public class GpsHeadingFusionService : IGpsHeadingFusionService
     private bool _isReverseWithImu;
     private bool _hasReverseFix;
     private double _reverseFixE, _reverseFixN;
+    private long _lastFuseTicks;
 
     /// <summary>Travel over which the dual heading is held against the direction moved, m.</summary>
     public const double DualCheckDistance = 2.0;
@@ -173,6 +174,18 @@ public class GpsHeadingFusionService : IGpsHeadingFusionService
                               double speedMs, double easting, double northing,
                               bool hasDualHeading)
     {
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = 0.1;
+        if (_lastFuseTicks > 0)
+        {
+            double elapsed = (nowTicks - _lastFuseTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (elapsed >= 0.005)
+            {
+                dt = Math.Clamp(elapsed, 0.005, 0.5);
+            }
+        }
+        _lastFuseTicks = nowTicks;
+
         var con = Connections;
         double speedKmh = Math.Abs(speedMs) * 3.6;
 
@@ -307,7 +320,8 @@ public class GpsHeadingFusionService : IGpsHeadingFusionService
             // Nudge the IMU offset toward GPS by the fusion weight (a slow 0.02
             // while reversing, as AgOpenGPS does).
             double w = _isReverseWithImu ? 0.02 : FusionWeight;
-            _imuGpsOffset = Wrap(_imuGpsOffset + AngleDelta(imuRad + _imuGpsOffset, _gpsHeading) * w);
+            double wScaled = 1.0 - Math.Pow(1.0 - w, dt / 0.1);
+            _imuGpsOffset = Wrap(_imuGpsOffset + AngleDelta(imuRad + _imuGpsOffset, _gpsHeading) * wScaled);
             _fixHeading = Wrap(imuRad + _imuGpsOffset);
         }
         else
@@ -318,7 +332,8 @@ public class GpsHeadingFusionService : IGpsHeadingFusionService
                 // the last one. Filter it; while the filter hasn't caught up with
                 // the latest change we can't tell yet, so hold the heading.
                 double delta = Math.Abs(AngleDelta(_gpsHeading, newHeading));
-                _filteredDelta = delta * 0.2 + _filteredDelta * 0.8;
+                double alphaDelta = 1.0 - Math.Pow(0.8, dt / 0.1);
+                _filteredDelta = delta * alphaDelta + _filteredDelta * (1.0 - alphaDelta);
                 IsChangingDirection = Math.Abs(_filteredDelta - delta) > 0.5;
                 if (IsChangingDirection)
                     return ByPass(gpsHeading, imu);   // not stored, like AgOpenGPS
@@ -424,6 +439,7 @@ public class GpsHeadingFusionService : IGpsHeadingFusionService
         _hasReverseFix = false;
         _hasCheckFix = false;
         _startFix = default;
+        _lastFuseTicks = 0;
     }
 
     /// <summary>

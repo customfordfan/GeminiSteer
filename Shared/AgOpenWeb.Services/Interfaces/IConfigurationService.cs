@@ -31,6 +31,16 @@ public interface IConfigurationService
     /// </summary>
     string ToolsDirectory { get; }
 
+    /// <summary>
+    /// Gets the directory where per-tractor-implement learned steering pairing profiles are stored.
+    /// </summary>
+    string PairingsDirectory { get; }
+
+    /// <summary>
+    /// Gets the pairing profile service for per-tractor-implement learned steering/slip models.
+    /// </summary>
+    IImplementPairingProfileService PairingProfiles { get; }
+
     #region Profile Management
 
     /// <summary>

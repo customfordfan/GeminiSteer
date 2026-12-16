@@ -189,8 +189,10 @@ function abHint() {
     case 'straight': return drawPts.length === 0 ? tr('Tap Point A') : tr('Tap Point B');
     case 'curve': return tr('Tap points ({n}) — Finish when done', { n: drawPts.length });
     case 'driveAB': return driveStep === 0 ? tr('Drive to A, then Set Point') : tr('Drive to B, then Set Point');
-    case 'recordCurve': return recPivot
+    case 'recordCurve': return recMode === 'pivot'
       ? (driveStep === 0 ? tr('Drive onto the pivot track, then Start') : tr('Drive part of the way round the pivot, then Finish'))
+      : recMode === 'row'
+      ? (driveStep === 0 ? tr('Drive to row start, then Set Point A') : tr('Drive along the row to its end, then Set Point B'))
       : (driveStep === 0 ? tr('Drive to A, then Set Point A') : tr('Drive the curve to B, then Set Point B'));
   }
   return '';
@@ -259,15 +261,15 @@ function startDriveAB() {                  // GPS: set A then B at the vehicle
   document.getElementById('draw-setpoint').textContent = tr('Set Point A');
   hintEl.classList.add('show'); setAbHint();
 }
-// A water pivot is recorded the same way: Start, drive part of the way round, Finish; the host
-// fits the circle (AgOpenGPS adds three points round it by hand).
-let recPivot = false;
-function startRecordCurve(pivot = false) { // GPS: record by driving — Set Start → Set End
-  abFlow = 'recordCurve'; driveStep = 0; curveMarks = []; _lastCurveMark = null; recPivot = pivot;
-  // Recording doesn't begin until "Set Start" (deferred track.recordCurve), so the operator
-  // can position at the curve's start first. The set-point button drives the two-step.
+// A water pivot or finite row is recorded the same way: Start/Point A, drive, Finish/Point B.
+let recMode = 'curve'; // 'curve' | 'pivot' | 'row'
+function startRecordCurve(mode = 'curve') { // GPS: record by driving — Set Start → Set End
+  abFlow = 'recordCurve'; driveStep = 0; curveMarks = []; _lastCurveMark = null;
+  recMode = mode === true ? 'pivot' : (mode || 'curve');
+  // Recording doesn't begin until "Set Start" (deferred track.recordCurve/Pivot/Row), so the operator
+  // can position at the start first. The set-point button drives the two-step.
   showAbBar(true, false, false);
-  document.getElementById('draw-setpoint').textContent = pivot ? tr('Start') : tr('Set Point A');
+  document.getElementById('draw-setpoint').textContent = recMode === 'pivot' ? tr('Start') : tr('Set Point A');
   hintEl.classList.add('show'); setAbHint();
 }
 // "Bnd. Curve" — tap point A then point B on the boundary, then pick which way round the
@@ -418,17 +420,19 @@ function abSetPoint() {                     // Set-point button — drives Drive
   } else if (abFlow === 'recordCurve') {
     if (driveStep > 1) return;              // guard a double-B while B lingers
     if (driveStep === 0) {                  // Set Point A → drop the A endpoint + begin recording
-      transport.send(recPivot ? 'track.recordPivot' : 'track.recordCurve');
-      driveStep = 1; btn.textContent = recPivot ? tr('Finish') : tr('Set Point B');
+      const recCmd = recMode === 'pivot' ? 'track.recordPivot'
+        : recMode === 'row' ? 'track.recordRow' : 'track.recordCurve';
+      transport.send(recCmd);
+      driveStep = 1; btn.textContent = recMode === 'pivot' ? tr('Finish') : tr('Set Point B');
       if (tick && tick.pose) {
-        drawPts.push(poseEdgePt());                          // labeled "A" endpoint dot (orange)
+        drawPts.push(recMode === 'row' ? { e: tick.pose.e, n: tick.pose.n } : poseEdgePt());
         _lastCurveMark = { e: tick.pose.e, n: tick.pose.n }; // seed green-dot spacing; no dot at A itself
       }
       setAbHint();
     } else {                                // Set Point B → drop the B endpoint + finish
       driveStep = 2;
-      if (tick && tick.pose) drawPts.push(poseEdgePt());    // labeled "B" endpoint dot (blue)
-      transport.send('track.finishCurve');  // host builds the curve from its recorded points
+      if (tick && tick.pose) drawPts.push(recMode === 'row' ? { e: tick.pose.e, n: tick.pose.n } : poseEdgePt());
+      transport.send('track.finishCurve');  // host builds the curve/row/pivot from its recorded points
       setTimeout(() => { if (abFlow === 'recordCurve') endAbFlow(); }, 700);   // show B a beat, then clear
     }
   }
@@ -687,9 +691,10 @@ document.getElementById('dlg-quickab').querySelectorAll('[data-qab]').forEach(b 
     transport.send('track.aPlus' + (v !== '' && isFinite(+v) ? '|' + (+v) : ''));
   }
   else if (m === 'latLonHeading' || m === 'latLonAB' || m === 'latLonPivot') openLatLonLine(m);
-  else if (m === 'recordPivot') startRecordCurve(true);
+  else if (m === 'recordPivot') startRecordCurve('pivot');
+  else if (m === 'recordRow') startRecordCurve('row');
   else if (m === 'driveAB') startDriveAB();
-  else if (m === 'recordCurve') startRecordCurve();
+  else if (m === 'recordCurve') startRecordCurve('curve');
   else if (m === 'boundaryEdge') transport.send('track.createFromBoundary');
   else if (m === 'boundaryCurve') startBoundaryCurve();
   else if (m === 'allEdges') transport.send('track.allEdges');
@@ -704,8 +709,106 @@ document.getElementById('dlg-qab-cancel').addEventListener('pointerdown', e => {
 // AgOpenGPS waits for Use; Activate on the active track turns guidance off. Delete / Swap act
 // on the highlighted row (#109).
 let trkSel = -1; // index into scene.trackList, or -1
-function openTracksManager() { trkSel = -1; renderTracksList(); openDialog('dlg-tracks'); }
+const expandedRowSets = new Set(); // rowSetIds currently expanded in Tracks Manager
+function renderRowCaptureControls() {
+  const a = config && config.autosteer;
+  if (a) {
+    const cb = document.getElementById('trk-row-auto');
+    const dist = document.getElementById('trk-row-dist');
+    const hdg = document.getElementById('trk-row-hdg');
+    const apRows = document.getElementById('trk-ap-rows');
+    const apSp = document.getElementById('trk-ap-spacing');
+    const apAlign = document.getElementById('trk-apg-align');
+    const apAvoid = document.getElementById('trk-apg-avoid');
+    const apGuess = document.getElementById('trk-apg-showguess');
+    const apShift = document.getElementById('trk-apg-shift');
+    if (cb) cb.checked = !!a.isAutoSelectRowEnabled;
+    if (dist && document.activeElement !== dist) dist.value = (a.rowCaptureDistance ?? 1.5).toFixed(2);
+    if (hdg && document.activeElement !== hdg) hdg.value = Math.round(a.rowCaptureHeadingDegrees ?? 30);
+    if (apRows && document.activeElement !== apRows) apRows.value = a.autoPathRowCount ?? 12;
+    if (apSp && document.activeElement !== apSp) apSp.value = (a.autoPathRowSpacing ?? 0.762).toFixed(3);
+    if (apAlign && document.activeElement !== apAlign) apAlign.value = String(a.autoPathAlignmentMode ?? 0);
+    if (apAvoid) apAvoid.checked = !!a.autoPathAvoidGuessRows;
+    if (apGuess) apGuess.checked = a.autoPathShowGuessRows !== false;
+    if (apShift && document.activeElement !== apShift) apShift.value = a.autoPathRowPhaseShift ?? 0;
+  }
+  const apBtn = document.getElementById('trk-ap-toggle');
+  if (apBtn) {
+    const rec = !!(scene && scene.isAutoPathRecording);
+    apBtn.textContent = rec ? tr('Stop AutoPath') : tr('Record AutoPath');
+    apBtn.style.background = rec ? '#b91c1c' : '';
+  }
+  const setSel = document.getElementById('trk-apg-set');
+  const gBtn = document.getElementById('trk-apg-toggle');
+  const gStatus = document.getElementById('trk-apg-status');
+  const gPrev = document.getElementById('trk-apg-prev');
+  const gNext = document.getElementById('trk-apg-next');
+  const rsets = (scene && scene.rowSets) || [];
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  const guiding = activeSetId.length > 0;
+  if (setSel && document.activeElement !== setSel) {
+    const prevVal = setSel.value;
+    setSel.innerHTML = '';
+    if (!rsets.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = tr('No row sets');
+      setSel.appendChild(opt);
+      setSel.disabled = true;
+    } else {
+      setSel.disabled = false;
+      for (const rs of rsets) {
+        const opt = document.createElement('option');
+        opt.value = rs.id;
+        opt.textContent = rs.name + ' (' + rs.rowCount + ')';
+        setSel.appendChild(opt);
+      }
+      if (guiding && rsets.some(r => r.id === activeSetId)) setSel.value = activeSetId;
+      else if (prevVal && rsets.some(r => r.id === prevVal)) setSel.value = prevVal;
+    }
+  }
+  if (gBtn) {
+    gBtn.disabled = !rsets.length && !guiding;
+    gBtn.textContent = guiding ? tr('Stop Guide') : tr('Guide AutoPath');
+    gBtn.style.background = guiding ? '#0284c7' : '';
+  }
+  if (gStatus) {
+    const pCnt = (scene && scene.autoPathPassCount) || 0;
+    const pNum = (scene && scene.autoPathActivePassNumber) || 0;
+    gStatus.textContent = !guiding ? tr('Off') : pNum > 0 ? tr('Pass {n}/{total}', { n: pNum, total: pCnt }) : tr('{total} passes', { total: pCnt });
+  }
+  if (gPrev) gPrev.disabled = !guiding;
+  if (gNext) gNext.disabled = !guiding;
+}
+function openTracksManager() { trkSel = -1; renderTracksList(); renderRowCaptureControls(); openDialog('dlg-tracks'); }
+function renderTrackRow(list, t, i, indented) {
+  const row = document.createElement('div');
+  row.className = 'trk-row' + (t.active ? ' active' : '') + (i === trkSel ? ' sel' : '');
+  if (indented) row.style.paddingLeft = '22px';
+  row.innerHTML =
+    '<input type="checkbox" class="trk-vis"' + (t.visible ? ' checked' : '') + '>' +
+    '<span class="trk-name"></span>' +
+    '<span class="trk-type"></span>' +
+    '<span class="trk-dot"></span>';
+  row.querySelector('.trk-name').textContent = t.name;
+  row.querySelector('.trk-type').textContent = t.type || '—';
+  row.addEventListener('pointerdown', e => {
+    if (e.target.classList.contains('trk-vis')) return;
+    e.stopPropagation();
+    trkSel = t.visible ? i : -1;
+    if (!t.visible) showToast(tr('Hidden track: tick it in Tracks to use it'));
+    else if (iHoldControl) transport.send('track.select|' + t.index);
+    renderTracksList();
+  });
+  const cb = row.querySelector('.trk-vis');
+  cb.addEventListener('change', e => {
+    e.stopPropagation();
+    transport.send('track.setVisible|' + t.index + ',' + (cb.checked ? 1 : 0));
+  });
+  list.appendChild(row);
+}
 function renderTracksList() {
+  renderRowCaptureControls();
   // Dim the guidance-affecting actions when we're not the operator. Delete/swap/activate
   // change the active line (every action needs control, #397; these are dimmed).
   for (const id of ['trk-delete', 'trk-swap', 'trk-activate', 'trk-rename'])
@@ -715,34 +818,73 @@ function renderTracksList() {
   if (trkSel >= tl.length) trkSel = -1;
   if (!tl.length) { list.innerHTML = '<div class="trk-empty">No tracks in this field</div>'; return; }
   list.innerHTML = '';
+
+  // Group AutoPath rows sharing a rowSetId under collapsible headers; keep normal tracks flat.
+  const groups = new Map();
+  const order = [];
   tl.forEach((t, i) => {
-    const row = document.createElement('div');
-    row.className = 'trk-row' + (t.active ? ' active' : '') + (i === trkSel ? ' sel' : '');
-    row.innerHTML =
-      '<input type="checkbox" class="trk-vis"' + (t.visible ? ' checked' : '') + '>' +
+    if (t.rowSetId) {
+      let g = groups.get(t.rowSetId);
+      if (!g) {
+        g = { id: t.rowSetId, name: t.rowSetName || t.rowSetId, items: [] };
+        groups.set(t.rowSetId, g);
+        order.push({ kind: 'group', group: g });
+      }
+      g.items.push({ t, i });
+    } else {
+      order.push({ kind: 'single', t, i });
+    }
+  });
+
+  for (const entry of order) {
+    if (entry.kind === 'single') {
+      renderTrackRow(list, entry.t, entry.i, false);
+      continue;
+    }
+    const g = entry.group;
+    const allVis = g.items.every(x => x.t.visible);
+    const isGuidingSet = !!(scene && scene.autoPathActiveRowSetId === g.id);
+    const anyActive = isGuidingSet || g.items.some(x => x.t.active);
+    const expanded = expandedRowSets.has(g.id);
+    const hdr = document.createElement('div');
+    hdr.className = 'trk-row' + (anyActive ? ' active' : '');
+    hdr.style.fontWeight = '600';
+    hdr.innerHTML =
+      '<input type="checkbox" class="trk-vis"' + (allVis ? ' checked' : '') + '>' +
       '<span class="trk-name"></span>' +
-      '<span class="trk-type"></span>' +
-      '<span class="trk-dot"></span>';
-    row.querySelector('.trk-name').textContent = t.name;
-    row.querySelector('.trk-type').textContent = t.type || '—';
-    // Tap row (not the checkbox) → that track becomes the active one, and stays
-    // highlighted for Delete/Swap. A hidden track can't be activated (AgOpenGPS) (#148).
-    // Checkbox → toggle visibility.
-    row.addEventListener('pointerdown', e => {
-      if (e.target.classList.contains('trk-vis')) return; // let the checkbox handle it
+      '<button class="trk-set-guide" data-t2 title="Synthesize cross-width guidance passes for this row set" style="background:' + (isGuidingSet ? '#0284c7' : 'rgba(255,255,255,0.1)') + ';border:none;border-radius:4px;color:#fff;cursor:pointer;font-size:11px;padding:2px 6px;margin-right:4px;"></button>' +
+      '<button class="trk-set-del" data-t2 title="Delete row set" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:14px;padding:0 4px;">×</button>';
+    hdr.querySelector('.trk-name').textContent = (expanded ? '▾ ' : '▸ ') + g.name + ' (' + g.items.length + ')';
+    hdr.querySelector('.trk-set-guide').textContent = isGuidingSet ? tr('Guiding') : tr('Guide');
+    hdr.addEventListener('pointerdown', e => {
+      if (e.target.classList.contains('trk-vis') || e.target.classList.contains('trk-set-del') || e.target.classList.contains('trk-set-guide')) return;
       e.stopPropagation();
-      trkSel = t.visible ? i : -1;
-      if (!t.visible) showToast(tr('Hidden track: tick it in Tracks to use it'));
-      else if (iHoldControl) transport.send('track.select|' + t.index);
+      if (expandedRowSets.has(g.id)) expandedRowSets.delete(g.id);
+      else expandedRowSets.add(g.id);
       renderTracksList();
     });
-    const cb = row.querySelector('.trk-vis');
+    hdr.querySelector('.trk-set-guide').addEventListener('pointerdown', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!iHoldControl) return;
+      transport.send(isGuidingSet ? 'autopath.guideDisable' : ('autopath.guideEnable|' + g.id));
+    });
+    const cb = hdr.querySelector('.trk-vis');
     cb.addEventListener('change', e => {
       e.stopPropagation();
-      transport.send('track.setVisible|' + t.index + ',' + (cb.checked ? 1 : 0));
+      transport.send('autopath.setVisible|' + g.id + ',' + (cb.checked ? 1 : 0));
     });
-    list.appendChild(row);
-  });
+    hdr.querySelector('.trk-set-del').addEventListener('pointerdown', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!iHoldControl) return;
+      showConfirm(tr('Delete Row Set'), tr("Delete '{name}' ({count} rows)? This cannot be undone.", { name: g.name, count: g.items.length }),
+        () => { transport.send('autopath.deleteSet|' + g.id); trkSel = -1; },
+        () => { renderTracksList(); openDialog('dlg-tracks'); });
+    });
+    list.appendChild(hdr);
+    if (expanded) {
+      for (const item of g.items) renderTrackRow(list, item.t, item.i, true);
+    }
+  }
 }
 document.getElementById('trk-delete').addEventListener('pointerdown', e => {
   e.preventDefault(); e.stopPropagation();
@@ -792,5 +934,39 @@ document.getElementById('trk-new').addEventListener('pointerdown', e => {
   closeDialog(); qabHeadingReset(); qabSetSide('right'); openDialog('dlg-quickab');
 });
 document.getElementById('trk-recpaths').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('track.toggleRecPaths'); });
+document.getElementById('trk-nearest-row').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('track.selectNearestRow'); });
+document.getElementById('trk-row-auto').addEventListener('change', e => { transport.send('config.set|row.autoSelect:' + (e.target.checked ? '1' : '0')); });
+document.getElementById('trk-row-dist').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v) && v > 0) transport.send('config.set|row.captureDistance:' + v); });
+document.getElementById('trk-row-hdg').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v) && v > 0) transport.send('config.set|row.captureHeading:' + v); });
+document.getElementById('trk-ap-toggle').addEventListener('pointerdown', e => {
+  e.preventDefault(); e.stopPropagation();
+  const rec = !!(scene && scene.isAutoPathRecording);
+  transport.send(rec ? 'autopath.stop' : 'autopath.start');
+});
+document.getElementById('trk-ap-rows').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v) && v >= 1) transport.send('config.set|autopath.rowCount:' + v); });
+document.getElementById('trk-ap-fit').addEventListener('pointerdown', e => {
+  e.preventDefault(); e.stopPropagation();
+  const sel = document.getElementById('trk-apg-set');
+  transport.send('autopath.fitToolWidth|' + (sel && sel.value ? sel.value : ''));
+});
+document.getElementById('trk-ap-spacing').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v) && v > 0) transport.send('config.set|autopath.rowSpacing:' + v); });
+document.getElementById('trk-apg-toggle').addEventListener('pointerdown', e => {
+  e.preventDefault(); e.stopPropagation();
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  const sel = document.getElementById('trk-apg-set');
+  const chosen = (sel && sel.value) || '';
+  if (activeSetId && (!chosen || activeSetId === chosen)) transport.send('autopath.guideDisable');
+  else transport.send('autopath.guideEnable|' + chosen);
+});
+document.getElementById('trk-apg-set').addEventListener('change', e => {
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  if (activeSetId && e.target.value) transport.send('autopath.guideEnable|' + e.target.value);
+});
+document.getElementById('trk-apg-align').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v)) transport.send('config.set|autopath.alignment:' + v); });
+document.getElementById('trk-apg-avoid').addEventListener('change', e => { transport.send('config.set|autopath.avoidGuessRows:' + (e.target.checked ? '1' : '0')); });
+document.getElementById('trk-apg-showguess').addEventListener('change', e => { transport.send('config.set|autopath.showGuessRows:' + (e.target.checked ? '1' : '0')); });
+document.getElementById('trk-apg-shift').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v) && v >= 0) transport.send('config.set|autopath.rowPhaseShift:' + v); });
+document.getElementById('trk-apg-prev').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('autopath.stepPass|-1'); });
+document.getElementById('trk-apg-next').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('autopath.stepPass|1'); });
 document.getElementById('trk-import').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); closeDialog(); lnOpen('importtracks'); });
 document.getElementById('dlg-tracks-close').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); closeDialog(); });

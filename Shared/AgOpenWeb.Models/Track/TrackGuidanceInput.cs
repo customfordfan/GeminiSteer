@@ -125,6 +125,12 @@ public class TrackGuidanceInput
     public bool FindGlobalNearest { get; set; } = true;
 
     /// <summary>
+    /// Time delta since last guidance calculation in seconds.
+    /// Defaults to 0.1s (10 Hz nominal).
+    /// </summary>
+    public double DeltaTime { get; set; } = 0.1;
+
+    /// <summary>
     /// Previous guidance state for filtering and integration.
     /// </summary>
     public TrackGuidanceState? PreviousState { get; set; }

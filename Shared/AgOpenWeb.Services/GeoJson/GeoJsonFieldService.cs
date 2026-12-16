@@ -51,6 +51,8 @@ public partial class GeoJsonFieldService
     {
         FieldPropertyKeys.Role, FieldPropertyKeys.Name, FieldPropertyKeys.TrackType, FieldPropertyKeys.IsClosed,
         FieldPropertyKeys.NoPassOffset, FieldPropertyKeys.NudgeDistance, FieldPropertyKeys.IsVisible,
+        FieldPropertyKeys.RowSetId, FieldPropertyKeys.RowSetName, FieldPropertyKeys.RowSpacing,
+        FieldPropertyKeys.SourcePassIndex, FieldPropertyKeys.RowIndexInPass,
     };
     private static readonly HashSet<string> FlagKeys = new()
     {
@@ -464,6 +466,24 @@ public partial class GeoJsonFieldService
     private static GeoJsonFeature BuildTrackFeature(Projection geo, Models.Track.Track track)
     {
         var coords = geo.ToGeoJsonCoordinates(track.Points);
+        var props = new Dictionary<string, object?>
+        {
+            [FieldPropertyKeys.Role] = FeatureRoles.Track,
+            [FieldPropertyKeys.Name] = track.Name,
+            [FieldPropertyKeys.TrackType] = (int)track.Type,
+            [FieldPropertyKeys.IsClosed] = track.IsRow ? false : track.IsClosed,
+            [FieldPropertyKeys.NoPassOffset] = track.IsRow ? true : track.NoPassOffset,
+            [FieldPropertyKeys.NudgeDistance] = track.IsRow ? 0.0 : track.NudgeDistance,
+            [FieldPropertyKeys.IsVisible] = track.IsVisible,
+        };
+        if (track.RowMeta is { } rm)
+        {
+            props[FieldPropertyKeys.RowSetId] = rm.RowSetId;
+            props[FieldPropertyKeys.RowSetName] = rm.RowSetName;
+            props[FieldPropertyKeys.RowSpacing] = rm.RowSpacingMeters;
+            props[FieldPropertyKeys.SourcePassIndex] = rm.SourcePassIndex;
+            props[FieldPropertyKeys.RowIndexInPass] = rm.RowIndexInPass;
+        }
         return new GeoJsonFeature
         {
             Geometry = new GeoJsonGeometry
@@ -471,16 +491,7 @@ public partial class GeoJsonFieldService
                 Type = GeoJsonTypes.LineString,
                 Coordinates = coords.Select(c => (object)c).ToArray()
             },
-            Properties = WithUnknown(new Dictionary<string, object?>
-            {
-                [FieldPropertyKeys.Role] = FeatureRoles.Track,
-                [FieldPropertyKeys.Name] = track.Name,
-                [FieldPropertyKeys.TrackType] = (int)track.Type,
-                [FieldPropertyKeys.IsClosed] = track.IsClosed,
-                [FieldPropertyKeys.NoPassOffset] = track.NoPassOffset,
-                [FieldPropertyKeys.NudgeDistance] = track.NudgeDistance,
-                [FieldPropertyKeys.IsVisible] = track.IsVisible,
-            }, track.UnknownProperties)
+            Properties = WithUnknown(props, track.UnknownProperties)
         };
     }
 
@@ -630,15 +641,27 @@ public partial class GeoJsonFieldService
         if (trackType == TrackType.ABLine && points.Count == 2)
             points = Models.Track.Track.LengthenShortABLine(points, storedHeading);
 
+        bool isRow = trackType == TrackType.Row;
+        RowMetadata? rowMeta = null;
+        if (isRow && GetStringProp(feature, FieldPropertyKeys.RowSetId) is { Length: > 0 } rowSetId)
+        {
+            rowMeta = new RowMetadata(
+                rowSetId,
+                GetStringProp(feature, FieldPropertyKeys.RowSetName) ?? rowSetId,
+                GetDoubleProp(feature, FieldPropertyKeys.RowSpacing),
+                GetIntProp(feature, FieldPropertyKeys.SourcePassIndex),
+                GetIntProp(feature, FieldPropertyKeys.RowIndexInPass));
+        }
         return new Models.Track.Track
         {
             Name = GetStringProp(feature, FieldPropertyKeys.Name) ?? string.Empty,
             Points = points,
             Type = trackType,
-            IsClosed = GetBoolProp(feature, FieldPropertyKeys.IsClosed),
-            NoPassOffset = GetBoolProp(feature, FieldPropertyKeys.NoPassOffset),
-            NudgeDistance = GetDoubleProp(feature, FieldPropertyKeys.NudgeDistance),
+            IsClosed = !isRow && GetBoolProp(feature, FieldPropertyKeys.IsClosed),
+            NoPassOffset = isRow || GetBoolProp(feature, FieldPropertyKeys.NoPassOffset),
+            NudgeDistance = isRow ? 0.0 : GetDoubleProp(feature, FieldPropertyKeys.NudgeDistance),
             IsVisible = GetBoolPropDefault(feature, FieldPropertyKeys.IsVisible, true),
+            RowMeta = rowMeta,
             UnknownProperties = Unknown(feature, TrackKeys),
         };
     }

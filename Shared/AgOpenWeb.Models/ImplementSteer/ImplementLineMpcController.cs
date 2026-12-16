@@ -1,0 +1,1487 @@
+// AgOpenWeb
+// Copyright (C) 2024-2026 AgOpenWeb Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+using System;
+using System.Diagnostics;
+
+namespace AgOpenWeb.Models.ImplementSteer;
+
+/// <summary>
+/// Diagnostic and control output from a single <see cref="ImplementLineMpcController"/> solve cycle.
+/// </summary>
+public readonly record struct ImplementMpcSolveResult(
+    bool IsValid,
+    bool ShouldDisengageAutoSteer,
+    string SafetyReason,
+    double CommandedSteerAngleDeg,
+    double CurrentWorkingPointErrorM,
+    double CurrentTractorCrossTrackM,
+    double PredictedWorkingPointError1sM,
+    double PredictedTerminalWorkingPointErrorM,
+    double MaxPredictedTractorOffsetM,
+    double OffsetIntegratorBiasM,
+    double PreviewCurvatureNowInvM,
+    double PreviewMaxAbsCurvatureInvM,
+    bool UsedTractorTrackSlopePreview,
+    bool IsAtEndOfTrack,
+    int SqpIterations,
+    double CostValue,
+    double SolveTimeMs,
+    bool UsedTerrainMapPreview = false,
+    double MapPreviewTrustWeight = 0.0,
+    MapHealthStatus MapHealth = MapHealthStatus.Unavailable);
+
+/// <summary>
+/// Phase 5–6 ("MPC on lines" &amp; "Map preview &amp; healing") Nonlinear Move-Blocked Model Predictive Controller
+/// for passive implements on straight AB lines and curved guidance paths across all 4 linkage types
+/// (front-mounted, rear-mounted, trailing, and tow-between-tractor).
+/// <para>
+/// Plans smooth front-wheel steering commands several seconds ahead using upcoming path curvature preview,
+/// 3D field elevation grid slopes ahead of the tractor and off-tracking trailing axles, recorded tractor
+/// wheel-track ground slopes behind the tractor, actuator lag and rate limits, Phase 4 front-tire steering
+/// slip (<c>eta</c>), and hillside rear/implement crabbing in under 2 ms per solve with zero heap allocations.
+/// </para>
+/// </summary>
+public sealed class ImplementLineMpcController
+{
+    private const int KnotCount = 6;
+    private const int SubSteps = 2;
+    private const double DegToRad = Math.PI / 180.0;
+    private const double RadToDeg = 180.0 / Math.PI;
+    private const double FdEpsilonRad = 1.0e-4;
+
+    private readonly KinematicChainConfig _config;
+    private readonly ImplementMpcOptions _options;
+    private readonly int _nSteps;
+
+    private SlipCoefficients _activeTractorSlip;
+    private SlipCoefficients _activeTankSlip;
+    private SlipCoefficients _activeImplementSlip;
+
+    // Move-blocking piecewise-linear basis mapping KnotCount -> HorizonSteps
+    private readonly int[] _knotStepIndices;
+    private readonly double[] _uBasis; // [_nSteps * KnotCount]
+
+    // Warm-start state (zero allocations across cycles)
+    private readonly double[] _zKnotsRad;
+    private readonly double[] _prevOptimalURad;
+    private double _prevStepDtSec;
+    private double _prevCommandRad;
+    private bool _hasWarmStart;
+
+    // Offset-free anti-windup disturbance observer & regional slope / lateral velocity trackers
+    private double _offsetDisturbanceM;
+    private double _prevWorkingErrorM;
+    private bool _hasPrevWorkingError;
+
+    private double _prevTractorEyM;
+    private double _filteredTractorLatVelMs;
+    private double _observedTractorSlipDeltaRad;
+    private int _tractorEySampleCount;
+
+    private double _regionalDzDe;
+    private double _regionalDzDn;
+    private bool _hasRegionalSlope;
+
+    // Pre-allocated SQP rollout & Jacobian workspace (zero heap allocations in Solve)
+    private readonly double[] _uScheduleRad;
+    private readonly double[] _candKnotsRad;
+    private readonly double[] _pertKnotsRad;
+
+    private readonly double[] _nomWpErr;
+    private readonly double[] _nomTractorErr;
+    private readonly double[] _nomHitchExcess;
+    private readonly double[] _nomCurveFfRad;
+    private readonly int[] _nomSegTractor;
+    private readonly int[] _nomSegWp;
+    private readonly double[] _nomCloseTE;
+    private readonly double[] _nomCloseTN;
+    private readonly double[] _nomSinPathT;
+    private readonly double[] _nomCosPathT;
+    private readonly double[] _nomKappaT;
+    private readonly double[] _nomCloseWE;
+    private readonly double[] _nomCloseWN;
+    private readonly double[] _nomSinPathW;
+    private readonly double[] _nomCosPathW;
+    private readonly double[] _nomKappaW;
+    private readonly double[] _nomTractorDzDe;
+    private readonly double[] _nomTractorDzDn;
+    private readonly double[] _nomTankDzDe;
+    private readonly double[] _nomTankDzDn;
+    private readonly double[] _nomImplDzDe;
+    private readonly double[] _nomImplDzDn;
+    private readonly LiveMapCheckService _internalMapCheck;
+
+    private readonly double[] _pertWpErr;
+    private readonly double[] _pertTractorErr;
+    private readonly double[] _pertHitchExcess;
+
+    private readonly double[] _jWp;      // [_nSteps * KnotCount]
+    private readonly double[] _jTractor; // [_nSteps * KnotCount]
+    private readonly double[] _jHitch;   // [_nSteps * KnotCount]
+    private readonly double[] _hessian;  // [KnotCount * KnotCount]
+    private readonly double[] _gradient; // [KnotCount]
+    private readonly double[] _lowerDelta;
+    private readonly double[] _upperDelta;
+    private readonly double[] _deltaZ;
+
+    private int _lastTractorSegHint = -1;
+    private int _lastWorkingSegHint = -1;
+    private Track.Track? _cachedTrackRef;
+    private int _cachedTrackPointCount;
+    private GuidanceLinePreview? _cachedPreview;
+
+    public ImplementLineMpcController(
+        KinematicChainConfig config,
+        ImplementMpcOptions? options = null)
+    {
+        _config = config ?? throw new ArgumentNullException(nameof(config));
+        _options = options ?? new ImplementMpcOptions();
+        _nSteps = Math.Clamp(_options.HorizonSteps, 8, 32);
+
+        _knotStepIndices = BuildKnotIndices(_nSteps);
+        _uBasis = BuildLinearKnotBasis(_nSteps, _knotStepIndices);
+
+        _zKnotsRad = new double[KnotCount];
+        _prevOptimalURad = new double[_nSteps];
+        _uScheduleRad = new double[_nSteps];
+        _candKnotsRad = new double[KnotCount];
+        _pertKnotsRad = new double[KnotCount];
+
+        _nomWpErr = new double[_nSteps];
+        _nomTractorErr = new double[_nSteps];
+        _nomHitchExcess = new double[_nSteps];
+        _nomCurveFfRad = new double[_nSteps];
+        _nomSegTractor = new int[_nSteps];
+        _nomSegWp = new int[_nSteps];
+        _nomCloseTE = new double[_nSteps];
+        _nomCloseTN = new double[_nSteps];
+        _nomSinPathT = new double[_nSteps];
+        _nomCosPathT = new double[_nSteps];
+        _nomKappaT = new double[_nSteps];
+        _nomCloseWE = new double[_nSteps];
+        _nomCloseWN = new double[_nSteps];
+        _nomSinPathW = new double[_nSteps];
+        _nomCosPathW = new double[_nSteps];
+        _nomKappaW = new double[_nSteps];
+
+        int totalSubSteps = _nSteps * SubSteps;
+        _nomTractorDzDe = new double[totalSubSteps];
+        _nomTractorDzDn = new double[totalSubSteps];
+        _nomTankDzDe = new double[totalSubSteps];
+        _nomTankDzDn = new double[totalSubSteps];
+        _nomImplDzDe = new double[totalSubSteps];
+        _nomImplDzDn = new double[totalSubSteps];
+        _internalMapCheck = new LiveMapCheckService(_options.InternalMapCheckOptions);
+
+        _pertWpErr = new double[_nSteps];
+        _pertTractorErr = new double[_nSteps];
+        _pertHitchExcess = new double[_nSteps];
+
+        _jWp = new double[_nSteps * KnotCount];
+        _jTractor = new double[_nSteps * KnotCount];
+        _jHitch = new double[_nSteps * KnotCount];
+        _hessian = new double[KnotCount * KnotCount];
+        _gradient = new double[KnotCount];
+        _lowerDelta = new double[KnotCount];
+        _upperDelta = new double[KnotCount];
+        _deltaZ = new double[KnotCount];
+
+        _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
+        _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
+        _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+
+        Reset();
+    }
+
+    public KinematicChainConfig ChainConfig => _config;
+    public ImplementMpcOptions Options => _options;
+    public double OffsetIntegratorBiasM => _offsetDisturbanceM;
+    public SlipCoefficients ActiveTractorSlip => _activeTractorSlip;
+    public SlipCoefficients ActiveTankSlip => _activeTankSlip;
+    public SlipCoefficients ActiveImplementSlip => _activeImplementSlip;
+
+    public void SetActiveSlipCoefficients(
+        in SlipCoefficients tractorSlip,
+        in SlipCoefficients implementSlip,
+        SlipCoefficients? tankSlip = null)
+    {
+        _activeTractorSlip = tractorSlip;
+        _activeImplementSlip = implementSlip;
+        if (tankSlip.HasValue)
+        {
+            _activeTankSlip = tankSlip.Value;
+        }
+    }
+
+    public void ResetLearnedModel()
+    {
+        _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
+        _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
+        _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+    }
+
+    /// <summary>
+    /// Resets warm-start steering schedules, segment search hints, and offset-free disturbance state.
+    /// </summary>
+    public void Reset()
+    {
+        Array.Clear(_zKnotsRad, 0, _zKnotsRad.Length);
+        Array.Clear(_prevOptimalURad, 0, _prevOptimalURad.Length);
+        _prevStepDtSec = 0.18;
+        _prevCommandRad = 0.0;
+        _hasWarmStart = false;
+
+        _offsetDisturbanceM = 0.0;
+        _prevWorkingErrorM = 0.0;
+        _hasPrevWorkingError = false;
+
+        _prevTractorEyM = 0.0;
+        _filteredTractorLatVelMs = 0.0;
+        _observedTractorSlipDeltaRad = 0.0;
+        _tractorEySampleCount = 0;
+
+        _regionalDzDe = 0.0;
+        _regionalDzDn = 0.0;
+        _hasRegionalSlope = false;
+        _internalMapCheck.Reset();
+
+        _lastTractorSegHint = -1;
+        _lastWorkingSegHint = -1;
+    }
+
+    /// <summary>
+    /// Convenience overload solving directly against an AgOpenWeb <see cref="Track.Track"/>,
+    /// caching the arc-length preview structure across consecutive cycles.
+    /// </summary>
+    public ImplementMpcSolveResult Solve(
+        ImplementEstimatorSnapshot snapshot,
+        Track.Track track,
+        double dtCycleSec,
+        ITractorTrackMemory? trackMemory = null,
+        ITerrainSurface? terrainMap = null,
+        LiveMapCheckResult? mapCheckResult = null)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+        if (!ReferenceEquals(_cachedTrackRef, track) ||
+            _cachedPreview is null ||
+            _cachedTrackPointCount != track.Points.Count)
+        {
+            _cachedPreview = GuidanceLinePreview.FromTrack(track);
+            _cachedTrackRef = track;
+            _cachedTrackPointCount = track.Points.Count;
+            _lastTractorSegHint = -1;
+            _lastWorkingSegHint = -1;
+        }
+
+        return Solve(
+            snapshot,
+            _cachedPreview,
+            dtCycleSec,
+            trackMemory,
+            terrainMap,
+            mapCheckResult);
+    }
+
+    /// <summary>
+    /// Computes the optimal front-wheel steering command for the current guidance cycle.
+    /// </summary>
+    public ImplementMpcSolveResult Solve(
+        ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview path,
+        double dtCycleSec,
+        ITractorTrackMemory? trackMemory = null,
+        ITerrainSurface? terrainMap = null,
+        LiveMapCheckResult? mapCheckResult = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        long startTicks = Stopwatch.GetTimestamp();
+
+        // Hard safety rule: never mask estimator/sensor faults and NEVER fall back to plain line guidance
+        if (!snapshot.IsValid || snapshot.ShouldDisengageAutoSteer)
+        {
+            Reset();
+            return new ImplementMpcSolveResult(
+                IsValid: false,
+                ShouldDisengageAutoSteer: true,
+                SafetyReason: string.IsNullOrEmpty(snapshot.SafetyReason)
+                    ? "Estimator state invalid — disengaging AutoSteer"
+                    : snapshot.SafetyReason,
+                CommandedSteerAngleDeg: 0.0,
+                CurrentWorkingPointErrorM: 0.0,
+                CurrentTractorCrossTrackM: 0.0,
+                PredictedWorkingPointError1sM: 0.0,
+                PredictedTerminalWorkingPointErrorM: 0.0,
+                MaxPredictedTractorOffsetM: 0.0,
+                OffsetIntegratorBiasM: 0.0,
+                PreviewCurvatureNowInvM: 0.0,
+                PreviewMaxAbsCurvatureInvM: 0.0,
+                UsedTractorTrackSlopePreview: false,
+                IsAtEndOfTrack: false,
+                SqpIterations: 0,
+                CostValue: 0.0,
+                SolveTimeMs: ElapsedMillisecondsSince(startTicks));
+        }
+
+        path.AcquireDirectionFromHeading(
+            snapshot.TractorAxleE,
+            snapshot.TractorAxleN,
+            snapshot.TractorHeadingRad);
+
+        var tractorProj0 = path.Project(snapshot.TractorAxleE, snapshot.TractorAxleN, _lastTractorSegHint);
+        var wpProj0 = path.Project(snapshot.WorkingPointE, snapshot.WorkingPointN, _lastWorkingSegHint);
+        _lastTractorSegHint = tractorProj0.SegmentIndex;
+        _lastWorkingSegHint = wpProj0.SegmentIndex;
+
+        double currentWpErrM = wpProj0.SignedCrossTrackM;
+        double currentTractorErrM = tractorProj0.SignedCrossTrackM;
+
+        if (snapshot.GroundSpeedMs < _options.MinOperatingSpeedMs)
+        {
+            double holdDeg = Math.Clamp(
+                snapshot.EstimatedWheelAngleDeg,
+                -_config.MaxSteerAngleDeg,
+                _config.MaxSteerAngleDeg);
+            return new ImplementMpcSolveResult(
+                IsValid: true,
+                ShouldDisengageAutoSteer: false,
+                SafetyReason: "Standby below minimum speed",
+                CommandedSteerAngleDeg: holdDeg,
+                CurrentWorkingPointErrorM: currentWpErrM,
+                CurrentTractorCrossTrackM: currentTractorErrM,
+                PredictedWorkingPointError1sM: currentWpErrM,
+                PredictedTerminalWorkingPointErrorM: currentWpErrM,
+                MaxPredictedTractorOffsetM: Math.Abs(currentTractorErrM),
+                OffsetIntegratorBiasM: _offsetDisturbanceM,
+                PreviewCurvatureNowInvM: tractorProj0.CurvatureInvM,
+                PreviewMaxAbsCurvatureInvM: Math.Abs(tractorProj0.CurvatureInvM),
+                UsedTractorTrackSlopePreview: false,
+                IsAtEndOfTrack: tractorProj0.IsPastOpenEnd,
+                SqpIterations: 0,
+                CostValue: 0.0,
+                SolveTimeMs: ElapsedMillisecondsSince(startTicks));
+        }
+
+        double dtCycle = Math.Clamp(dtCycleSec > 1e-4 ? dtCycleSec : 0.10, 0.005, 0.50);
+
+        // Track measured tractor cross-track velocity (captures unmodeled initial sand crabbing before EKF settles)
+        UpdateTractorLateralVelocity(currentTractorErrM, snapshot, tractorProj0, dtCycle);
+
+        // Update anti-windup offset-free disturbance observer
+        UpdateOffsetFreeIntegrator(currentWpErrM, dtCycle);
+
+        // Select physical horizon step size based on speed and kinematic chain trailing length
+        double horizonSec = ComputeAdaptiveHorizonSec(snapshot.GroundSpeedMs);
+        double stepDt = horizonSec / _nSteps;
+
+        double maxSteerRad = Math.Max(2.0, _config.MaxSteerAngleDeg) * DegToRad;
+        double eta = Math.Clamp(snapshot.SteeringEfficiencyEta, 0.25, 1.35);
+        double wheelbase = Math.Max(0.20, _config.Wheelbase);
+        double ffNowRad = Math.Clamp(
+            Math.Atan((wheelbase * tractorProj0.CurvatureInvM) / eta),
+            -maxSteerRad,
+            maxSteerRad);
+
+        // Initialize or time-shift warm-start knot vector
+        InitializeOrShiftWarmStart(snapshot, stepDt, dtCycle, ffNowRad, maxSteerRad);
+
+        // Compute live world terrain gradients and maintain spatially smoothed regional hill slope
+        var (tractorDzDe0, tractorDzDn0) = GroundSlope.ToWorldGradient(
+            snapshot.TractorHeadingRad,
+            snapshot.TractorRollRad,
+            snapshot.TractorPitchRad);
+
+        var (implDzDe0, implDzDn0) = GroundSlope.ToWorldGradient(
+            snapshot.ImplementHeadingRad,
+            snapshot.ImplementRollRad,
+            snapshot.ImplementPitchRad);
+
+        UpdateRegionalHillGradient(tractorDzDe0, tractorDzDn0, snapshot.GroundSpeedMs * dtCycle);
+
+        // Phase 6: Evaluate live map health (or accept caller's evaluation) and build zero-allocation 3D slope preview context
+        MapHealthStatus activeMapHealth = MapHealthStatus.Unavailable;
+        MapPreviewCycleContext mapPreviewCtx;
+        if (terrainMap is not null)
+        {
+            LiveMapCheckResult mapCheck = mapCheckResult ?? _internalMapCheck.Evaluate(
+                terrainMap,
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                snapshot.TractorHeadingRad,
+                snapshot.TractorRollRad,
+                snapshot.TractorPitchRad);
+            activeMapHealth = mapCheck.Status;
+            mapPreviewCtx = MapSlopePreview.CreateCycleContext(
+                terrainMap,
+                in mapCheck,
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                snapshot.TractorHeadingRad,
+                tractorDzDe0,
+                tractorDzDn0,
+                _regionalDzDe,
+                _regionalDzDn,
+                _options.MapPreviewOptions);
+        }
+        else
+        {
+            mapPreviewCtx = new MapPreviewCycleContext(
+                EffectiveMapTrust: 0.0,
+                AnchorDeltaGe: 0.0,
+                AnchorDeltaGn: 0.0,
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                Math.Sin(snapshot.TractorHeadingRad),
+                Math.Cos(snapshot.TractorHeadingRad),
+                tractorDzDe0,
+                tractorDzDn0,
+                _regionalDzDe,
+                _regionalDzDn);
+        }
+
+        int baseIters = _hasWarmStart
+            ? Math.Clamp(_options.WarmSqpIterations, 1, 4)
+            : Math.Clamp(_options.ColdSqpIterations, 1, 5);
+        int maxAllowedIters = _hasWarmStart ? Math.Max(baseIters, 2) : baseIters;
+
+        bool usedTrackPreview = false;
+        bool usedMapPreview = false;
+        double currentMeritCost = 0.0;
+        double previewMaxAbsKappa = Math.Abs(tractorProj0.CurvatureInvM);
+        int executedIters = 0;
+        bool finalTrajectoryValid = false;
+
+        for (int iter = 0; iter < maxAllowedIters; iter++)
+        {
+            executedIters++;
+            ExpandKnotsToSchedule(_zKnotsRad, _uScheduleRad);
+
+            // 1. Nominal nonlinear rollout (queries path, 3D field map & tractor-track memory and caches smooth sensitivities)
+            RolloutTrajectory(
+                snapshot,
+                path,
+                trackMemory,
+                terrainMap,
+                in mapPreviewCtx,
+                _uScheduleRad,
+                stepDt,
+                dtCycle,
+                eta,
+                tractorDzDe0,
+                tractorDzDn0,
+                implDzDe0,
+                implDzDn0,
+                isNominal: true,
+                _nomWpErr,
+                _nomTractorErr,
+                _nomHitchExcess,
+                out bool iterUsedTrack,
+                out bool iterUsedMap,
+                out double iterMaxKappa);
+
+            if (iterUsedTrack) usedTrackPreview = true;
+            if (iterUsedMap) usedMapPreview = true;
+            if (iterMaxKappa > previewMaxAbsKappa) previewMaxAbsKappa = iterMaxKappa;
+
+            currentMeritCost = EvaluateNonlinearMeritCost(
+                _uScheduleRad,
+                _nomWpErr,
+                _nomTractorErr,
+                _nomHitchExcess,
+                currentWpErrM,
+                stepDt,
+                dtCycle);
+
+            // 2. Sensitivity Jacobian rollouts across M move-blocked knots
+            for (int j = 0; j < KnotCount; j++)
+            {
+                Array.Copy(_zKnotsRad, _pertKnotsRad, KnotCount);
+                double stepEps = (_zKnotsRad[j] + FdEpsilonRad <= maxSteerRad) ? FdEpsilonRad : -FdEpsilonRad;
+                _pertKnotsRad[j] += stepEps;
+                double invEps = 1.0 / stepEps;
+
+                ExpandKnotsToSchedule(_pertKnotsRad, _uScheduleRad);
+
+                RolloutTrajectory(
+                    snapshot,
+                    path,
+                    trackMemory: null, // uses nominal cached world gradients for C-infinity smooth derivatives
+                    terrainMap: null,
+                    in mapPreviewCtx,
+                    _uScheduleRad,
+                    stepDt,
+                    dtCycle,
+                    eta,
+                    tractorDzDe0,
+                    tractorDzDn0,
+                    implDzDe0,
+                    implDzDn0,
+                    isNominal: false,
+                    _pertWpErr,
+                    _pertTractorErr,
+                    _pertHitchExcess,
+                    out _,
+                    out _,
+                    out _);
+
+                for (int k = 0; k < _nSteps; k++)
+                {
+                    int idx = k * KnotCount + j;
+                    _jWp[idx] = (_pertWpErr[k] - _nomWpErr[k]) * invEps;
+                    _jTractor[idx] = (_pertTractorErr[k] - _nomTractorErr[k]) * invEps;
+                    _jHitch[idx] = (_pertHitchExcess[k] - _nomHitchExcess[k]) * invEps;
+                }
+            }
+
+            // Restore nominal control schedule for Hessian assembly
+            ExpandKnotsToSchedule(_zKnotsRad, _uScheduleRad);
+
+            // 3. Assemble Gauss-Newton Hessian and gradient
+            AssembleGaussNewtonSystem(currentWpErrM, snapshot.GroundSpeedMs, stepDt, dtCycle);
+
+            // 4. Box bounds on deltaZ (max steering angle + physical command slew rate)
+            double maxImmediateDelta = _hasWarmStart
+                ? (1.75 * _config.SteerRateLimitDegS * DegToRad) * Math.Max(0.015, dtCycle)
+                : maxSteerRad * 2.0;
+
+            for (int j = 0; j < KnotCount; j++)
+            {
+                double lo = -maxSteerRad - _zKnotsRad[j];
+                double hi = maxSteerRad - _zKnotsRad[j];
+                if (j == 0 && _hasWarmStart)
+                {
+                    lo = Math.Max(lo, (_prevCommandRad - maxImmediateDelta) - _zKnotsRad[0]);
+                    hi = Math.Min(hi, (_prevCommandRad + maxImmediateDelta) - _zKnotsRad[0]);
+                }
+                _lowerDelta[j] = Math.Min(lo, hi);
+                _upperDelta[j] = Math.Max(lo, hi);
+            }
+
+            // 5. Solve strictly convex box-constrained QP (tractor is free to step uphill/outside curves as physics requires)
+            Array.Clear(_deltaZ, 0, KnotCount);
+            SmallDenseQpSolver.SolveBoxConstrained(
+                KnotCount,
+                _hessian,
+                _gradient,
+                _lowerDelta,
+                _upperDelta,
+                _deltaZ);
+
+            // 6. Merit-function check (1.0 full Gauss-Newton step, fallback 0.5 on steep nonlinearity)
+            double stepNorm = 0.0;
+            for (int j = 0; j < KnotCount; j++)
+            {
+                double d = Math.Abs(_deltaZ[j]);
+                if (d > stepNorm) stepNorm = d;
+                _candKnotsRad[j] = Math.Clamp(_zKnotsRad[j] + _deltaZ[j], -maxSteerRad, maxSteerRad);
+            }
+
+            if (stepNorm < 2e-5)
+            {
+                Array.Copy(_candKnotsRad, _zKnotsRad, KnotCount);
+                finalTrajectoryValid = true;
+                break;
+            }
+
+            ExpandKnotsToSchedule(_candKnotsRad, _uScheduleRad);
+            RolloutTrajectory(
+                snapshot,
+                path,
+                trackMemory: null,
+                terrainMap: null,
+                in mapPreviewCtx,
+                _uScheduleRad,
+                stepDt,
+                dtCycle,
+                eta,
+                tractorDzDe0,
+                tractorDzDn0,
+                implDzDe0,
+                implDzDn0,
+                isNominal: false,
+                _pertWpErr,
+                _pertTractorErr,
+                _pertHitchExcess,
+                out _,
+                out _,
+                out _);
+
+            double candMerit = EvaluateNonlinearMeritCost(
+                _uScheduleRad,
+                _pertWpErr,
+                _pertTractorErr,
+                _pertHitchExcess,
+                currentWpErrM,
+                stepDt,
+                dtCycle);
+
+            if (candMerit <= currentMeritCost + 1e-4)
+            {
+                Array.Copy(_candKnotsRad, _zKnotsRad, KnotCount);
+                Array.Copy(_pertWpErr, _nomWpErr, _nSteps);
+                Array.Copy(_pertTractorErr, _nomTractorErr, _nSteps);
+                currentMeritCost = candMerit;
+                finalTrajectoryValid = true;
+            }
+            else
+            {
+                for (int j = 0; j < KnotCount; j++)
+                {
+                    _zKnotsRad[j] = Math.Clamp(_zKnotsRad[j] + 0.5 * _deltaZ[j], -maxSteerRad, maxSteerRad);
+                }
+                finalTrajectoryValid = false;
+            }
+
+            // On warm-started cycles, stop after baseIters unless a sharp nonlinear transient requires a second polish
+            if (iter + 1 >= baseIters && stepNorm <= 0.045)
+            {
+                break;
+            }
+        }
+
+        // Save optimal schedule for next cycle warm-start
+        ExpandKnotsToSchedule(_zKnotsRad, _prevOptimalURad);
+        _prevStepDtSec = stepDt;
+
+        if (!finalTrajectoryValid)
+        {
+            RolloutTrajectory(
+                snapshot,
+                path,
+                trackMemory: null,
+                terrainMap: null,
+                in mapPreviewCtx,
+                _prevOptimalURad,
+                stepDt,
+                dtCycle,
+                eta,
+                tractorDzDe0,
+                tractorDzDn0,
+                implDzDe0,
+                implDzDn0,
+                isNominal: false,
+                _nomWpErr,
+                _nomTractorErr,
+                _nomHitchExcess,
+                out _,
+                out _,
+                out _);
+        }
+
+        double finalCmdRad = Math.Clamp(_zKnotsRad[0], -maxSteerRad, maxSteerRad);
+        _prevCommandRad = finalCmdRad;
+        _hasWarmStart = true;
+
+        int idx1s = Math.Clamp((int)Math.Round(1.0 / stepDt) - 1, 0, _nSteps - 1);
+        double predErr1sM = _nomWpErr[idx1s];
+        double predTermErrM = _nomWpErr[_nSteps - 1];
+
+        double maxPredTractorAbs = Math.Abs(currentTractorErrM);
+        for (int k = 0; k < _nSteps; k++)
+        {
+            double absT = Math.Abs(_nomTractorErr[k]);
+            if (absT > maxPredTractorAbs) maxPredTractorAbs = absT;
+        }
+
+        double cmdDeg = Math.Clamp(finalCmdRad * RadToDeg, -_config.MaxSteerAngleDeg, _config.MaxSteerAngleDeg);
+        double solveMs = ElapsedMillisecondsSince(startTicks);
+
+        return new ImplementMpcSolveResult(
+            IsValid: true,
+            ShouldDisengageAutoSteer: false,
+            SafetyReason: "Active",
+            CommandedSteerAngleDeg: cmdDeg,
+            CurrentWorkingPointErrorM: currentWpErrM,
+            CurrentTractorCrossTrackM: currentTractorErrM,
+            PredictedWorkingPointError1sM: predErr1sM,
+            PredictedTerminalWorkingPointErrorM: predTermErrM,
+            MaxPredictedTractorOffsetM: maxPredTractorAbs,
+            OffsetIntegratorBiasM: _offsetDisturbanceM,
+            PreviewCurvatureNowInvM: tractorProj0.CurvatureInvM,
+            PreviewMaxAbsCurvatureInvM: previewMaxAbsKappa,
+            UsedTractorTrackSlopePreview: usedTrackPreview,
+            IsAtEndOfTrack: tractorProj0.IsPastOpenEnd,
+            SqpIterations: executedIters,
+            CostValue: currentMeritCost,
+            SolveTimeMs: solveMs,
+            UsedTerrainMapPreview: usedMapPreview,
+            MapPreviewTrustWeight: mapPreviewCtx.EffectiveMapTrust,
+            MapHealth: activeMapHealth);
+    }
+
+    private double ComputeAdaptiveHorizonSec(double speedMs)
+    {
+        double v = Math.Max(0.8, speedMs);
+        double minH = Math.Max(1.6, _options.MinHorizonSec);
+        double maxH = Math.Max(minH + 0.5, _options.MaxHorizonSec);
+
+        switch (_config.LinkageType)
+        {
+            case ImplementLinkageType.FrontMounted:
+                return Math.Clamp(Math.Max(2.0, (_config.FrontHitchLength + 7.5) / v), 1.8, 3.6);
+
+            case ImplementLinkageType.RearMounted:
+                return Math.Clamp(Math.Max(2.4, (_config.TractorHitchLength + 9.5) / v), 2.2, 4.0);
+
+            case ImplementLinkageType.Trailing:
+            {
+                double rigLen = _config.TractorHitchLength + _config.ImplementHitchLength + _config.ToolToPivot;
+                double spatialTarget = rigLen + 2.2 * _config.ImplementHitchLength + 4.5;
+                return Math.Clamp(Math.Max(minH, spatialTarget / v), minH, maxH);
+            }
+
+            case ImplementLinkageType.TowBetweenTractor:
+            default:
+            {
+                double rigLen = _config.TractorHitchLength + _config.TankHitchLength +
+                                _config.TankRearHitch + _config.ImplementHitchLength + _config.ToolToPivot;
+                double spatialTarget = rigLen + 1.65 * (_config.TankHitchLength + _config.ImplementHitchLength) + 2.0;
+                return Math.Clamp(Math.Max(minH + 0.5, spatialTarget / v), minH + 0.4, maxH);
+            }
+        }
+    }
+
+    private void UpdateTractorLateralVelocity(
+        double currentTractorErrM,
+        ImplementEstimatorSnapshot snapshot,
+        PathProjectionResult tractorProj0,
+        double dtSec)
+    {
+        double chiKin = ImplementJointGeometry.WrapPi(
+            snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - tractorProj0.PathHeadingRad);
+        double kinVelMs = snapshot.GroundSpeedMs * Math.Sin(chiKin);
+
+        if (_tractorEySampleCount == 0)
+        {
+            _prevTractorEyM = currentTractorErrM;
+            _filteredTractorLatVelMs = kinVelMs;
+            _tractorEySampleCount = 1;
+            return;
+        }
+
+        double rawDiffVel = (currentTractorErrM - _prevTractorEyM) / dtSec;
+        _prevTractorEyM = currentTractorErrM;
+        _tractorEySampleCount++;
+
+        if (Math.Abs(rawDiffVel) < snapshot.GroundSpeedMs * 1.2)
+        {
+            double alpha = 1.0 - Math.Exp(-dtSec / 0.08);
+            _filteredTractorLatVelMs += alpha * (rawDiffVel - _filteredTractorLatVelMs);
+
+            if (snapshot.GroundSpeedMs > 1.0)
+            {
+                double chiObs = Math.Asin(Math.Clamp(_filteredTractorLatVelMs / snapshot.GroundSpeedMs, -0.75, 0.75));
+                double slipGap = ImplementJointGeometry.WrapPi(chiObs - chiKin);
+                double alphaSlip = 1.0 - Math.Exp(-dtSec / 0.16);
+                _observedTractorSlipDeltaRad = Math.Clamp(
+                    _observedTractorSlipDeltaRad + alphaSlip * (slipGap - _observedTractorSlipDeltaRad),
+                    -0.08,
+                    0.08);
+            }
+        }
+        else
+        {
+            _filteredTractorLatVelMs = kinVelMs;
+        }
+    }
+
+    private void UpdateRegionalHillGradient(double tractorDzDe0, double tractorDzDn0, double stepDistM)
+    {
+        if (!_hasRegionalSlope)
+        {
+            _regionalDzDe = tractorDzDe0;
+            _regionalDzDn = tractorDzDn0;
+            _hasRegionalSlope = true;
+            return;
+        }
+
+        // Spatial low-pass (~15 m length constant) tracks regional side-hill grade while filtering narrow berms
+        double alpha = 1.0 - Math.Exp(-Math.Max(0.01, stepDistM) / 15.0);
+        _regionalDzDe += alpha * (tractorDzDe0 - _regionalDzDe);
+        _regionalDzDn += alpha * (tractorDzDn0 - _regionalDzDn);
+    }
+
+    private void UpdateOffsetFreeIntegrator(
+        double currentWpErrM,
+        double dtSec)
+    {
+        if (!_options.EnableOffsetFreeIntegrator)
+        {
+            _offsetDisturbanceM = 0.0;
+            _prevWorkingErrorM = currentWpErrM;
+            _hasPrevWorkingError = true;
+            return;
+        }
+
+        double wpRateMs = _hasPrevWorkingError
+            ? (currentWpErrM - _prevWorkingErrorM) / dtSec
+            : 0.0;
+        _prevWorkingErrorM = currentWpErrM;
+        _hasPrevWorkingError = true;
+
+        if (Math.Abs(currentWpErrM) < 0.30)
+        {
+            bool rapidlyConverging = (currentWpErrM > 0.015 && wpRateMs < -0.05) ||
+                                     (currentWpErrM < -0.015 && wpRateMs > 0.05);
+            if (!rapidlyConverging)
+            {
+                double maxInt = Math.Max(0.01, _options.MaxOffsetIntegratorM);
+                _offsetDisturbanceM = Math.Clamp(
+                    _offsetDisturbanceM + _options.OffsetIntegratorGainPerSec * currentWpErrM * dtSec,
+                    -maxInt,
+                    maxInt);
+            }
+        }
+        else
+        {
+            double decay = Math.Exp(-0.5 * dtSec);
+            _offsetDisturbanceM *= decay;
+        }
+    }
+
+    private void InitializeOrShiftWarmStart(
+        ImplementEstimatorSnapshot snapshot,
+        double stepDt,
+        double dtCycle,
+        double ffNowRad,
+        double maxSteerRad)
+    {
+        double wheelRad0 = Math.Clamp(snapshot.EstimatedWheelAngleDeg * DegToRad, -maxSteerRad, maxSteerRad);
+        double maxActuatorReachRad = Math.Max(0.04, 0.90 * _config.SteerRateLimitDegS * DegToRad * Math.Max(0.05, _config.SteerLagSeconds));
+
+        if (!_hasWarmStart)
+        {
+            for (int j = 0; j < KnotCount; j++)
+            {
+                _zKnotsRad[j] = ffNowRad;
+            }
+            _zKnotsRad[0] = Math.Clamp(ffNowRad, wheelRad0 - maxActuatorReachRad, wheelRad0 + maxActuatorReachRad);
+            _prevCommandRad = wheelRad0;
+            return;
+        }
+
+        double prevDt = Math.Max(1e-3, _prevStepDtSec);
+        double prevTotalHorizon = (_nSteps - 1) * prevDt;
+        double terminalFfRad = _nomCurveFfRad[_nSteps - 1];
+
+        for (int j = 0; j < KnotCount; j++)
+        {
+            double queryTime = _knotStepIndices[j] * stepDt + dtCycle;
+            if (queryTime >= prevTotalHorizon)
+            {
+                _zKnotsRad[j] = 0.7 * _prevOptimalURad[_nSteps - 1] + 0.3 * terminalFfRad;
+            }
+            else
+            {
+                double exactIdx = queryTime / prevDt;
+                int idx0 = Math.Clamp((int)Math.Floor(exactIdx), 0, _nSteps - 2);
+                double frac = exactIdx - idx0;
+                _zKnotsRad[j] = (1.0 - frac) * _prevOptimalURad[idx0] + frac * _prevOptimalURad[idx0 + 1];
+            }
+            _zKnotsRad[j] = Math.Clamp(_zKnotsRad[j], -maxSteerRad, maxSteerRad);
+        }
+
+        _zKnotsRad[0] = Math.Clamp(
+            _zKnotsRad[0],
+            wheelRad0 - maxActuatorReachRad * 1.4,
+            wheelRad0 + maxActuatorReachRad * 1.4);
+    }
+
+    private void RolloutTrajectory(
+        ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview path,
+        ITractorTrackMemory? trackMemory,
+        ITerrainSurface? terrainMap,
+        in MapPreviewCycleContext mapCtx,
+        ReadOnlySpan<double> uScheduleRad,
+        double stepDt,
+        double dtCycle,
+        double eta,
+        double tractorDzDe0,
+        double tractorDzDn0,
+        double implDzDe0,
+        double implDzDn0,
+        bool isNominal,
+        Span<double> outWpErr,
+        Span<double> outTractorErr,
+        Span<double> outHitchExcess,
+        out bool usedTrackMemory,
+        out bool usedMapPreview,
+        out double maxAbsCurvature)
+    {
+        usedTrackMemory = false;
+        usedMapPreview = false;
+        maxAbsCurvature = 0.0;
+
+        double tractorE = snapshot.TractorAxleE;
+        double tractorN = snapshot.TractorAxleN;
+        double tractorHeading = snapshot.TractorHeadingRad;
+        double speed = snapshot.GroundSpeedMs;
+        double wheelRad = snapshot.EstimatedWheelAngleDeg * DegToRad;
+
+        double psiTank = snapshot.TankHeadingRad;
+        double psiImpl = _config.LinkageType is ImplementLinkageType.FrontMounted or ImplementLinkageType.RearMounted
+            ? tractorHeading
+            : snapshot.ImplementHeadingRad;
+
+        double tankAxleE = snapshot.TankAxleE;
+        double tankAxleN = snapshot.TankAxleN;
+        double implAxleE = snapshot.ImplementAxleE;
+        double implAxleN = snapshot.ImplementAxleN;
+        double implYawRate = snapshot.ImplementYawRateRadS;
+
+        double dBetaR = snapshot.TractorRearSlipResidualRad + 0.55 * _observedTractorSlipDeltaRad;
+        double dBetaImpl = snapshot.ImplementSlipResidualRad;
+        var effTractorSlip = _activeTractorSlip with
+        {
+            Kc = Math.Clamp(_activeTractorSlip.Kc + snapshot.TractorCentrifugalSlipDelta, 0.001, 0.065)
+        };
+
+        double wheelbase = Math.Max(0.20, _config.Wheelbase);
+        double maxSteerRad = Math.Max(2.0, _config.MaxSteerAngleDeg) * DegToRad;
+        double lagTau = Math.Max(0.005, _config.SteerLagSeconds);
+        double maxWheelRateRadS = _config.SteerRateLimitDegS * DegToRad;
+        double maxHitchRad = Math.Max(15.0, _options.MaxHitchArticulationDeg) * DegToRad;
+
+        double subDt = stepDt / SubSteps;
+        double maxSubWheelStep = maxWheelRateRadS * subDt;
+        double absSubDistM = Math.Abs(speed) * subDt;
+        bool hasMapTrust = mapCtx.EffectiveMapTrust > 1e-4 && terrainMap is not null;
+        double halfLeadM = hasMapTrust ? (0.5 * speed * subDt) : 0.0;
+
+        bool hasTrackMem = trackMemory is not null;
+        double runTractorDzDe = tractorDzDe0;
+        double runTractorDzDn = tractorDzDn0;
+        double runTankDzDe = hasTrackMem ? tractorDzDe0 : implDzDe0;
+        double runTankDzDn = hasTrackMem ? tractorDzDn0 : implDzDn0;
+        double runImplDzDe = hasTrackMem ? tractorDzDe0 : implDzDe0;
+        double runImplDzDn = hasTrackMem ? tractorDzDn0 : implDzDn0;
+
+        int segHintT = _lastTractorSegHint;
+        int segHintW = _lastWorkingSegHint;
+        var mapOpts = _options.MapPreviewOptions;
+
+        for (int k = 0; k < _nSteps; k++)
+        {
+            double cmdRad = Math.Clamp(uScheduleRad[k], -maxSteerRad, maxSteerRad);
+
+            for (int sub = 0; sub < SubSteps; sub++)
+            {
+                int subIdx = k * SubSteps + sub;
+                double predTractorDzDe, predTractorDzDn;
+                double tankDzDe, tankDzDn;
+                double implDzDe, implDzDn;
+
+                if (isNominal)
+                {
+                    double trStepDist = (k == 0 && sub == 0 && !hasMapTrust) ? 0.0 : absSubDistM;
+                    double qTrE = halfLeadM != 0.0 ? (tractorE + halfLeadM * Math.Sin(tractorHeading)) : tractorE;
+                    double qTrN = halfLeadM != 0.0 ? (tractorN + halfLeadM * Math.Cos(tractorHeading)) : tractorN;
+
+                    var (trDe, trDn, trUsedMap) = MapSlopePreview.ResolveTractorHorizonGradient(
+                        terrainMap,
+                        in mapCtx,
+                        qTrE,
+                        qTrN,
+                        trStepDist,
+                        ref runTractorDzDe,
+                        ref runTractorDzDn,
+                        mapOpts);
+                    predTractorDzDe = trDe;
+                    predTractorDzDn = trDn;
+                    if (trUsedMap) usedMapPreview = true;
+
+                    if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor)
+                    {
+                        double qTkE = halfLeadM != 0.0 ? (tankAxleE + halfLeadM * Math.Sin(psiTank)) : tankAxleE;
+                        double qTkN = halfLeadM != 0.0 ? (tankAxleN + halfLeadM * Math.Cos(psiTank)) : tankAxleN;
+                        var (tkDe, tkDn, tkUsedTrack, tkUsedMap) = MapSlopePreview.ResolveTrailingHorizonGradient(
+                            trackMemory,
+                            terrainMap,
+                            in mapCtx,
+                            qTkE,
+                            qTkN,
+                            psiTank,
+                            absSubDistM,
+                            ref runTankDzDe,
+                            ref runTankDzDn,
+                            hasTrackMem,
+                            mapOpts);
+                        tankDzDe = tkDe;
+                        tankDzDn = tkDn;
+                        if (tkUsedTrack) usedTrackMemory = true;
+                        if (tkUsedMap) usedMapPreview = true;
+                    }
+                    else
+                    {
+                        tankDzDe = predTractorDzDe;
+                        tankDzDn = predTractorDzDn;
+                    }
+
+                    if (_config.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor)
+                    {
+                        double qImE = halfLeadM != 0.0 ? (implAxleE + halfLeadM * Math.Sin(psiImpl)) : implAxleE;
+                        double qImN = halfLeadM != 0.0 ? (implAxleN + halfLeadM * Math.Cos(psiImpl)) : implAxleN;
+                        var (imDe, imDn, imUsedTrack, imUsedMap) = MapSlopePreview.ResolveTrailingHorizonGradient(
+                            trackMemory,
+                            terrainMap,
+                            in mapCtx,
+                            qImE,
+                            qImN,
+                            psiImpl,
+                            absSubDistM,
+                            ref runImplDzDe,
+                            ref runImplDzDn,
+                            hasTrackMem,
+                            mapOpts);
+                        implDzDe = imDe;
+                        implDzDn = imDn;
+                        if (imUsedTrack) usedTrackMemory = true;
+                        if (imUsedMap) usedMapPreview = true;
+                    }
+                    else
+                    {
+                        implDzDe = predTractorDzDe;
+                        implDzDn = predTractorDzDn;
+                    }
+
+                    _nomTractorDzDe[subIdx] = predTractorDzDe;
+                    _nomTractorDzDn[subIdx] = predTractorDzDn;
+                    _nomTankDzDe[subIdx] = tankDzDe;
+                    _nomTankDzDn[subIdx] = tankDzDn;
+                    _nomImplDzDe[subIdx] = implDzDe;
+                    _nomImplDzDn[subIdx] = implDzDn;
+                }
+                else
+                {
+                    predTractorDzDe = _nomTractorDzDe[subIdx];
+                    predTractorDzDn = _nomTractorDzDn[subIdx];
+                    tankDzDe = _nomTankDzDe[subIdx];
+                    tankDzDn = _nomTankDzDn[subIdx];
+                    implDzDe = _nomImplDzDe[subIdx];
+                    implDzDn = _nomImplDzDn[subIdx];
+                }
+
+                double diff = cmdRad - wheelRad;
+                double wantStep = diff * Math.Min(1.0, subDt / lagTau);
+                double smoothStep = Math.Abs(wantStep) <= maxSubWheelStep * 0.92
+                    ? wantStep
+                    : maxSubWheelStep * Math.Tanh(wantStep / Math.Max(1e-6, maxSubWheelStep));
+                wheelRad += smoothStep;
+
+                double tractorYawRate = eta * (speed / wheelbase) * Math.Tan(wheelRad);
+                double kappaT = Math.Abs(speed) > 0.05 ? (tractorYawRate / speed) : 0.0;
+
+                var tSlope = GroundSlope.FromGradient(0.0, predTractorDzDe, predTractorDzDn, tractorHeading);
+                double betaR = Math.Clamp(
+                    ImplementSlipPhysics.CalculateSlipAngle(
+                        in effTractorSlip, tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT) + dBetaR,
+                    -0.785398, 0.785398);
+
+                double travelDir = tractorHeading + betaR;
+                double vE = speed * Math.Sin(travelDir);
+                double vN = speed * Math.Cos(travelDir);
+
+                tractorE += vE * subDt;
+                tractorN += vN * subDt;
+                tractorHeading = ImplementJointGeometry.NormalizeAngle(tractorHeading + tractorYawRate * subDt);
+
+                double sinTh = Math.Sin(tractorHeading);
+                double cosTh = Math.Cos(tractorHeading);
+                double hitchE = tractorE - sinTh * _config.TractorHitchLength;
+                double hitchN = tractorN - cosTh * _config.TractorHitchLength;
+
+                double vHitchE = vE - _config.TractorHitchLength * tractorYawRate * cosTh;
+                double vHitchN = vN + _config.TractorHitchLength * tractorYawRate * sinTh;
+                double vHitch = Math.Sqrt(vHitchE * vHitchE + vHitchN * vHitchN);
+                double thetaHitch = Math.Atan2(vHitchE, vHitchN);
+
+                switch (_config.LinkageType)
+                {
+                    case ImplementLinkageType.FrontMounted:
+                    case ImplementLinkageType.RearMounted:
+                    {
+                        psiImpl = tractorHeading;
+                        implYawRate = tractorYawRate;
+                        break;
+                    }
+
+                    case ImplementLinkageType.Trailing:
+                    {
+                        var iSlope = GroundSlope.FromGradient(0.0, implDzDe, implDzDn, psiImpl);
+                        double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
+                        double betaI = Math.Clamp(
+                            ImplementSlipPhysics.CalculateSlipAngle(
+                                in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa) + dBetaImpl,
+                            -0.785398, 0.785398);
+
+                        double b = Math.Max(0.1, _config.ImplementHitchLength);
+                        double dotPsi = (vHitch / b) * Math.Sin(thetaHitch - psiImpl - betaI);
+                        implYawRate = dotPsi;
+                        psiImpl = ImplementJointGeometry.NormalizeAngle(psiImpl + dotPsi * subDt);
+
+                        implAxleE = hitchE - Math.Sin(psiImpl) * b;
+                        implAxleN = hitchN - Math.Cos(psiImpl) * b;
+                        break;
+                    }
+
+                    case ImplementLinkageType.TowBetweenTractor:
+                    {
+                        var tankSlope = GroundSlope.FromGradient(0.0, tankDzDe, tankDzDn, psiTank);
+                        double tankKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
+                        double betaTank = Math.Clamp(
+                            ImplementSlipPhysics.CalculateSlipAngle(
+                                in _activeTankSlip, tankSlope.CrossSlopeRad, tankSlope.GradeRad, vHitch, tankKappa),
+                            -0.785398, 0.785398);
+
+                        double bTank = Math.Max(0.1, _config.TankHitchLength);
+                        double dotPsiTank = (vHitch / bTank) * Math.Sin(thetaHitch - psiTank - betaTank);
+                        psiTank = ImplementJointGeometry.NormalizeAngle(psiTank + dotPsiTank * subDt);
+
+                        double sinTank = Math.Sin(psiTank);
+                        double cosTank = Math.Cos(psiTank);
+                        tankAxleE = hitchE - sinTank * bTank;
+                        tankAxleN = hitchN - cosTank * bTank;
+                        double hitch2E = tankAxleE - sinTank * _config.TankRearHitch;
+                        double hitch2N = tankAxleN - cosTank * _config.TankRearHitch;
+
+                        double tankTotalLen = bTank + _config.TankRearHitch;
+                        double vHitch2E = vHitchE - tankTotalLen * dotPsiTank * cosTank;
+                        double vHitch2N = vHitchN + tankTotalLen * dotPsiTank * sinTank;
+                        double vHitch2 = Math.Sqrt(vHitch2E * vHitch2E + vHitch2N * vHitch2N);
+                        double thetaHitch2 = Math.Atan2(vHitch2E, vHitch2N);
+
+                        var iSlope = GroundSlope.FromGradient(0.0, implDzDe, implDzDn, psiImpl);
+                        double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
+                        double betaI = Math.Clamp(
+                            ImplementSlipPhysics.CalculateSlipAngle(
+                                in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa) + dBetaImpl,
+                            -0.785398, 0.785398);
+
+                        double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
+                        double dotPsiImpl = (vHitch2 / bImpl) * Math.Sin(thetaHitch2 - psiImpl - betaI);
+                        implYawRate = dotPsiImpl;
+                        psiImpl = ImplementJointGeometry.NormalizeAngle(psiImpl + dotPsiImpl * subDt);
+
+                        implAxleE = hitch2E - Math.Sin(psiImpl) * bImpl;
+                        implAxleN = hitch2N - Math.Cos(psiImpl) * bImpl;
+                        break;
+                    }
+                }
+            }
+
+            var (wpE, wpN, _) = ImplementJointGeometry.ComputeWorkingPoint(
+                _config, tractorE, tractorN, tractorHeading, implAxleE, implAxleN, psiImpl);
+
+            double tSignedErr;
+            double wSignedErr;
+
+            if (isNominal)
+            {
+                var tProj = path.Project(tractorE, tractorN, segHintT, localWindowSegments: 6);
+                var wProj = path.Project(wpE, wpN, segHintW, localWindowSegments: 6);
+
+                segHintT = tProj.SegmentIndex;
+                segHintW = wProj.SegmentIndex;
+                _nomSegTractor[k] = segHintT;
+                _nomSegWp[k] = segHintW;
+
+                _nomCloseTE[k] = tProj.ClosestEasting;
+                _nomCloseTN[k] = tProj.ClosestNorthing;
+                _nomSinPathT[k] = Math.Sin(tProj.PathHeadingRad);
+                _nomCosPathT[k] = Math.Cos(tProj.PathHeadingRad);
+                _nomKappaT[k] = tProj.CurvatureInvM;
+
+                _nomCloseWE[k] = wProj.ClosestEasting;
+                _nomCloseWN[k] = wProj.ClosestNorthing;
+                _nomSinPathW[k] = Math.Sin(wProj.PathHeadingRad);
+                _nomCosPathW[k] = Math.Cos(wProj.PathHeadingRad);
+                _nomKappaW[k] = wProj.CurvatureInvM;
+
+                double absK = Math.Abs(tProj.CurvatureInvM);
+                if (absK > maxAbsCurvature) maxAbsCurvature = absK;
+
+                _nomCurveFfRad[k] = Math.Clamp(
+                    Math.Atan((wheelbase * tProj.CurvatureInvM) / eta),
+                    -maxSteerRad,
+                    maxSteerRad);
+
+                tSignedErr = tProj.SignedCrossTrackM;
+                wSignedErr = wProj.SignedCrossTrackM;
+            }
+            else
+            {
+                // Exact second-order osculating Frenet projection around the nominal closest point (O(1) arithmetic)
+                double dte = tractorE - _nomCloseTE[k];
+                double dtn = tractorN - _nomCloseTN[k];
+                double dnT = dte * _nomCosPathT[k] - dtn * _nomSinPathT[k];
+                double dsT = dte * _nomSinPathT[k] + dtn * _nomCosPathT[k];
+                double kapT = _nomKappaT[k];
+                tSignedErr = dnT - (0.5 * kapT * dsT * dsT) / Math.Max(0.25, 1.0 - kapT * dnT);
+
+                double dwe = wpE - _nomCloseWE[k];
+                double dwn = wpN - _nomCloseWN[k];
+                double dnW = dwe * _nomCosPathW[k] - dwn * _nomSinPathW[k];
+                double dsW = dwe * _nomSinPathW[k] + dwn * _nomCosPathW[k];
+                double kapW = _nomKappaW[k];
+                wSignedErr = dnW - (0.5 * kapW * dsW * dsW) / Math.Max(0.25, 1.0 - kapW * dnW);
+            }
+
+            outWpErr[k] = wSignedErr + _offsetDisturbanceM;
+            outTractorErr[k] = tSignedErr;
+
+            double hitchAngleAbs = 0.0;
+            if (_config.LinkageType == ImplementLinkageType.Trailing)
+            {
+                hitchAngleAbs = Math.Abs(ImplementJointGeometry.WrapPi(tractorHeading - psiImpl));
+            }
+            else if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor)
+            {
+                double j1 = Math.Abs(ImplementJointGeometry.WrapPi(tractorHeading - psiTank));
+                double j2 = Math.Abs(ImplementJointGeometry.WrapPi(psiTank - psiImpl));
+                hitchAngleAbs = Math.Max(j1, j2);
+            }
+            outHitchExcess[k] = Math.Max(0.0, hitchAngleAbs - maxHitchRad);
+        }
+    }
+
+    private void AssembleGaussNewtonSystem(
+        double currentWpErrM,
+        double speedMs,
+        double stepDt,
+        double dtCycle)
+    {
+        Array.Clear(_hessian, 0, _hessian.Length);
+        Array.Clear(_gradient, 0, _gradient.Length);
+
+        double invDt = 1.0 / stepDt;
+        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
+        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
+        double wTractorNom = Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt;
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt;
+        const double wHitchJackknife = 500.0;
+
+        Span<double> rowJ = stackalloc double[KnotCount];
+
+        for (int k = 0; k < _nSteps; k++)
+        {
+            int baseIdx = k * KnotCount;
+
+            double termMult = k >= _nSteps - 3
+                ? 1.0 + (_options.TerminalErrorMultiplier - 1.0) * ((k - (_nSteps - 4)) / 3.0)
+                : 1.0;
+
+            // 1. Implement working-point cross-track error residual
+            double wWpK = wWpBase * termMult;
+            double rWp = _nomWpErr[k];
+            for (int j = 0; j < KnotCount; j++) rowJ[j] = _jWp[baseIdx + j];
+            AccumulateWeightedResidual(wWpK, rWp, rowJ);
+
+            // 2. Working-point lateral velocity (course damping, zero steady-state bias on side hills)
+            if (wWpRate > 0.0)
+            {
+                double prevErr = k == 0 ? (currentWpErrM + _offsetDisturbanceM) : _nomWpErr[k - 1];
+                double rRate = (_nomWpErr[k] - prevErr) * invDt;
+                for (int j = 0; j < KnotCount; j++)
+                {
+                    double jPrev = k == 0 ? 0.0 : _jWp[(k - 1) * KnotCount + j];
+                    rowJ[j] = (_jWp[baseIdx + j] - jPrev) * invDt;
+                }
+                AccumulateWeightedResidual(wWpRate, rRate, rowJ);
+            }
+
+            // 3. Small nominal tractor offset preference
+            if (wTractorNom > 0.0)
+            {
+                for (int j = 0; j < KnotCount; j++) rowJ[j] = _jTractor[baseIdx + j];
+                AccumulateWeightedResidual(wTractorNom, _nomTractorErr[k], rowJ);
+            }
+
+            // 4. Soft hitch jackknife guard
+            if (_nomHitchExcess[k] > 0.0)
+            {
+                for (int j = 0; j < KnotCount; j++) rowJ[j] = _jHitch[baseIdx + j];
+                AccumulateWeightedResidual(wHitchJackknife, _nomHitchExcess[k], rowJ);
+            }
+
+            // 5. Kinematic path-curvature feedforward steering regularization
+            double rFf = _uScheduleRad[k] - _nomCurveFfRad[k];
+            for (int j = 0; j < KnotCount; j++) rowJ[j] = _uBasis[baseIdx + j];
+            AccumulateWeightedResidual(wFfReg, rFf, rowJ);
+
+            // 6. Horizon steering smoothness (u[k] - u[k-1])
+            if (k > 0 && wRate > 0.0)
+            {
+                double rDu = _uScheduleRad[k] - _uScheduleRad[k - 1];
+                int prevBase = (k - 1) * KnotCount;
+                for (int j = 0; j < KnotCount; j++)
+                {
+                    rowJ[j] = _uBasis[baseIdx + j] - _uBasis[prevBase + j];
+                }
+                AccumulateWeightedResidual(wRate, rDu, rowJ);
+            }
+        }
+
+        // 7. Rate-invariant immediate command smoothness relative to previous cycle's command
+        if (_hasWarmStart && _options.ImmediateCommandSmoothnessWeight > 0.0)
+        {
+            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle);
+            double rImm = _zKnotsRad[0] - _prevCommandRad;
+            _gradient[0] += wImm * rImm;
+            _hessian[0] += wImm;
+        }
+
+        // 8. Small Levenberg-Marquardt diagonal damping for rock-solid positive definiteness
+        for (int j = 0; j < KnotCount; j++)
+        {
+            _hessian[j * KnotCount + j] += 1.0e-3;
+        }
+    }
+
+    private void AccumulateWeightedResidual(double weight, double residual, ReadOnlySpan<double> jacobianRow)
+    {
+        for (int a = 0; a < KnotCount; a++)
+        {
+            double wJa = weight * jacobianRow[a];
+            if (wJa == 0.0) continue;
+
+            _gradient[a] += wJa * residual;
+            int rowA = a * KnotCount;
+            for (int b = 0; b <= a; b++)
+            {
+                double term = wJa * jacobianRow[b];
+                _hessian[rowA + b] += term;
+                if (a != b)
+                {
+                    _hessian[b * KnotCount + a] += term;
+                }
+            }
+        }
+    }
+
+    private double EvaluateNonlinearMeritCost(
+        ReadOnlySpan<double> uScheduleRad,
+        ReadOnlySpan<double> wpErr,
+        ReadOnlySpan<double> tractorErr,
+        ReadOnlySpan<double> hitchExcess,
+        double currentWpErrM,
+        double stepDt,
+        double dtCycle)
+    {
+        double invDt = 1.0 / stepDt;
+        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
+        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
+        double wTractorNom = Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt;
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt;
+
+        double cost = 0.0;
+        for (int k = 0; k < _nSteps; k++)
+        {
+            double termMult = k >= _nSteps - 3
+                ? 1.0 + (_options.TerminalErrorMultiplier - 1.0) * ((k - (_nSteps - 4)) / 3.0)
+                : 1.0;
+
+            double eW = wpErr[k];
+            cost += 0.5 * (wWpBase * termMult) * eW * eW;
+
+            double prevErr = k == 0 ? (currentWpErrM + _offsetDisturbanceM) : wpErr[k - 1];
+            double rateW = (eW - prevErr) * invDt;
+            cost += 0.5 * wWpRate * rateW * rateW;
+
+            double eT = tractorErr[k];
+            cost += 0.5 * wTractorNom * eT * eT;
+
+            if (hitchExcess[k] > 0.0)
+            {
+                cost += 0.5 * 500.0 * hitchExcess[k] * hitchExcess[k];
+            }
+
+            double rFf = uScheduleRad[k] - _nomCurveFfRad[k];
+            cost += 0.5 * wFfReg * rFf * rFf;
+
+            if (k > 0)
+            {
+                double du = uScheduleRad[k] - uScheduleRad[k - 1];
+                cost += 0.5 * wRate * du * du;
+            }
+        }
+
+        if (_hasWarmStart && _options.ImmediateCommandSmoothnessWeight > 0.0)
+        {
+            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle);
+            double dImm = uScheduleRad[0] - _prevCommandRad;
+            cost += 0.5 * wImm * dImm * dImm;
+        }
+
+        return cost;
+    }
+
+    private void ExpandKnotsToSchedule(ReadOnlySpan<double> knots, Span<double> schedule)
+    {
+        for (int k = 0; k < _nSteps; k++)
+        {
+            int baseIdx = k * KnotCount;
+            double sum = 0.0;
+            for (int j = 0; j < KnotCount; j++)
+            {
+                double w = _uBasis[baseIdx + j];
+                if (w != 0.0)
+                {
+                    sum += w * knots[j];
+                }
+            }
+            schedule[k] = sum;
+        }
+    }
+
+    private static int[] BuildKnotIndices(int nSteps)
+    {
+        var indices = new int[KnotCount];
+        indices[0] = 0;
+        indices[1] = 1;
+        for (int j = 2; j < KnotCount; j++)
+        {
+            double frac = (double)(j - 1) / (KnotCount - 1);
+            int idx = 1 + (int)Math.Round(frac * (nSteps - 2));
+            indices[j] = Math.Max(indices[j - 1] + 1, Math.Min(nSteps - (KnotCount - 1 - j), idx));
+        }
+        indices[KnotCount - 1] = nSteps - 1;
+        return indices;
+    }
+
+    private static double[] BuildLinearKnotBasis(int nSteps, int[] knotIndices)
+    {
+        var basis = new double[nSteps * KnotCount];
+        int seg = 0;
+        for (int k = 0; k < nSteps; k++)
+        {
+            while (seg + 1 < KnotCount - 1 && k > knotIndices[seg + 1])
+            {
+                seg++;
+            }
+
+            int k0 = knotIndices[seg];
+            int k1 = knotIndices[seg + 1];
+            if (k1 <= k0)
+            {
+                basis[k * KnotCount + seg] = 1.0;
+            }
+            else
+            {
+                double alpha = Math.Clamp((double)(k - k0) / (k1 - k0), 0.0, 1.0);
+                basis[k * KnotCount + seg] = 1.0 - alpha;
+                basis[k * KnotCount + seg + 1] = alpha;
+            }
+        }
+        return basis;
+    }
+
+    private static double ElapsedMillisecondsSince(long startTimestamp)
+    {
+        long elapsedTicks = Stopwatch.GetTimestamp() - startTimestamp;
+        return (elapsedTicks * 1000.0) / Stopwatch.Frequency;
+    }
+}

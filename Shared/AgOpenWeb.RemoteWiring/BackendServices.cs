@@ -10,8 +10,10 @@ using AgOpenWeb.Services.Coverage;
 using AgOpenWeb.Services.Geometry;
 using AgOpenWeb.Services.Gps;
 using AgOpenWeb.Services.Headland;
+using AgOpenWeb.Services.ImplementSteer;
 using AgOpenWeb.Services.Interfaces;
 using AgOpenWeb.Services.Pipeline;
+using AgOpenWeb.Services.Profile;
 using AgOpenWeb.Services.Section;
 using AgOpenWeb.Services.Threading;
 using AgOpenWeb.Services.Tool;
@@ -90,9 +92,15 @@ public static class BackendServices
 
         // Guidance algorithm services
         services.AddSingleton<ITrackGuidanceService, TrackGuidanceService>();
+        services.AddSingleton<IRowSelectionService, RowSelectionService>();
+        services.AddSingleton<IImplementPoseSource, ToolPositionImplementPoseSource>();
+        services.AddSingleton<IAutoPathRecorderService, AutoPathRecorderService>();
+        services.AddSingleton<IAutoPathGuidanceService, AutoPathGuidanceService>();
 
         // AutoSteer pipeline service (zero-copy GPS→PGN path)
         services.AddSingleton<IAutoSteerService, AutoSteerService>();
+        services.AddSingleton<IImplementReceiverService, ImplementReceiverService>();
+        services.AddSingleton<IPassiveImplementSteerService, PassiveImplementSteerService>();
 
         // ISOBUS task controller link: PGN 240 heartbeat in, PGN 241 section control out
         services.AddSingleton<IIsobusTaskControllerService, AgOpenWeb.Services.Isobus.IsobusTaskControllerService>();
@@ -144,6 +152,7 @@ public static class BackendServices
         // Vehicle profile service
         services.AddSingleton<IVehicleProfileService, VehicleProfileService>();
         services.AddSingleton<IToolProfileService, ToolProfileService>();
+        services.AddSingleton<IImplementPairingProfileService, ImplementPairingProfileService>();
 
         // NTRIP profile service
         services.AddSingleton<INtripProfileService, NtripProfileService>();

@@ -18,5 +18,6 @@ public enum TrackMode
     BndCurve = 32,
     WaterPivot = 64,
     RecordedPath = 128,
-    Contour = 256
+    Contour = 256,
+    Row = 512
 }

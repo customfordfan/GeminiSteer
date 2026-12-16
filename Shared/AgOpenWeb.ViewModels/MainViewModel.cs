@@ -150,6 +150,9 @@ public partial class MainViewModel : ObservableObject
 
     // Field properties
     private string _fieldsRootDirectory = string.Empty;
+    private readonly IRowSelectionService _rowSelectionService;
+    private readonly IAutoPathRecorderService _autoPathRecorder;
+    private readonly IAutoPathGuidanceService? _autoPathGuidance;
 
     public MainViewModel(
         IUdpCommunicationService udpService,
@@ -193,9 +196,18 @@ public partial class MainViewModel : ObservableObject
         IBatteryService batteryService,
         IUiDispatcher uiDispatcher,
         IUiTimerFactory uiTimerFactory,
-        IIsobusTaskControllerService? isobus = null)
+        IIsobusTaskControllerService? isobus = null,
+        IRowSelectionService? rowSelectionService = null,
+        IAutoPathRecorderService? autoPathRecorder = null,
+        IAutoPathGuidanceService? autoPathGuidance = null)
     {
         _isobus = isobus;
+        _rowSelectionService = rowSelectionService ?? new Services.Track.RowSelectionService();
+        _autoPathRecorder = autoPathRecorder ?? new Services.Track.AutoPathRecorderService(
+            configStore,
+            new Services.Track.ToolPositionImplementPoseSource(toolPositionService),
+            sectionControlService);
+        _autoPathGuidance = autoPathGuidance;
         _logger = logger;
         _configStore = configStore;
         _persistentStateService = persistentStateService;
@@ -1883,11 +1895,11 @@ public partial class MainViewModel : ObservableObject
                 IsAutoSteerAvailable = value != null || IsContourModeOn;
                 SaveLastUsedTrack(); // reopen the field on the same track (#148)
 
-                // No U-turns on a closed/polygon track — turn the toggle off and
-                // refresh the dependent UI (button visibility) (#421).
-                if (IsActiveTrackClosed && IsYouTurnEnabled)
+                // No U-turns on a closed/polygon track or an individual finite row (#421, #954).
+                if (IsYouTurnDisallowed && IsYouTurnEnabled)
                     IsYouTurnEnabled = false;
                 OnPropertyChanged(nameof(IsActiveTrackClosed));
+                OnPropertyChanged(nameof(IsActiveTrackRow));
                 OnPropertyChanged(nameof(IsManualUTurnVisible));
                 RaiseUTurnButtonVisibleChanged();
                 RaiseStatusStripChanged();
@@ -2279,6 +2291,8 @@ public partial class MainViewModel : ObservableObject
         }
         var names = SavedTracks.Select(t => t.Name).ToList();
         SavedTracks.Clear();
+        _autoPathGuidance?.Disable();
+        _rowSelectionService.Invalidate();
         SelectedTrack = null;
         RebuildRecordedPathsAndContours(); // clear rec-path/contour display
         SaveTracksToFile();
@@ -3273,6 +3287,13 @@ public partial class MainViewModel : ObservableObject
     // AB Line Guidance Commands - Bottom Bar (always visible)
     public ICommand? SnapLeftCommand { get; private set; }
     public ICommand? StartPivotRecordingCommand { get; private set; }
+    public ICommand? StartRowRecordingCommand { get; private set; }
+    public ICommand? SelectNearestRowCommand { get; private set; }
+    public ICommand? StartAutoPathRecordingCommand { get; private set; }
+    public ICommand? StopAutoPathRecordingCommand { get; private set; }
+    public ICommand? SetRowSetVisibleCommand { get; private set; }
+    public ICommand? DeleteRowSetCommand { get; private set; }
+    public bool IsAutoPathRecording => _autoPathRecorder.IsRecording;
     public ICommand? SnapRightCommand { get; private set; }
     public ICommand? UTurnCommand { get; private set; }
 

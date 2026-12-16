@@ -204,4 +204,38 @@ public class GuidanceConfig : ObservableObject
         get => _tramLine;
         set => SetProperty(ref _tramLine, Math.Max(1, value));
     }
+
+    // Individual finite row paths (PR #292 / Issue #954)
+    public const double DefaultRowCaptureDistance = 1.5;
+    public const double DefaultRowCaptureHeadingDegrees = 30.0;
+
+    private bool _isAutoSelectRowEnabled;
+    /// <summary>When enabled, engaging AutoSteer automatically selects the nearest qualifying
+    /// finite row track within <see cref="RowCaptureDistance"/> and <see cref="RowCaptureHeadingDegrees"/>.
+    /// Never engages AutoSteer by itself.</summary>
+    public bool IsAutoSelectRowEnabled
+    {
+        get => _isAutoSelectRowEnabled;
+        set => SetProperty(ref _isAutoSelectRowEnabled, value);
+    }
+
+    private double _rowCaptureDistance = DefaultRowCaptureDistance;
+    /// <summary>Maximum lateral capture distance (metres) for automatic nearest-row acquisition
+    /// and capture-loss disengagement while steering in nearest-row mode.</summary>
+    public double RowCaptureDistance
+    {
+        get => _rowCaptureDistance;
+        set => SetProperty(ref _rowCaptureDistance,
+            double.IsFinite(value) ? Math.Clamp(value, 0.25, 25.0) : DefaultRowCaptureDistance);
+    }
+
+    private double _rowCaptureHeadingDegrees = DefaultRowCaptureHeadingDegrees;
+    /// <summary>Maximum heading difference (degrees, either direction along the row) for
+    /// automatic nearest-row acquisition.</summary>
+    public double RowCaptureHeadingDegrees
+    {
+        get => _rowCaptureHeadingDegrees;
+        set => SetProperty(ref _rowCaptureHeadingDegrees,
+            double.IsFinite(value) ? Math.Clamp(value, 5.0, 85.0) : DefaultRowCaptureHeadingDegrees);
+    }
 }

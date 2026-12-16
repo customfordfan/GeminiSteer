@@ -83,7 +83,7 @@ Property details:
 - **Dates:** ISO 8601 round-trip format with offset, e.g. `2026-09-22T13:27:47.7408110-05:00`.
 - **`areaHectares`:** informational, written by AgOpenWeb, ignored on read.
 - **`isHard`:** hard boundary (autosteer stops at it). **`isDriveThrough`:** an inner boundary the tractor may drive through.
-- **`trackType`:** integer. `2` AB line (2 points, infinite extension), `4` curve, `8` boundary outer, `16` boundary inner, `32` boundary curve, `64` water pivot, `128` recorded path, `256` contour. Unknown values read as `2`. AgShare's AB and curve lines map to `2` and `4`.
+- **`trackType`:** integer. `2` AB line (2 points, infinite extension), `4` curve, `8` boundary outer, `16` boundary inner, `32` boundary curve, `64` water pivot, `128` recorded path, `256` contour, `512` individual finite row path (open, driven directly with no parallel pass offset, nudge, or U-turn; optional AutoPath properties `rowSetId`, `rowSetName`, `rowSpacing`, `sourcePassIndex`, `rowIndexInPass`). Unknown values read as `2`. AgShare's AB and curve lines map to `2` and `4`.
 - **`isClosed`:** the curve is a loop. **`noPassOffset`:** don't offset this track by pass width. **`nudgeDistance`:** metres, signed. **`isVisible`:** defaults to `true` when absent.
 - **Flag `color`:** `0` red, `1` green, `2` yellow, `3` blue, `4` orange, `5` purple, `6` cyan, `7` pink, `8` white, `9` black. **`id`:** the flag's unique number.
 - **`headland-line`:** headland guidance paths built from the boundary. `moveDistance` in metres; `mode` and `aPointIndex` are AgOpenWeb builder state, preserve them as read.

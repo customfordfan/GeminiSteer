@@ -32,7 +32,7 @@ public class ElevationLogService : IElevationLogService
 
     public void LogPoint(double latitude, double longitude, double altitude,
         double antennaHeight, int fixQuality,
-        double easting, double northing, double heading, double roll)
+        double easting, double northing, double heading, double roll, double pitch = 0.0)
     {
         if (!IsEnabled) return;
 
@@ -48,7 +48,12 @@ public class ElevationLogService : IElevationLogService
         _lastEasting = easting;
         _lastNorthing = northing;
 
-        double elevation = altitude - antennaHeight;
+        // Correct for vehicle roll and pitch on terrain slopes so antenna height projects
+        // down to true ground elevation (Hard Rule #6).
+        double rollRad = roll * (Math.PI / 180.0);
+        double pitchRad = pitch * (Math.PI / 180.0);
+        double verticalAntennaHeight = antennaHeight * Math.Cos(rollRad) * Math.Cos(pitchRad);
+        double elevation = altitude - verticalAntennaHeight;
 
         _buffer.AppendLine(string.Format(CultureInfo.InvariantCulture,
             "{0:F7},{1:F7},{2:F3},{3},{4:F3},{5:F3},{6:F3},{7:F3}",

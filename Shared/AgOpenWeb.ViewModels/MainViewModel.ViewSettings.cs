@@ -302,13 +302,13 @@ public partial class MainViewModel
     /// (config/state audit §13.2).
     /// </summary>
     public bool IsUTurnButtonVisible =>
-        IsAutoSteerAvailable && !IsActiveTrackClosed;
+        IsAutoSteerAvailable && !IsYouTurnDisallowed;
 
     /// <summary>
     /// Manual U-turn left/right buttons: visible only while steering AND not on a
     /// closed (polygon) track (#421).
     /// </summary>
-    public bool IsManualUTurnVisible => IsAutoSteerEngaged && !IsActiveTrackClosed;
+    public bool IsManualUTurnVisible => IsAutoSteerEngaged && !IsYouTurnDisallowed;
 
     /// <summary>
     /// On-map U-Turn overlay (the two yellow manual-turn arrows). Same conditions

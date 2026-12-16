@@ -384,17 +384,23 @@ public class TrackGuidanceService : ITrackGuidanceService
         double sped = Math.Abs(input.AvgSpeed);
         sped = sped > 1 ? 1 + 0.277 * (sped - 1) : 1;
 
-        // Cross-track component, filtered 50/50 with the last cycle's
+        // Cross-track component, filtered with the last cycle's
+        double dt = input.DeltaTime > 0 ? input.DeltaTime : 0.1;
+        double dtScale = dt / 0.1;
         double xteCorrection = Math.Atan(output.DistanceFromLineSteer * input.StanleyDistanceErrorGain / sped);
-        state.XTrackSteerCorrection = prev.XTrackSteerCorrection * 0.5 + xteCorrection * 0.5;
+        double alphaXTrack = 1.0 - Math.Pow(0.5, dtScale);
+        state.XTrackSteerCorrection = prev.XTrackSteerCorrection * (1.0 - alphaXTrack) + xteCorrection * alphaXTrack;
 
-        // Its derivative, sampled every 6th cycle: gates the integral below
-        state.DistSteerError = prev.DistSteerError * 0.95 + (state.XTrackSteerCorrection * 60) * 0.05;
+        // Its derivative, sampled every ~0.6 s: gates the integral below
+        double alphaDist = 1.0 - Math.Pow(0.95, dtScale);
+        state.DistSteerError = prev.DistSteerError * (1.0 - alphaDist) + (state.XTrackSteerCorrection * 60) * alphaDist;
         state.Counter = prev.Counter + 1;
-        if (state.Counter > 5)
+        state.ElapsedTime = prev.ElapsedTime + dt;
+        if (state.ElapsedTime >= 0.599)
         {
-            state.DerivativeDistError = state.DistSteerError - prev.LastDistSteerError;
+            state.DerivativeDistError = (state.DistSteerError - prev.LastDistSteerError) * (0.6 / state.ElapsedTime);
             state.LastDistSteerError = state.DistSteerError;
+            state.ElapsedTime = 0;
             state.Counter = 0;
         }
         else
@@ -437,15 +443,19 @@ public class TrackGuidanceService : ITrackGuidanceService
 
         if (input.PurePursuitIntegralGain != 0 && !input.IsReverse)
         {
-            state.PivotDistanceError = output.DistanceFromLinePivot * 0.2 + prev.PivotDistanceError * 0.8;
+            double dt = input.DeltaTime > 0 ? input.DeltaTime : 0.1;
+            double dtScale = dt / 0.1;
+            double alphaPP = 1.0 - Math.Pow(0.8, dtScale);
+            state.PivotDistanceError = output.DistanceFromLinePivot * alphaPP + prev.PivotDistanceError * (1.0 - alphaPP);
             state.Counter = prev.Counter + 1;
+            state.ElapsedTime = prev.ElapsedTime + dt;
 
-            if (state.Counter > 4)
+            if (state.ElapsedTime >= 0.499)
             {
-                state.PivotDerivative = state.PivotDistanceError - prev.PivotDistanceErrorLast;
+                state.PivotDerivative = (state.PivotDistanceError - prev.PivotDistanceErrorLast) / state.ElapsedTime;
                 state.PivotDistanceErrorLast = state.PivotDistanceError;
+                state.ElapsedTime = 0;
                 state.Counter = 0;
-                state.PivotDerivative *= 2;
             }
             else
             {
@@ -461,13 +471,13 @@ public class TrackGuidanceService : ITrackGuidanceService
                     (prev.Integral > 0 && output.DistanceFromLinePivot > 0))
                 {
                     // Rapidly decrease integral when crossing line wrong way
-                    state.Integral = prev.Integral + state.PivotDistanceError * input.PurePursuitIntegralGain * -0.04;
+                    state.Integral = prev.Integral + state.PivotDistanceError * input.PurePursuitIntegralGain * -0.04 * dtScale;
                 }
                 else
                 {
                     if (Math.Abs(output.DistanceFromLinePivot) > 0.02)
                     {
-                        state.Integral = prev.Integral + state.PivotDistanceError * input.PurePursuitIntegralGain * -0.02;
+                        state.Integral = prev.Integral + state.PivotDistanceError * input.PurePursuitIntegralGain * -0.02 * dtScale;
                         state.Integral = Math.Clamp(state.Integral, -0.2, 0.2);
                     }
                     else
@@ -478,7 +488,7 @@ public class TrackGuidanceService : ITrackGuidanceService
             }
             else
             {
-                state.Integral = prev.Integral * 0.95;
+                state.Integral = prev.Integral * Math.Pow(0.95, dtScale);
             }
         }
         else
@@ -487,6 +497,7 @@ public class TrackGuidanceService : ITrackGuidanceService
             state.PivotDistanceError = 0;
             state.PivotDistanceErrorLast = prev.PivotDistanceErrorLast;
             state.Counter = prev.Counter;
+            state.ElapsedTime = prev.ElapsedTime;
             state.PivotDerivative = 0;
         }
     }
@@ -500,8 +511,11 @@ public class TrackGuidanceService : ITrackGuidanceService
     {
         var state = output.State;
         double pivotDistance = output.DistanceFromLinePivot;
+        double dt = input.DeltaTime > 0 ? input.DeltaTime : 0.1;
+        double dtScale = dt / 0.1;
 
-        state.PivotDistanceError = prev.PivotDistanceError * 0.6 + pivotDistance * 0.4;
+        double alphaPivot = 1.0 - Math.Pow(0.6, dtScale);
+        state.PivotDistanceError = prev.PivotDistanceError * (1.0 - alphaPivot) + pivotDistance * alphaPivot;
 
         if (input.AvgSpeed > 1 && input.IsAutoSteerOn &&
             Math.Abs(state.DerivativeDistError) < 1 && Math.Abs(state.PivotDistanceError) < 0.25)
@@ -510,11 +524,11 @@ public class TrackGuidanceService : ITrackGuidanceService
                 (prev.Integral > 0 && pivotDistance > 0))
             {
                 // Over the line heading the wrong way: unwind quickly
-                state.Integral = prev.Integral + state.PivotDistanceError * input.StanleyIntegralGain * -0.03;
+                state.Integral = prev.Integral + state.PivotDistanceError * input.StanleyIntegralGain * -0.03 * dtScale;
             }
             else
             {
-                state.Integral = prev.Integral + state.PivotDistanceError * input.StanleyIntegralGain * -0.01;
+                state.Integral = prev.Integral + state.PivotDistanceError * input.StanleyIntegralGain * -0.01 * dtScale;
             }
 
             if (input.StanleyIntegralGain == 0)
@@ -522,7 +536,7 @@ public class TrackGuidanceService : ITrackGuidanceService
         }
         else
         {
-            state.Integral = prev.Integral * 0.7;
+            state.Integral = prev.Integral * Math.Pow(0.7, dtScale);
         }
 
         if (input.IsReverse)

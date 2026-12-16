@@ -48,15 +48,18 @@ internal sealed class GuidanceStep
     private readonly ITrackGuidanceService _trackGuidanceService;
     private readonly YouTurnGuidanceService _youTurnGuidanceService;
     private readonly IAutoSteerService _autoSteerService;
+    private readonly IPassiveImplementSteerService? _passiveImplementSteerService;
     private readonly ILogger _logger;
 
     public GuidanceStep(ConfigurationStore configStore, ITrackGuidanceService trackGuidanceService,
-        YouTurnGuidanceService youTurnGuidanceService, IAutoSteerService autoSteerService, ILogger logger)
+        YouTurnGuidanceService youTurnGuidanceService, IAutoSteerService autoSteerService, ILogger logger,
+        IPassiveImplementSteerService? passiveImplementSteerService = null)
     {
         _configStore = configStore;
         _trackGuidanceService = trackGuidanceService;
         _youTurnGuidanceService = youTurnGuidanceService;
         _autoSteerService = autoSteerService;
+        _passiveImplementSteerService = passiveImplementSteerService;
         _logger = logger;
     }
 
@@ -65,6 +68,7 @@ internal sealed class GuidanceStep
     // to. ApplyGpsCycleResult mirrors it back to the observable State.Guidance on the UI thread.
     private readonly GuidanceWorkingState _guidanceWorking = new();
     private double _lastCrossTrackError; // last cycle's XTE, for the look-ahead (#110)
+    private long _lastGuidanceTicks;
     // ── Pipeline-owned guidance state (only touched on background thread) ─
     private Models.Track.TrackGuidanceState? _trackGuidanceState;
     // Previous along-track travel direction; a change forces a global nearest
@@ -110,11 +114,16 @@ internal sealed class GuidanceStep
         _guidanceWorking.NudgeOffset = nudgeOffset;
         // Reset guidance state when track changes so we do a global search
         _trackGuidanceState = null;
+        _lastGuidanceTicks = 0;
         _lastCrossTrackError = 0; // a new line has no previous XTE for the look-ahead (#110)
     }
 
     /// <summary>AutoSteer switched off on the host loop, taken at the cycle's start: the next engage searches the line afresh.</summary>
-    public void ForgetSteering() => _trackGuidanceState = null;
+    public void ForgetSteering()
+    {
+        _trackGuidanceState = null;
+        _lastGuidanceTicks = 0;
+    }
 
     /// <summary>The track this cycle's pass and nudge belong to (#107), and this cycle's contour and reversing.</summary>
     public void Stamp(Models.Track.Track? track) => _guidanceWorking.ActiveTrack = track;
@@ -127,6 +136,14 @@ internal sealed class GuidanceStep
     /// </summary>
     public void ApplyIntents(PipelineIntentBatch intents, UTurnStep uTurn)
     {
+        // Individual finite rows have no parallel passes and no nudge (#954).
+        if (_guidanceWorking.ActiveTrack is { IsRow: true })
+        {
+            _guidanceWorking.HowManyPathsAway = 0;
+            _guidanceWorking.NudgeOffset = 0;
+            return;
+        }
+
         // #50. A snap mid-turn is IGNORED entirely: applying it would shift the
         // displayed track (HowManyPathsAway) while the tractor is committed to the
         // executing arc's already-computed target — so it lands on the OLD pass and
@@ -224,6 +241,13 @@ internal sealed class GuidanceStep
         // Always compute the display track when we have a track (for map visualization)
         if (hasTrack)
         {
+            if (track!.IsRow)
+            {
+                passNumber = 0;
+                nudgeOffset = 0;
+                _guidanceWorking.HowManyPathsAway = 0;
+                _guidanceWorking.NudgeOffset = 0;
+            }
             var config2 = _configStore;
             // Which way along the track we drive decides which side of the pass the tractor
             // steers with a tool offset (#446), so it is known before any line is placed. Held
@@ -251,8 +275,8 @@ internal sealed class GuidanceStep
             // Curve tracks: extend the displayed (magenta) line straight to the U-turn so
             // there's no visible gap between the guidance line and the turn (the line the
             // tractor follows, CalculateTrackGuidance, is extended the same way). No-op for
-            // closed loops.
-            bool extendDisp = track!.Points.Count > 2 && !track.IsClosed;
+            // closed loops or individual finite rows (#954).
+            bool extendDisp = track!.Points.Count > 2 && !track.IsClosed && !track.IsRow;
 
             if (Math.Abs(distAway) < 0.01)
             {
@@ -387,35 +411,93 @@ internal sealed class GuidanceStep
             }
             else
             {
-                // Normal track guidance
-                var guidanceResult = CalculateTrackGuidance(
-                    pos, track!, passNumber, nudgeOffset, driftedEasting, driftedNorthing, headingRad,
-                    isYouTurnTriggered, isReverse, roll, cycleCounter);
-                if (guidanceResult is { hasLine: false } noLine)
+                // Individual finite rows disengage AutoSteer in reverse (#292 / #954).
+                if (track!.IsRow && isReverse)
                 {
-                    // No pass where the tractor is (#694): steer straight and tell the module
-                    // there is no line (PGN 254's no-line distance), as AgOpenGPS does.
-                    statusMessage = noLine.statusMessage;
-                    _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
-                }
-                else if (guidanceResult is { atEnd: true } && !(youTurnEnabled && youTurnPath is { Count: > 0 }))
-                {
-                    // Past the end of an open curve, and no U-turn there to take over: AutoSteer
-                    // off, as AgOpenGPS ("Guidance Stopped" / "Past end of curve"), rather than
-                    // steering on into what the line leaves out (#694).
                     autoSteerEngaged = false;
                     autoSteerDisengaged = true;
-                    disengageReason = GpsPipelineService.PastEndOfCurveReason;
+                    disengageReason = GpsPipelineService.RowReverseReason;
                     _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
                 }
-                else if (guidanceResult != null)
+                else if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
                 {
-                    steerAngle = guidanceResult.Value.steerAngle;
-                    crossTrackError = guidanceResult.Value.xte;
-                    goalE = guidanceResult.Value.goalE;
-                    goalN = guidanceResult.Value.goalN;
-                    hasGuidance = true;
-                    statusMessage = guidanceResult.Value.statusMessage;
+                    // Phase 8: Passive Implement Steering on AB lines & curves.
+                    // Non-negotiable safety contract: never fall back to tractor-only Pure Pursuit / Stanley.
+                    bool youTurnArmedWithPath = youTurnEnabled && youTurnPath is { Count: > 0 };
+                    var implOutcome = _passiveImplementSteerService.SolveLineGuidance(
+                        track!,
+                        passNumber,
+                        nudgeOffset,
+                        _guidanceWorking.IsHeadingSameWay,
+                        isReverse,
+                        youTurnArmedWithPath);
+
+                    statusMessage = implOutcome.StatusMessage;
+
+                    if (implOutcome.ShouldDisengage)
+                    {
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = implOutcome.DisengageReason
+                            ?? "AutoSteer disengaged - implement steering safety fault";
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (!implOutcome.HasLine)
+                    {
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (implOutcome.HasGuidance)
+                    {
+                        steerAngle = implOutcome.SteerAngleDeg;
+                        crossTrackError = implOutcome.WorkingPointCrossTrackM;
+                        hasGuidance = true;
+                    }
+                }
+                else
+                {
+                    // Normal track guidance
+                    var guidanceResult = CalculateTrackGuidance(
+                        pos, track!, passNumber, nudgeOffset, driftedEasting, driftedNorthing, headingRad,
+                        isYouTurnTriggered, isReverse, roll, cycleCounter);
+                    if (guidanceResult is { hasLine: false } noLine)
+                    {
+                        // No pass where the tractor is (#694): steer straight and tell the module
+                        // there is no line (PGN 254's no-line distance), as AgOpenGPS does.
+                        statusMessage = noLine.statusMessage;
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (guidanceResult is { atEnd: true } && !(youTurnEnabled && youTurnPath is { Count: > 0 }))
+                    {
+                        // Past the end of an open curve or finite row, and no U-turn there to take over: AutoSteer
+                        // off, as AgOpenGPS ("Guidance Stopped" / "Past end of curve"), rather than
+                        // steering on into what the line leaves out (#694, #954).
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = track!.IsRow
+                            ? GpsPipelineService.RowEndReason
+                            : GpsPipelineService.PastEndOfCurveReason;
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (guidanceResult != null
+                        && track!.IsRow
+                        && _configStore.Guidance.IsAutoSelectRowEnabled
+                        && Math.Abs(guidanceResult.Value.xte) > _configStore.Guidance.RowCaptureDistance)
+                    {
+                        // Lost capture on a finite row in nearest-row mode (#292 / #954).
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = GpsPipelineService.RowCaptureLostReason;
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (guidanceResult != null)
+                    {
+                        steerAngle = guidanceResult.Value.steerAngle;
+                        crossTrackError = guidanceResult.Value.xte;
+                        goalE = guidanceResult.Value.goalE;
+                        goalN = guidanceResult.Value.goalN;
+                        hasGuidance = true;
+                        statusMessage = guidanceResult.Value.statusMessage;
+                    }
                 }
             }
 
@@ -425,8 +507,18 @@ internal sealed class GuidanceStep
                 _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
                 _lastCrossTrackError = crossTrackError;
             }
-            // Stanley has no look-ahead target, so no goal marker (#99).
-            hasGoal = hasGuidance && !_configStore.Guidance.IsStanley;
+            // Stanley and Passive Implement MPC have no single Pure Pursuit look-ahead target (#99).
+            hasGoal = hasGuidance && !_configStore.Guidance.IsStanley && !_configStore.Tool.IsPassiveSteerEnabled;
+        }
+        else if (autoSteerEngaged && !hasTrack && _configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
+        {
+            if (_passiveImplementSteerService.TryCheckEngagedSafetyFault(out string implFault))
+            {
+                autoSteerEngaged = false;
+                autoSteerDisengaged = true;
+                disengageReason = implFault;
+                _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+            }
         }
         if (!contourOn && !autoSteerEngaged && hasTrack && !noPassOffset)
         {
@@ -468,20 +560,30 @@ internal sealed class GuidanceStep
                 if (toolPassArgs is { } ta)
                     toolPass = ToolPass(track!, nearestPass, ta.Width, nudgeOffset, ta.Extend);
 
-                // #95: show where Pure Pursuit would aim if engaged now, so the operator
-                // can see the target (field vs. ditch) before engaging. The steer angle it
-                // would command feeds the steer bar, as AgOpenGPS computes it whether or not
-                // AutoSteer is on (#479); nothing steers from it here.
-                var display = CalculateDisplayGuidance(
-                    pos, nearestDisplayTrack, driftedEasting, driftedNorthing, headingRad);
-                if (display is { } dg)
+                if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
                 {
-                    steerAngle = dg.SteerAngle;
-                    if (dg.Goal is { } goal)
+                    if (_passiveImplementSteerService.UpdateFreeDrivePreview(track!, nearestPass, nudgeOffset, out double wpFreeXte))
                     {
-                        goalE = goal.Easting;
-                        goalN = goal.Northing;
-                        hasGoal = true;
+                        crossTrackError = wpFreeXte;
+                    }
+                }
+                else
+                {
+                    // #95: show where Pure Pursuit would aim if engaged now, so the operator
+                    // can see the target (field vs. ditch) before engaging. The steer angle it
+                    // would command feeds the steer bar, as AgOpenGPS computes it whether or not
+                    // AutoSteer is on (#479); nothing steers from it here.
+                    var display = CalculateDisplayGuidance(
+                        pos, nearestDisplayTrack, driftedEasting, driftedNorthing, headingRad);
+                    if (display is { } dg)
+                    {
+                        steerAngle = dg.SteerAngle;
+                        if (dg.Goal is { } goal)
+                        {
+                            goalE = goal.Easting;
+                            goalN = goal.Northing;
+                            hasGoal = true;
+                        }
                     }
                 }
             }
@@ -612,8 +714,8 @@ internal sealed class GuidanceStep
         // curve's local heading, while the U-turn entry leg sits on the straight tangent
         // extension — a heading step at the algorithm handoff (the entry "hunt"). Extending
         // the steering line lets the tractor commit to the extension direction during the
-        // (smooth) approach instead. No-op for closed loops.
-        bool extendCurve = track.Points.Count > 2 && !track.IsClosed;
+        // (smooth) approach instead. No-op for closed loops or individual finite rows (#954).
+        bool extendCurve = track.Points.Count > 2 && !track.IsClosed && !track.IsRow;
 
         if (Math.Abs(distAway) < 0.01)
         {
@@ -672,6 +774,18 @@ internal sealed class GuidanceStep
         }
 
 
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = 0.1;
+        if (_lastGuidanceTicks > 0)
+        {
+            double elapsed = (nowTicks - _lastGuidanceTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (elapsed >= 0.005)
+            {
+                dt = Math.Clamp(elapsed, 0.005, 0.5);
+            }
+        }
+        _lastGuidanceTicks = nowTicks;
+
         // Build guidance input
         var input = new Models.Track.TrackGuidanceInput
         {
@@ -695,6 +809,7 @@ internal sealed class GuidanceStep
             IsAutoSteerOn = true,
             IsYouTurnTriggered = isYouTurnTriggered,
             ImuRoll = roll, // 0 with no roll source → no side-hill term (#110)
+            DeltaTime = dt,
             PreviousState = _trackGuidanceState,
             // Re-acquire the nearest segment globally on engage AND whenever the
             // travel direction along the track flips — otherwise a stranded local
@@ -823,7 +938,7 @@ internal sealed class GuidanceStep
     private IReadOnlyList<IReadOnlyList<Vec3>> GuideLines(Models.Track.Track track, int pass, double widthMinusOverlap,
         double nudge, double toolShift, bool extend, int count, int? turnTarget)
     {
-        if (track.IsPivot) return Array.Empty<IReadOnlyList<Vec3>>();
+        if (track.IsPivot || track.IsRow) return Array.Empty<IReadOnlyList<Vec3>>();
         var key = (track, track.Points, pass, widthMinusOverlap, nudge, toolShift, extend, count, turnTarget);
         if (_guideLines != null && _guideKey.Equals(key)) return _guideLines;
 

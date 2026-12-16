@@ -58,8 +58,9 @@ public sealed class PositionEstimator : IPositionEstimator
                 double rawYaw = dh / dt;
                 // EMA-damp the derived rate (see YawRateFilterAlpha) so a forward
                 // extrapolation in GetPose can't amplify autosteer line-holding dither.
+                double alpha = 1.0 - Math.Pow(1.0 - YawRateFilterAlpha, dt / 0.1);
                 _filteredYawRate = _hasFilteredYaw
-                    ? _filteredYawRate + YawRateFilterAlpha * (rawYaw - _filteredYawRate)
+                    ? _filteredYawRate + alpha * (rawYaw - _filteredYawRate)
                     : rawYaw;
                 _hasFilteredYaw = true;
                 snapshot = snapshot with { YawRateRadPerSec = _filteredYawRate };

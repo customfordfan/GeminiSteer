@@ -478,6 +478,30 @@ public static class WireCodec
         w.Write(a.LineWidth); w.Write(a.NudgeDistance); w.Write(a.NextGuidanceTime); w.Write(a.CmPerPixel);
         DB(a.LightbarEnabled); DB(a.SteerBarEnabled); DB(a.GuidanceBarOn);
         w.Write(a.RefNudgeDistance); // i32 — Ref Nudge panel step, cm
+        DB(a.IsAutoSelectRowEnabled);
+        w.Write(a.RowCaptureDistance);
+        w.Write(a.RowCaptureHeadingDegrees);
+        w.Write(a.AutoPathRowCount);
+        w.Write(a.AutoPathRowSpacing);
+        w.Write(a.AutoPathRowLateralOffset);
+        w.Write(a.AutoPathRowLongitudinalOffset);
+        w.Write(a.AutoPathAlignmentMode);       // i32 (Phase 4)
+        DB(a.AutoPathAvoidGuessRows);
+        w.Write(a.AutoPathRowPhaseShift);       // i32
+        DB(a.AutoPathShowGuessRows);
+        // Passive Implement Steering config (Phase 8, append-only at end of Config frame)
+        DB(t.IsPassiveSteerEnabled);
+        w.Write(t.ImplementAntennaHeight);      // f64
+        w.Write(t.ImplementAntennaBehindAxle);  // f64
+        w.Write(t.ImplementAntennaOffset);      // f64
+        w.Write(t.TankRearHitchLength);         // f64
+        DB(t.HasDedicatedImplementRoll);
+        DB(t.ImplementHasDualHeading);
+        w.Write(t.MaxWorkingPointErrorM);       // f64
+        w.Write(t.MaxArticulationAngleDeg);     // f64
+        w.Write(t.ImplementReceiverSource);     // i32
+        w.Write(t.ImplementReceiverPort);       // i32
+        w.Write(t.ImplementGpsUpdateRate);      // i32
         return ms.ToArray();
     }
 
@@ -574,6 +598,8 @@ public static class WireCodec
             WriteStr(w, ti.Type); // display label (Line/Curve/Path/Contour)
             w.Write((byte)(ti.Active ? 1 : 0));
             w.Write((byte)(ti.Visible ? 1 : 0));
+            WriteStr(w, ti.RowSetId ?? "");
+            WriteStr(w, ti.RowSetName ?? "");
         }
 
         // Field Builder Headland-tab segment list — appended at the end of the Scene frame
@@ -618,6 +644,35 @@ public static class WireCodec
         foreach (var line in s.GuideLines) WritePts(w, line);
         WriteOptPts(w, s.ToolPass);
         w.Write((byte)(s.HeadlandCanUndo ? 1 : 0));               // #978
+        var rows = s.RowPaths;
+        w.Write(rows?.Count ?? 0);                                // #292 / #954
+        if (rows != null)
+            foreach (var line in rows) WritePts(w, line);
+        w.Write((byte)(s.IsAutoPathRecording ? 1 : 0));           // Phase 3
+        WriteStr(w, s.AutoPathActiveRowSetId ?? "");              // Phase 4
+        w.Write(s.AutoPathPassCount);
+        w.Write(s.AutoPathActivePassNumber);
+        var apPasses = s.AutoPathPasses;
+        w.Write(apPasses?.Count ?? 0);
+        if (apPasses != null)
+            foreach (var line in apPasses) WritePts(w, line);
+        var guessLines = s.GuessRowLines;
+        w.Write(guessLines?.Count ?? 0);
+        if (guessLines != null)
+            foreach (var line in guessLines) WritePts(w, line);
+        var rowSets = s.RowSets;
+        w.Write(rowSets?.Count ?? 0);
+        if (rowSets != null)
+        {
+            foreach (var rs in rowSets)
+            {
+                WriteStr(w, rs.Id);
+                WriteStr(w, rs.Name);
+                w.Write(rs.RowCount);
+                w.Write(rs.SourcePassCount);
+                w.Write(rs.SpacingMeters); // f64
+            }
+        }
 
         return ms.ToArray();
     }
@@ -885,6 +940,44 @@ public static class WireCodec
             w.Write((float)dq[i].RateHz);
             w.Write((float)dq[i].NominalHz);
             w.Write((float)dq[i].Amount);
+        }
+        // Passive Implement Steering live telemetry & pairing status (Phase 8, append-only)
+        var ims = s.ImplementSteer;
+        w.Write((byte)(ims != null ? 1 : 0));
+        if (ims != null)
+        {
+            w.Write((byte)(ims.Enabled ? 1 : 0));
+            w.Write((byte)ims.LinkageType);
+            w.Write((byte)ims.ReceiverSource);
+            w.Write(ims.ReceiverPort);                      // i32
+            w.Write((byte)(ims.ReceiverConnected ? 1 : 0));
+            w.Write((byte)Math.Clamp(ims.FixQuality, 0, 255));
+            w.Write((float)ims.FixRateHz);
+            w.Write((float)ims.FixAgeSec);
+            w.Write((byte)ims.HealthStatus);
+            w.Write((byte)(ims.EstimatorValid ? 1 : 0));
+            w.Write((byte)ims.RollSource);
+            w.Write((byte)(ims.BorrowedRollWarning ? 1 : 0));
+            w.Write((byte)ims.MapHealthStatus);
+            w.Write(ims.TerrainCells);                      // i32
+            w.Write(ims.TerrainHealedStamps);               // i32
+            w.Write((float)ims.WorkingPointErrorM);
+            w.Write((float)ims.TractorCrossTrackM);
+            w.Write((float)ims.HitchJointAngleDeg);
+            w.Write((float)ims.SecondHitchJointAngleDeg);
+            w.Write((float)ims.CrabAngleDeg);
+            w.Write((float)ims.TractorSlipDeg);
+            w.Write((float)ims.ImplementSlipDeg);
+            w.Write((float)ims.SteeringEta);
+            w.Write((float)ims.TongueResidualM);
+            w.Write((byte)ims.TrustGateStatus);
+            w.Write(ims.LearnedWindows);                    // i32
+            w.Write((float)ims.LearnedDistanceM);
+            w.Write((float)ims.ImplementLearnedTrust);
+            w.Write((float)ims.TractorLearnedTrust);
+            w.Write((float)ims.LearnedSteeringEta);
+            WriteStr(w, ims.PairingKey);
+            WriteStr(w, ims.DisengageReason);
         }
         return ms.ToArray();
     }

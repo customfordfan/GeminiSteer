@@ -68,6 +68,7 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
     // AutoSteer service for zero-copy GPS processing
     private IAutoSteerService? _autoSteerService;
+    private IImplementReceiverService? _implementReceiverService;
 
     // Auto-discovery: broadcast on all interfaces until a module responds
     private List<IPEndPoint> _discoveryEndpoints = new();
@@ -160,6 +161,11 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
     public void SetAutoSteerService(IAutoSteerService autoSteerService)
     {
         _autoSteerService = autoSteerService;
+    }
+
+    public void SetImplementReceiverService(IImplementReceiverService? service)
+    {
+        _implementReceiverService = service;
     }
 
     public async Task StartAsync()
@@ -466,14 +472,22 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                 }
                 else
                 {
-                    if (_autoSteerService != null && Gps.NmeaLineSplitter.IsTextDatagram(datagram))
-                        _autoSteerService.ProcessGpsDatagram(datagram, l.Source);
+                    bool isText = Gps.NmeaLineSplitter.IsTextDatagram(datagram);
+                    if (isText && _implementReceiverService != null && _implementReceiverService.ShouldInterceptUdpSource(l.Source))
+                    {
+                        _implementReceiverService.ProcessGpsDatagram(datagram, l.Source, l.Remote as IPEndPoint);
+                    }
+                    else
+                    {
+                        if (_autoSteerService != null && isText)
+                            _autoSteerService.ProcessGpsDatagram(datagram, l.Source);
 
-                    // Now copy for other consumers (events, logging, etc.)
-                    byte[] data = new byte[bytesReceived];
-                    Array.Copy(l.Buffer, data, bytesReceived);
+                        // Now copy for other consumers (events, logging, etc.)
+                        byte[] data = new byte[bytesReceived];
+                        Array.Copy(l.Buffer, data, bytesReceived);
 
-                    ProcessReceivedData(data, (IPEndPoint)l.Remote);
+                        ProcessReceivedData(data, (IPEndPoint)l.Remote);
+                    }
                 }
             }
         }

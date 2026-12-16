@@ -193,6 +193,11 @@ function buildSkPaints() {
     toolBand: fill('rgba(220,220,220,0.3)'), toolBandEdge: mk('rgba(240,240,240,0.75)', 1.5),
     // Saved recorded paths / contour strips — AgOpenGPS's pale-yellow lines (#110).
     recPath: mk('rgb(250,235,117)', 2), contourStrip: mk('rgb(250,235,107)', 2),
+    // Individual finite row paths (#292 / #954) — distinct teal for inactive visible rows.
+    rowPath: mk('rgba(0,220,180,0.65)', 2),
+    // AutoPath cross-width guidance passes (sky blue dashed) & guess-row seams (amber dashed).
+    autoPathPass: mk('rgba(56,189,248,0.88)', 2.5, [10, 6]),
+    guessRow: mk('rgba(251,191,36,0.78)', 2, [5, 5]),
   };
   // Section footprint bars: one stroke paint per ColorCode (butt cap so adjacent
   // sections abut without rounded overhang), matching the 2D SECTION_COLORS.

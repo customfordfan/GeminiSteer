@@ -5,6 +5,34 @@
 
 # Settings no app or page code reads (0):
 
+autopath.lateralOffset
+  writes   ToolConfig.AutoPathRowLateralOffset
+  app      AutoPathRecorderService.Start
+  page     SceneProjector.BuildAutoSteer -> AutoPathRowLateralOffset
+  page     SceneProjector.ConfigFingerprint
+  js       autoPathRowLateralOffset: used by no script
+
+autopath.longitudinalOffset
+  writes   ToolConfig.AutoPathRowLongitudinalOffset
+  app      AutoPathRecorderService.Start
+  page     SceneProjector.BuildAutoSteer -> AutoPathRowLongitudinalOffset
+  page     SceneProjector.ConfigFingerprint
+  js       autoPathRowLongitudinalOffset: used by no script
+
+autopath.rowCount
+  writes   ToolConfig.AutoPathRowCount
+  app      AutoPathRecorderService.Start
+  page     SceneProjector.BuildAutoSteer -> AutoPathRowCount
+  page     SceneProjector.ConfigFingerprint
+  js       autoPathRowCount: tracks.js
+
+autopath.rowSpacing
+  writes   ToolConfig.AutoPathRowSpacing
+  app      AutoPathRecorderService.Start
+  page     SceneProjector.BuildAutoSteer -> AutoPathRowSpacing
+  page     SceneProjector.ConfigFingerprint
+  js       autoPathRowSpacing: tracks.js
+
 autosteer.ackermann
   writes   AutoSteerConfig.Ackermann
   app      AckermannTestStepViewModel.OnEntering
@@ -764,6 +792,15 @@ gps.fixToFixDistance
   js       fixToFixDistance: used by no script; shown in index.html
   save     VehicleProfileJsonService
 
+gps.gpsUpdateRate
+  writes   ConnectionConfig.GpsUpdateRate
+  app      AutoSteerService.ctor
+  page     SceneProjector.BuildConfig -> GpsUpdateRate
+  page     SceneProjector.ConfigFingerprint
+  report   DebugDumpService.BuildConfigSnapshot
+  js       gpsUpdateRate: not decoded by transport.js under this name
+  save     ConfigurationService
+
 gps.headingFusionWeight
   writes   ConnectionConfig.HeadingFusionWeight
   app      GpsHeadingFusionService.FusionWeight
@@ -962,6 +999,29 @@ roll.setZero
   page     SceneProjector.ConfigFingerprint
   js       rollZero: hud-tools.js, wizards.js; shown in index.html
   save     VehicleProfileJsonService
+
+row.autoSelect
+  writes   GuidanceConfig.IsAutoSelectRowEnabled
+  app      GuidanceStep.Run
+  app      MainViewModel.InitializeTrackCommands
+  page     SceneProjector.BuildAutoSteer -> IsAutoSelectRowEnabled
+  page     SceneProjector.ConfigFingerprint
+  js       isAutoSelectRowEnabled: tracks.js
+
+row.captureDistance
+  writes   GuidanceConfig.RowCaptureDistance
+  app      GuidanceStep.Run
+  app      MainViewModel.InitializeTrackCommands
+  page     SceneProjector.BuildAutoSteer -> RowCaptureDistance
+  page     SceneProjector.ConfigFingerprint
+  js       rowCaptureDistance: tracks.js
+
+row.captureHeading
+  writes   GuidanceConfig.RowCaptureHeadingDegrees
+  app      MainViewModel.InitializeTrackCommands
+  page     SceneProjector.BuildAutoSteer -> RowCaptureHeadingDegrees
+  page     SceneProjector.ConfigFingerprint
+  js       rowCaptureHeadingDegrees: tracks.js
 
 tool.coverageMargin
   writes   ToolConfig.CoverageMargin

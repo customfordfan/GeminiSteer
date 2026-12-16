@@ -54,6 +54,7 @@ internal sealed class PoseStep
     private bool _isReverse;           // this cycle's reverse detection (#125)
     private double _sentenceHeading;   // heading field of this cycle's sentence, before fusion
     private double _roll;              // filtered roll, degrees (#110)
+    private long _lastPoseTicks;
 
     // One-shot latch so the field-far warning fires once per loaded field.
     // SetHasActiveField clears it on the false->true transition (new field
@@ -201,7 +202,20 @@ internal sealed class PoseStep
         // Roll filter (AgOpenGPS ahrs.rollFilter: roll = roll × f + new × (1 − f)). AgOpenGPS
         // smooths the steer module's IMU roll; AgOpenWeb's roll comes with the GPS
         // sentence, so it's filtered here (#110). 0 = no filtering (the default).
-        double rollFilter = Math.Clamp(_configStore.Ahrs.RollFilter, 0, 0.99);
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        double dt = 0.1;
+        if (_lastPoseTicks > 0)
+        {
+            double elapsed = (nowTicks - _lastPoseTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+            if (elapsed >= 0.005)
+            {
+                dt = Math.Clamp(elapsed, 0.005, 0.5);
+            }
+        }
+        _lastPoseTicks = nowTicks;
+
+        double configFilter = Math.Clamp(_configStore.Ahrs.RollFilter, 0, 0.99);
+        double rollFilter = configFilter > 0 ? Math.Pow(configFilter, dt / 0.1) : 0;
         _roll = _roll * rollFilter + data.ImuRoll * (1 - rollFilter);
 
         // Antenna in local metres (AgOpenGPS pn.fix): contour Pure Pursuit measures its

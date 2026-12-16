@@ -66,8 +66,30 @@ public class GpsData
     /// </summary>
     public bool HasDualHeading { get; set; }
 
+    private bool? _rollValidOverride;
+
+    /// <summary>
+    /// True when valid roll correction is present on this fix (from the NMEA sentence's
+    /// roll/baseline/INS block, or a fresh external/steer-module IMU PGN 211/253).
+    /// </summary>
+    public bool RollValid
+    {
+        get => _rollValidOverride ?? (ImuValid || HasDualHeading);
+        set => _rollValidOverride = value;
+    }
+
     /// <summary>Sentence this fix came from (#157), shown in the GPS detail card.</summary>
     public GpsSentenceType SentenceType { get; set; }
+
+    /// <summary>
+    /// UTC time of day in milliseconds (0 to 86,399,999), or -1 if not available.
+    /// </summary>
+    public int UtcTimeOfDayMs { get; set; } = -1;
+
+    /// <summary>
+    /// UTC timestamp in epoch milliseconds.
+    /// </summary>
+    public long UtcEpochMs { get; set; }
 
     /// <summary>
     /// Timestamp when data was received

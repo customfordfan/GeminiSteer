@@ -152,6 +152,7 @@ public static partial class RemoteServerWiring
             case "gps.reverseDetection": con.ReverseDetection = B(); return;
             case "gps.rtkLostAlarm": con.RtkLostAlarm = B(); return;
             case "gps.rtkLostAction": if (I(out var ra)) con.RtkLostAction = ra; return;
+            case "gps.gpsUpdateRate": if (I(out var gr) && gr >= 1 && gr <= 100) { con.GpsUpdateRate = gr; cfg.SaveAppSettings(); } return;
             // --- Roll / AHRS (ConfigStore.Ahrs) ---
             case "roll.rollZero": if (D(out var r1)) ahrs.RollZero = r1; return;
             case "roll.rollFilter": if (D(out var r2)) ahrs.RollFilter = r2; return;
@@ -207,6 +208,31 @@ public static partial class RemoteServerWiring
             case "uturn.radius": if (D(out var u4)) gd.UTurnRadius = u4; return;
             case "uturn.distanceFromBoundary": if (D(out var u5)) gd.UTurnDistanceFromBoundary = u5; return;
             case "uturn.maxTurnLength": if (D(out var u6)) gd.MaxTurnLength = u6; return;
+            // --- Individual finite row paths & AutoPath source pass (PR #292 / Issue #954) ---
+            case "row.autoSelect": gd.IsAutoSelectRowEnabled = B(); store.MarkChanged(); return;
+            case "row.captureDistance": if (D(out var rcd)) { gd.RowCaptureDistance = rcd; store.MarkChanged(); } return;
+            case "row.captureHeading": if (D(out var rch)) { gd.RowCaptureHeadingDegrees = rch; store.MarkChanged(); } return;
+            case "autopath.rowCount": if (I(out var aprc)) { tool.AutoPathRowCount = aprc; store.MarkChanged(); } return;
+            case "autopath.rowSpacing": if (D(out var aprs)) { tool.AutoPathRowSpacing = aprs; store.MarkChanged(); } return;
+            case "autopath.lateralOffset": if (D(out var aplo)) { tool.AutoPathRowLateralOffset = aplo; store.MarkChanged(); } return;
+            case "autopath.longitudinalOffset": if (D(out var apxo)) { tool.AutoPathRowLongitudinalOffset = apxo; store.MarkChanged(); } return;
+            case "autopath.alignment": if (I(out var apal)) { tool.AutoPathAlignmentMode = apal; store.MarkChanged(); } return;
+            case "autopath.avoidGuessRows": tool.AutoPathAvoidGuessRows = B(); store.MarkChanged(); return;
+            case "autopath.rowPhaseShift": if (I(out var apps)) { tool.AutoPathRowPhaseShift = apps; store.MarkChanged(); } return;
+            case "autopath.showGuessRows": tool.AutoPathShowGuessRows = B(); store.MarkChanged(); return;
+            // --- Passive Implement Steering (Phase 8) ---
+            case "tool.isPassiveSteerEnabled": tool.IsPassiveSteerEnabled = B(); store.MarkChanged(); return;
+            case "tool.implementAntennaHeight": if (D(out var iah)) { tool.ImplementAntennaHeight = iah; store.MarkChanged(); } return;
+            case "tool.implementAntennaBehindAxle": if (D(out var iab)) { tool.ImplementAntennaBehindAxle = iab; store.MarkChanged(); } return;
+            case "tool.implementAntennaOffset": if (D(out var iao)) { tool.ImplementAntennaOffset = iao; store.MarkChanged(); } return;
+            case "tool.tankRearHitchLength": if (D(out var trh)) { tool.TankRearHitchLength = trh; store.MarkChanged(); } return;
+            case "tool.hasDedicatedImplementRoll": tool.HasDedicatedImplementRoll = B(); store.MarkChanged(); return;
+            case "tool.implementHasDualHeading": tool.ImplementHasDualHeading = B(); store.MarkChanged(); return;
+            case "tool.maxWorkingPointErrorM": if (D(out var mwpe)) { tool.MaxWorkingPointErrorM = mwpe; store.MarkChanged(); } return;
+            case "tool.maxArticulationAngleDeg": if (D(out var maad)) { tool.MaxArticulationAngleDeg = maad; store.MarkChanged(); } return;
+            case "tool.implementReceiverSource": if (I(out var irs) && irs >= 0 && irs <= 3) { con.ImplementReceiverSource = irs; cfg.SaveAppSettings(); } return;
+            case "tool.implementReceiverPort": if (I(out var irp) && irp >= 1 && irp <= 65535) { con.ImplementReceiverPort = irp; cfg.SaveAppSettings(); } return;
+            case "tool.implementGpsUpdateRate": if (I(out var igr) && igr >= 1 && igr <= 100) { con.ImplementGpsUpdateRate = igr; cfg.SaveAppSettings(); } return;
             // --- Tram (ConfigStore.Guidance + Tram.TramWidth; saved with the tool profile, #330) ---
             case "tram.passes": if (I(out var tp)) gd.TramPasses = tp; return;
             case "tram.display": gd.TramDisplay = B(); return;

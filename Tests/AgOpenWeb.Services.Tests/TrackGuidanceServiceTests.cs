@@ -458,6 +458,103 @@ public class TrackGuidanceServiceTests
 
     #endregion
 
+    #region High-Rate dt Invariance
+
+    [Test]
+    public void PurePursuit_IntegralAccumulation_InvariableAcrossUpdateRates()
+    {
+        var track = TrackModel.FromABLine("Test AB", new Vec3(0, 0, 0), new Vec3(0, 100, 0));
+
+        // Run 1 second of guidance with constant 0.1m offset at 10 Hz (10 cycles of dt = 0.1s)
+        var state10 = TrackGuidanceState.Initial();
+        for (int i = 0; i < 10; i++)
+        {
+            var input = CreateDefaultInput(track);
+            input.PivotPosition = new Vec3(0.1, 50 + i * 0.2, 0);
+            input.PurePursuitIntegralGain = 0.5;
+            input.DeltaTime = 0.1;
+            input.PreviousState = state10;
+            var output = _service.CalculateGuidance(input);
+            state10 = output.State;
+        }
+
+        // Run 1 second of guidance with constant 0.1m offset at 20 Hz (20 cycles of dt = 0.05s)
+        var state20 = TrackGuidanceState.Initial();
+        for (int i = 0; i < 20; i++)
+        {
+            var input = CreateDefaultInput(track);
+            input.PivotPosition = new Vec3(0.1, 50 + i * 0.1, 0);
+            input.PurePursuitIntegralGain = 0.5;
+            input.DeltaTime = 0.05;
+            input.PreviousState = state20;
+            var output = _service.CalculateGuidance(input);
+            state20 = output.State;
+        }
+
+        // Run 1 second of guidance with constant 0.1m offset at 30 Hz (30 cycles of dt = 1/30s)
+        var state30 = TrackGuidanceState.Initial();
+        for (int i = 0; i < 30; i++)
+        {
+            var input = CreateDefaultInput(track);
+            input.PivotPosition = new Vec3(0.1, 50 + i * (2.0 / 30.0), 0);
+            input.PurePursuitIntegralGain = 0.5;
+            input.DeltaTime = 1.0 / 30.0;
+            input.PreviousState = state30;
+            var output = _service.CalculateGuidance(input);
+            state30 = output.State;
+        }
+
+        // Integrals over the same duration should match closely
+        Assert.That(state10.Integral, Is.Not.EqualTo(0));
+        Assert.That(state20.Integral, Is.EqualTo(state10.Integral).Within(0.005));
+        Assert.That(state30.Integral, Is.EqualTo(state10.Integral).Within(0.005));
+    }
+
+    [Test]
+    public void Stanley_IntegralAccumulation_InvariableAcrossUpdateRates()
+    {
+        var track = TrackModel.FromABLine("Test AB", new Vec3(0, 0, 0), new Vec3(0, 100, 0));
+
+        // Run 1.2 seconds of guidance with constant 0.1m offset at 10 Hz (12 cycles of dt = 0.1s)
+        var state10 = TrackGuidanceState.Initial();
+        for (int i = 0; i < 12; i++)
+        {
+            var input = CreateDefaultInput(track);
+            input.UseStanley = true;
+            input.PivotPosition = new Vec3(0.1, 50 + i * 0.2, 0);
+            input.SteerPosition = new Vec3(0.1, 52.5 + i * 0.2, 0);
+            input.StanleyHeadingErrorGain = 1.0;
+            input.StanleyDistanceErrorGain = 1.0;
+            input.StanleyIntegralGain = 0.5;
+            input.DeltaTime = 0.1;
+            input.PreviousState = state10;
+            var output = _service.CalculateGuidance(input);
+            state10 = output.State;
+        }
+
+        // Run 1.2 seconds at 30 Hz (36 cycles of dt = 1/30s)
+        var state30 = TrackGuidanceState.Initial();
+        for (int i = 0; i < 36; i++)
+        {
+            var input = CreateDefaultInput(track);
+            input.UseStanley = true;
+            input.PivotPosition = new Vec3(0.1, 50 + i * (2.4 / 36.0), 0);
+            input.SteerPosition = new Vec3(0.1, 52.5 + i * (2.4 / 36.0), 0);
+            input.StanleyHeadingErrorGain = 1.0;
+            input.StanleyDistanceErrorGain = 1.0;
+            input.StanleyIntegralGain = 0.5;
+            input.DeltaTime = 1.0 / 30.0;
+            input.PreviousState = state30;
+            var output = _service.CalculateGuidance(input);
+            state30 = output.State;
+        }
+
+        Assert.That(state10.Integral, Is.Not.EqualTo(0));
+        Assert.That(state30.Integral, Is.EqualTo(state10.Integral).Within(0.005));
+    }
+
+    #endregion
+
     #region Helpers
 
     private static TrackGuidanceInput CreateDefaultInput(TrackModel track)

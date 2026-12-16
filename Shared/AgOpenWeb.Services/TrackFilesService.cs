@@ -35,6 +35,7 @@ namespace AgOpenWeb.Services
             TrackMode.WaterPivot => TrackType.WaterPivot,
             TrackMode.RecordedPath => TrackType.RecordedPath,
             TrackMode.Contour => TrackType.Contour,
+            TrackMode.Row => TrackType.Row,
             _ => TrackType.ABLine
         };
 
@@ -51,6 +52,7 @@ namespace AgOpenWeb.Services
             TrackType.WaterPivot => TrackMode.WaterPivot,
             TrackType.RecordedPath => TrackMode.RecordedPath,
             TrackType.Contour => TrackMode.Contour,
+            TrackType.Row => TrackMode.Row,
             _ => TrackMode.AB
         };
 

@@ -34,6 +34,8 @@ public struct EpochMemberData
     public EpochMembers Kind;
     /// <summary>The sentence's UTC as hhmmss.ss × 100, or -1 when it has none (VTG, HDT, THS).</summary>
     public int UtcCentiseconds;
+    /// <summary>The sentence's UTC in milliseconds since midnight, or -1 when it has none.</summary>
+    public int UtcTimeOfDayMs;
     /// <summary>The talker was an IMU / heading sensor (IN, HE), not the receiver: the heading goes to the IMU slot.</summary>
     public bool FromImuTalker;
     /// <summary>GNS rather than GGA (for the family text).</summary>
@@ -119,16 +121,17 @@ public sealed class NmeaEpochAssembler
     public bool Add(in EpochMemberData m, ref VehicleState state, ConfigurationStore configStore)
     {
         bool emitted = false;
+        int time = m.UtcTimeOfDayMs >= 0 ? m.UtcTimeOfDayMs : (m.UtcCentiseconds >= 0 ? m.UtcCentiseconds * 10 : -1);
         bool startsNew = !_open
-            || (m.UtcCentiseconds >= 0 && _utc >= 0 && m.UtcCentiseconds != _utc)
+            || (time >= 0 && _utc >= 0 && time != _utc)
             || (_members & m.Kind) != 0;
 
         if (_open && startsNew)
             emitted = Close(ref state, configStore);
         if (startsNew)
             Open();
-        if (m.UtcCentiseconds >= 0 && _utc < 0)
-            _utc = m.UtcCentiseconds;
+        if (time >= 0 && _utc < 0)
+            _utc = time;
 
         Store(in m);
 
@@ -230,6 +233,8 @@ public sealed class NmeaEpochAssembler
         state.Satellites = _position.Satellites;
         state.Hdop = _position.Hdop;
         state.DifferentialAge = _position.DifferentialAge;
+        state.UtcTimeOfDayMs = _position.UtcTimeOfDayMs >= 0 ? _position.UtcTimeOfDayMs : (_position.UtcCentiseconds >= 0 ? _position.UtcCentiseconds * 10 : -1);
+        state.UtcEpochMs = NmeaParserServiceFast.ComputeUtcEpochMs(state.UtcTimeOfDayMs);
 
         bool hasVtg = (_members & EpochMembers.Vtg) != 0;
         state.Speed = hasVtg ? _vtg.SpeedMps : 0;

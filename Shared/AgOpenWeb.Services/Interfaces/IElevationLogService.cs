@@ -16,7 +16,7 @@ public interface IElevationLogService
     /// <summary>Log a point if distance gate is satisfied (>2.9m since last).</summary>
     void LogPoint(double latitude, double longitude, double altitude,
         double antennaHeight, int fixQuality,
-        double easting, double northing, double heading, double roll);
+        double easting, double northing, double heading, double roll, double pitch = 0.0);
 
     /// <summary>Flush buffered rows to elevation.csv (starting it with its header row).</summary>
     void Flush(string fieldDirectory);

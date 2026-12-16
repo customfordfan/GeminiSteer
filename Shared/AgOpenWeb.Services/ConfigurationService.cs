@@ -9,6 +9,7 @@ using System.Text.Json;
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Services.Interfaces;
 using AgOpenWeb.Services.Profile;
 
@@ -23,12 +24,23 @@ public class ConfigurationService(
     IVehicleProfileService profileService,
     IToolProfileService toolProfileService,
     ISettingsService settingsService,
-    ConfigurationStore configStore) : IConfigurationService
+    ConfigurationStore configStore,
+    IImplementPairingProfileService? pairingProfileService = null) : IConfigurationService
 {
+    private readonly IImplementPairingProfileService _pairingProfiles =
+        pairingProfileService ?? new ImplementPairingProfileService(
+            string.IsNullOrWhiteSpace(profileService.VehiclesDirectory)
+                ? string.Empty
+                : Path.Combine(
+                    Path.GetDirectoryName(Path.GetFullPath(profileService.VehiclesDirectory)) ?? profileService.VehiclesDirectory,
+                    "ImplementSteerPairings"));
+
     public ConfigurationStore Store => configStore;
 
     public string ProfilesDirectory => profileService.VehiclesDirectory;
     public string ToolsDirectory => toolProfileService.ToolsDirectory;
+    public string PairingsDirectory => _pairingProfiles.PairingsDirectory;
+    public IImplementPairingProfileService PairingProfiles => _pairingProfiles;
 
     public event EventHandler<string>? ProfileLoaded;
     public event EventHandler<string>? ProfileSaved;
@@ -181,6 +193,11 @@ public class ConfigurationService(
 
         LoadAutoSteerConfig(vehicleName);
 
+        Store.ActiveImplementPairingProfile = _pairingProfiles.LoadOrCreate(
+            Store.ActiveVehicleProfileName,
+            Store.ActiveToolProfileName,
+            ImplementLinkageTypeResolver.FromToolConfig(Store.Tool));
+
         // IsMetric source-of-truth lives in AppSettings. A legacy profile
         // may have written into Store.IsMetric above; either it's a fresh
         // value (migrate to AppSettings) or AppSettings is authoritative
@@ -223,6 +240,27 @@ public class ConfigurationService(
         profileService.Save(vehicleName, Store);
         toolProfileService.Save(toolName, Store);
         SaveAutoSteerConfig(vehicleName);
+
+        var activeLinkage = ImplementLinkageTypeResolver.FromToolConfig(Store.Tool);
+        if (Store.ActiveImplementPairingProfile is { } pairing)
+        {
+            if (pairing.LinkageType != activeLinkage)
+            {
+                pairing = ImplementPairingProfile.CreateDefault(vehicleName, toolName, activeLinkage);
+                Store.ActiveImplementPairingProfile = pairing;
+            }
+            else
+            {
+                pairing.VehicleProfileName = ImplementPairingKey.NormalizeName(vehicleName);
+                pairing.ToolProfileName = ImplementPairingKey.NormalizeName(toolName);
+            }
+
+            if (pairing.TrustedSampleCount > 0 || _pairingProfiles.Exists(vehicleName, toolName))
+            {
+                _pairingProfiles.Save(pairing);
+            }
+        }
+
         Store.HasUnsavedChanges = false;
         Store.OnProfileSaved();
         ProfileSaved?.Invoke(this, vehicleName);
@@ -260,10 +298,16 @@ public class ConfigurationService(
         if (!profileService.Rename(oldName, newName))
             return false;
 
+        _pairingProfiles.RenameVehicle(oldName, newName);
+
         if (string.Equals(Store.ActiveVehicleProfileName, oldName, StringComparison.OrdinalIgnoreCase))
         {
             Store.ActiveVehicleProfileName = newName;
             Store.ActiveVehicleProfilePath = Path.Combine(profileService.VehiclesDirectory, $"{newName}.json");
+            if (Store.ActiveImplementPairingProfile is not null)
+            {
+                Store.ActiveImplementPairingProfile.VehicleProfileName = ImplementPairingKey.NormalizeName(newName);
+            }
             settingsService.Settings.LastUsedVehicleProfile = newName;
             settingsService.Save();
         }
@@ -278,10 +322,16 @@ public class ConfigurationService(
         if (!toolProfileService.Rename(oldName, newName))
             return false;
 
+        _pairingProfiles.RenameTool(oldName, newName);
+
         if (string.Equals(Store.ActiveToolProfileName, oldName, StringComparison.OrdinalIgnoreCase))
         {
             Store.ActiveToolProfileName = newName;
             Store.ActiveToolProfilePath = Path.Combine(toolProfileService.ToolsDirectory, $"{newName}.json");
+            if (Store.ActiveImplementPairingProfile is not null)
+            {
+                Store.ActiveImplementPairingProfile.ToolProfileName = ImplementPairingKey.NormalizeName(newName);
+            }
             settingsService.Settings.LastUsedToolProfile = newName;
             settingsService.Save();
         }
@@ -296,7 +346,12 @@ public class ConfigurationService(
     {
         if (string.Equals(Store.ActiveVehicleProfileName, name, StringComparison.OrdinalIgnoreCase))
             return false;
-        return profileService.Delete(name);
+        bool deleted = profileService.Delete(name);
+        if (deleted)
+        {
+            _pairingProfiles.DeleteAllForVehicle(name);
+        }
+        return deleted;
     }
 
     /// <summary>
@@ -306,7 +361,12 @@ public class ConfigurationService(
     {
         if (string.Equals(Store.ActiveToolProfileName, name, StringComparison.OrdinalIgnoreCase))
             return false;
-        return toolProfileService.Delete(name);
+        bool deleted = toolProfileService.Delete(name);
+        if (deleted)
+        {
+            _pairingProfiles.DeleteAllForTool(name);
+        }
+        return deleted;
     }
 
     public bool DeleteProfile(string name)
@@ -330,6 +390,9 @@ public class ConfigurationService(
 
             var autoSteerPath = Path.Combine(ProfilesDirectory, $"{name}.AutoSteer.json");
             if (File.Exists(autoSteerPath)) File.Delete(autoSteerPath);
+
+            if (_pairingProfiles.DeleteAllForVehicle(name) > 0) deleted = true;
+            if (_pairingProfiles.DeleteAllForTool(name) > 0) deleted = true;
         }
         catch
         {
@@ -565,6 +628,9 @@ public class ConfigurationService(
         store.Connections.IsImuConfigured = settings.IsImuConfigured;
         store.Connections.IsAutoSteerConfigured = settings.IsAutoSteerConfigured;
         store.Connections.IsMachineConfigured = settings.IsMachineConfigured;
+        store.Connections.ImplementReceiverSource = settings.ImplementReceiverSource;
+        store.Connections.ImplementReceiverPort = settings.ImplementReceiverPort;
+        store.Connections.ImplementGpsUpdateRate = settings.ImplementGpsUpdateRate;
 
         // Hotkey bindings
         if (settings.HotkeyBindings.Count > 0)
@@ -642,6 +708,9 @@ public class ConfigurationService(
         settings.IsImuConfigured = store.Connections.IsImuConfigured;
         settings.IsAutoSteerConfigured = store.Connections.IsAutoSteerConfigured;
         settings.IsMachineConfigured = store.Connections.IsMachineConfigured;
+        settings.ImplementReceiverSource = store.Connections.ImplementReceiverSource;
+        settings.ImplementReceiverPort = store.Connections.ImplementReceiverPort;
+        settings.ImplementGpsUpdateRate = store.Connections.ImplementGpsUpdateRate;
 
         // Simulator config — only the Enabled preference (position is state).
         settings.SimulatorEnabled = store.Simulator.Enabled;

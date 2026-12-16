@@ -17,6 +17,8 @@ tcHitchSel.addEventListener('change', () => cfgSend('tool.hitchType', tcHitchSel
 tcSingleColor.addEventListener('change', () => cfgSend('tool.singleCoverageColor', tcSingleColor.value.slice(1)));
 document.getElementById('tc-resetpins').addEventListener('pointerdown', e => { e.stopPropagation(); cfgSend('machine.resetPins', '1'); });
 document.getElementById('tc-save').addEventListener('pointerdown', e => { e.stopPropagation(); saveProfile(); });
+for (const b of tcPanel.querySelectorAll('.rn-gated[data-cmd]'))
+  b.addEventListener('pointerdown', e => { e.stopPropagation(); rnSend(b.dataset.cmd); });
 // PinFunction enum labels (as the host's PinFunction).
 const PIN_FUNCS = ['None', 'Sec1', 'Sec2', 'Sec3', 'Sec4', 'Sec5', 'Sec6', 'Sec7', 'Sec8', 'Sec9', 'Sec10',
   'Sec11', 'Sec12', 'Sec13', 'Sec14', 'Sec15', 'Sec16', 'HydUp', 'HydDown', 'TramRight', 'TramLeft', 'GeoStop'];
@@ -70,6 +72,7 @@ function populateToolCfg(force) {
   tcShow('individual', t.isSectionsNotZones); tcShow('zones', !t.isSectionsNotZones);
   tcShow('multicolor', t.isMultiColoredSections); tcShow('singlecolor', !t.isMultiColoredSections);
   tcShow('worksw', t.isWorkSwitchEnabled); tcShow('steersw', t.isSteerSwitchEnabled);
+  tcShow('implcustomport', (t.implementReceiverSource | 0) === 3);
   const wsi = document.getElementById('tc-img-worksw');
   wsi.src = '/icons/' + (t.isWorkSwitchActiveLow ? 'SwitchActiveClosed' : 'SwitchActiveOpen') + '.png';
   // Dynamic lists — rebuild on count change, fill values (skip the focused control).
@@ -102,6 +105,69 @@ function populateToolCfg(force) {
   }
   for (const sel of document.querySelectorAll('#tc-pins select')) if (document.activeElement !== sel) sel.value = config.machine.pinAssignments[+sel.dataset.idx];
   document.getElementById('tc-totalwidth').textContent = tr('Total width: {width}', { width: fmtUnit(t.totalWidth || 0, 'm') });
+  renderImplementSteerLive();
+}
+
+function renderImplementSteerLive() {
+  for (const el of tcPanel.querySelectorAll('.rn-gated')) el.classList.toggle('disabled', !iHoldControl);
+  const t = config && config.tool;
+  const ims = statusBar && statusBar.implementSteer;
+  const linkIdx = ims ? ims.linkageType : (t ? (t.type === 0 ? 0 : t.type === 1 ? 1 : t.type === 2 ? 3 : 2) : 1);
+  const linkLabels = [tr('Front Mounted'), tr('Rear Mounted'), tr('Trailing (1-Joint)'), tr('TBT (2-Joint)')];
+  asSetText('tc-is-linkage', linkLabels[linkIdx] || '—');
+
+  const jointed = linkIdx === 2 || linkIdx === 3;
+  const warnEl = document.getElementById('tc-is-rollwarn');
+  const faultEl = document.getElementById('tc-is-fault');
+  const borrowedWarn = ims ? !!ims.borrowedRollWarning : !!(t && jointed && !t.hasDedicatedImplementRoll);
+  if (warnEl) warnEl.hidden = !borrowedWarn;
+
+  const faultReason = ims && ims.disengageReason ? ims.disengageReason : '';
+  if (faultEl) {
+    faultEl.hidden = !faultReason;
+    if (faultReason) faultEl.textContent = faultReason;
+  }
+
+  if (!ims) return;
+
+  if (ims.receiverSource === 0) {
+    asSetText('tc-is-rx', jointed ? tr('Required — Disabled!') : tr('Optional (Disabled)'));
+  } else if (!ims.receiverConnected) {
+    asSetText('tc-is-rx', tr('Offline (:{port})', { port: ims.receiverPort }));
+  } else {
+    const qText = ims.fixQuality === 4 ? 'RTK Fixed' : ims.fixQuality === 5 ? 'RTK Float' : ('Q' + ims.fixQuality);
+    const ageStr = ims.fixAgeSec >= 0 ? (ims.fixAgeSec * 1000).toFixed(0) + ' ms' : '—';
+    asSetText('tc-is-rx', qText + ' · ' + ims.fixRateHz.toFixed(1) + ' Hz · ' + ageStr);
+  }
+
+  const healthLabels = [tr('Uninitialized'), tr('Healthy'), tr('Bridging Gap'), tr('Impl Fix Lost'), tr('Tractor RTK Lost'), tr('Roll Fault'), tr('Geometry Fault')];
+  asSetText('tc-is-health', healthLabels[ims.healthStatus] || '—');
+
+  const rollLabels = [tr('Impl Sensor'), tr('Borrowed ⚠'), tr('None')];
+  const mapLabels = [tr('No Map'), tr('Map Healthy'), tr('Map Degraded'), tr('Map Stale')];
+  const mapPart = ims.terrainCells > 0
+    ? (mapLabels[ims.mapHealthStatus] || '—') + (ims.terrainHealedStamps > 0 ? ' (+' + ims.terrainHealedStamps + ')' : '')
+    : tr('Live Track');
+  asSetText('tc-is-rollmap', (rollLabels[ims.rollSource] || '—') + ' · ' + mapPart);
+
+  asSetText('tc-is-wpxte', ims.estimatorValid ? xteText(ims.workingPointErrorM) : '—');
+  if (!jointed) {
+    asSetText('tc-is-joints', tr('Rigid'));
+  } else if (linkIdx === 3) {
+    asSetText('tc-is-joints', ims.hitchJointAngleDeg.toFixed(1) + '° / ' + ims.secondHitchJointAngleDeg.toFixed(1) + '°');
+  } else {
+    asSetText('tc-is-joints', ims.hitchJointAngleDeg.toFixed(1) + '° (crab ' + ims.crabAngleDeg.toFixed(1) + '°)');
+  }
+
+  asSetText('tc-is-slip', ims.implementSlipDeg.toFixed(1) + '° / ' + ims.tractorSlipDeg.toFixed(1) + '°');
+  asSetText('tc-is-eta', Math.round(ims.steeringEta * 100) + '%');
+  asSetText('tc-is-tongue', jointed && ims.estimatorValid ? fmtUnit(Math.abs(ims.tongueResidualM) * 100, 'cm', 1) : '—');
+
+  asSetText('tc-is-pair', ims.pairingKey || '—');
+  asSetText('tc-is-windows', ims.learnedWindows + ' (' + fmtUnit(ims.learnedDistanceM, 'm', 0) + ')');
+  asSetText('tc-is-trust', Math.round(ims.implementLearnedTrust * 100) + '% / ' + Math.round(ims.tractorLearnedTrust * 100) + '%');
+  const gateLabels = [tr('Accepted'), tr('Collecting'), tr('Est Unhealthy'), tr('Low Speed'), tr('Speed Change'), tr('High Angle'), tr('Turning'), tr('No Roll'), tr('Outlier')];
+  asSetText('tc-is-gate', gateLabels[ims.trustGateStatus] || '—');
 }
 
 // ---- AutoSteer config panel — 9 tabs + live Test Mode ----

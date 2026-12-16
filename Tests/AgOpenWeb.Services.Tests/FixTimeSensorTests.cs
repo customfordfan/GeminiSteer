@@ -186,6 +186,44 @@ public class FixTimeSensorTests
         Assert.That(FixTimeSensor.TimeOfDay(Encoding.ASCII.GetBytes(sentence)), Is.EqualTo(centiseconds));
     }
 
+    [TestCase("$PANDA,162255.500,3924.90,N,00731.80,W,4,12,0.7,341.9,1.2,4.8,2217,31,-12,0.5*5A", 16 * 3600000 + 22 * 60000 + 55500)]
+    [TestCase("$PANDA,162255.033,3924.90,N,00731.80,W,4,12,0.7,341.9,1.2,4.8,2217,31,-12,0.5*5A", 16 * 3600000 + 22 * 60000 + 55033)]
+    [TestCase("$PANDA,162255.067,3924.90,N,00731.80,W,4,12,0.7,341.9,1.2,4.8,2217,31,-12,0.5*5A", 16 * 3600000 + 22 * 60000 + 55067)]
+    [TestCase("$GNGGA,000001.125,3924.90,N,00731.80,W,4,12,0.7,341.9,M,1.2,M,4.8,2217*5A", 1125)]
+    [TestCase("$GNGGA,235959.9,3924.90,N", 24 * 3600000 - 100)]
+    [TestCase("$KSXT,20261124084745.050,7.5,39.4,341.9", 8 * 3600000 + 47 * 60000 + 45050)]
+    [TestCase("$GNGGA,,,,,,0,00,99.9,,,,,,*56", -1)]
+    [TestCase("$GPVTG,054.7,T,034.4,M,005.5,N,010.2,K*48", -1)]
+    [TestCase("no comma", -1)]
+    public void TheTimeMsIsReadFromTheFirstField(string sentence, int milliseconds)
+    {
+        Assert.That(FixTimeSensor.TimeOfDayMs(Encoding.ASCII.GetBytes(sentence)), Is.EqualTo(milliseconds));
+    }
+
+    [Test]
+    public void HighRate_20Hz_And_30Hz_InOrder_NoFaults()
+    {
+        var sensor = new FixTimeSensor("GPS position times");
+        // 20 Hz: 50 ms step
+        for (int i = 0; i < 200; i++)
+        {
+            int timeMs = 12 * 3600000 + i * 50;
+            sensor.Record(Panda, timeMs, At(100 + i * 0.05));
+        }
+        Assert.That(sensor.Total, Is.Zero);
+        Assert.That(sensor.Read(At(111)).Finding, Is.EqualTo(DataFinding.InOrder));
+
+        // 30 Hz: ~33.3 ms step
+        sensor.Reset();
+        for (int i = 0; i < 300; i++)
+        {
+            int timeMs = 13 * 3600000 + (int)(i * 33.333);
+            sensor.Record(Panda, timeMs, At(200 + i * 0.0333));
+        }
+        Assert.That(sensor.Total, Is.Zero);
+        Assert.That(sensor.Read(At(211)).Finding, Is.EqualTo(DataFinding.InOrder));
+    }
+
     [Test]
     public void TheSentenceMonitor_FeedsTheTimeOfEverySentenceThatPassed()
     {

@@ -290,6 +290,11 @@ public partial class MainViewModel
     {
         // The tracks were the session's and went with it (State.Field.Tracks started again
         // from the new, empty list).
+        _recordingRow = false;
+        _rowSelectionService.Invalidate();
+        _autoPathRecorder.Reset();
+        _autoPathGuidance?.Reset();
+        OnPropertyChanged(nameof(IsAutoPathRecording));
         SelectedTrack = null;
         IsAutoTrackEnabled = false; // AgOpenGPS turns Auto Track off with the job
     }

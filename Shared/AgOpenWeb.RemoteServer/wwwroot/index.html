@@ -125,6 +125,7 @@
     <div id="lb-steer"></div>
     <div id="pass-hud"></div>
     <div id="headland-hud"></div>
+    <div id="implsteer-hud"></div>
     <div id="contour-ahead-hud"></div>
     <div id="reverse-badge" title="Reversing">&#9664; REVERSE</div>
   </div>
@@ -453,6 +454,10 @@
             <label>RTK lost alarm</label><button class="cfg-tgl" data-key="gps.rtkLostAlarm">Off</button>
             <label>Alarm stops AutoSteer</label><button class="cfg-tgl" data-key="gps.rtkLostAction">Off</button>
           </div>
+          <div class="cfg-label" style="margin-top:8px">Receiver</div>
+          <div class="cfg-grid">
+            <label>GPS rate</label><select class="cfg-isel" data-key="gps.gpsUpdateRate"><option value="5">5 Hz</option><option value="10">10 Hz</option><option value="20">20 Hz</option><option value="25">25 Hz</option><option value="30">30 Hz</option><option value="50">50 Hz</option></select>
+          </div>
         </div>
       </div>
     </div>
@@ -487,6 +492,7 @@
       <button class="cfg-tab" data-strip="tc-top" data-tab="tc-uturn">U-Turn</button>
       <button class="cfg-tab" data-strip="tc-top" data-tab="tc-machine">Machine</button>
       <button class="cfg-tab" data-strip="tc-top" data-tab="tc-tram">Tram</button>
+      <button class="cfg-tab" data-strip="tc-top" data-tab="tc-implsteer">Impl Steer</button>
     </div>
     <!-- ===== TOOL / IMPLEMENT ===== -->
     <div id="tc-tool" class="cfg-body" data-strip="tc-top">
@@ -516,6 +522,7 @@
             <div class="sa-hint" data-show="rigid" id="tc-hitchsum"></div>
             <label data-show="trailtbt">Trailing hitch (<span class="u" data-unit="m"></span>)</label><input class="cfg-num" data-unit="m" data-key="tool.trailingHitchLength" data-show="trailtbt" type="number" step="0.01">
             <label data-show="tbt">Tank trailing hitch (<span class="u" data-unit="m"></span>)</label><input class="cfg-num" data-unit="m" data-key="tool.tankTrailingHitchLength" data-show="tbt" type="number" step="0.01">
+            <label data-show="tbt">Tank rear hitch (<span class="u" data-unit="m"></span>)</label><input class="cfg-num" data-unit="m" data-key="tool.tankRearHitchLength" data-show="tbt" type="number" step="0.01">
             <label>Implement length (<span class="u" data-unit="m"></span>)</label><input class="cfg-num" data-unit="m" data-key="tool.length" type="number" step="0.01">
           </div>
         </div>
@@ -660,6 +667,76 @@
       <div class="vc-diagrow"><img src="/icons/ConT_TramOverrideDisplay.png" class="vc-diag" alt=""><div class="vc-fieldcol"><label>Tram lights</label><button class="cfg-tgl" data-key="tram.display" title="Show the left and right tram lights; tap one to force that side on">Off</button></div></div>
       <div class="vc-diagrow"><img src="/icons/ConT_TramOverride.png" class="vc-diag" alt=""><div class="vc-fieldcol"><label>Swap outer / inner</label><button class="cfg-tgl" data-key="tram.outerInverted" title="Tram wheels at the tool's edges or about its centre: the other one from what the tram width picks">Off</button></div></div>
       <div class="cfg-grid"><label>First tram pass</label><input class="cfg-num" data-key="tram.line" type="number" step="1" min="1" title="Pass the tram lines start on (AgOpenGPS start pass + 1)"></div>
+    </div>
+    <!-- ===== PASSIVE IMPLEMENT STEER ===== -->
+    <div id="tc-implsteer" class="cfg-body" data-strip="tc-top" hidden>
+      <div class="is-toprow">
+        <div class="cfg-grid" style="margin:0;flex:1">
+          <label>Passive implement steering</label>
+          <button class="cfg-tgl" data-key="tool.isPassiveSteerEnabled">Off</button>
+        </div>
+        <span id="tc-is-linkage" class="is-pill">—</span>
+      </div>
+      <div id="tc-is-rollwarn" class="is-banner is-warn" hidden>Borrowed tractor roll active — side-hill accuracy is reduced without a dedicated implement roll sensor.</div>
+      <div id="tc-is-fault" class="is-banner is-fault" hidden></div>
+      <div class="cfg-cols2">
+        <div>
+          <div class="cfg-label">Implement GPS receiver</div>
+          <div class="cfg-grid">
+            <label>Receiver input</label>
+            <select class="cfg-isel" data-key="tool.implementReceiverSource">
+              <option value="0">Disabled (mounted only)</option>
+              <option value="1">GPS2 (UDP :2222)</option>
+              <option value="2">GPS1 (UDP :2211)</option>
+              <option value="3">Custom UDP port</option>
+            </select>
+            <label data-show="implcustomport">UDP port</label>
+            <input class="cfg-num" data-key="tool.implementReceiverPort" data-show="implcustomport" type="number" step="1" min="1024" max="65535">
+            <label>Expected rate (Hz)</label>
+            <input class="cfg-num" data-key="tool.implementGpsUpdateRate" type="number" step="1" min="1" max="100">
+            <label>Dedicated roll sensor</label>
+            <button class="cfg-tgl" data-key="tool.hasDedicatedImplementRoll">Off</button>
+            <label>Dual-antenna heading</label>
+            <button class="cfg-tgl" data-key="tool.implementHasDualHeading">Off</button>
+          </div>
+          <div class="cfg-label">Implement antenna &amp; safety</div>
+          <div class="cfg-grid">
+            <label>Antenna height (<span class="u" data-unit="m"></span>)</label>
+            <input class="cfg-num" data-unit="m" data-key="tool.implementAntennaHeight" type="number" step="0.01" min="0">
+            <label>Behind axle (<span class="u" data-unit="m"></span>)</label>
+            <input class="cfg-num" data-unit="m" data-key="tool.implementAntennaBehindAxle" type="number" step="0.01">
+            <label>Lateral offset (<span class="u" data-unit="m"></span>)</label>
+            <input class="cfg-num" data-unit="m" data-key="tool.implementAntennaOffset" type="number" step="0.01">
+            <label data-show="tbt">Tank rear hitch (<span class="u" data-unit="m"></span>)</label>
+            <input class="cfg-num" data-unit="m" data-key="tool.tankRearHitchLength" data-show="tbt" type="number" step="0.01" min="0">
+            <label>Max work error (<span class="u" data-unit="m"></span>)</label>
+            <input class="cfg-num" data-unit="m" data-key="tool.maxWorkingPointErrorM" type="number" step="0.1" min="0.1">
+            <label>Max articulation (°)</label>
+            <input class="cfg-num" data-key="tool.maxArticulationAngleDeg" type="number" step="1" min="15" max="85">
+          </div>
+        </div>
+        <div>
+          <div class="cfg-label">Live diagnostics</div>
+          <div class="is-card">
+            <div class="is-kv"><span>Receiver</span><strong id="tc-is-rx">—</strong></div>
+            <div class="is-kv"><span>Estimator</span><strong id="tc-is-health">—</strong></div>
+            <div class="is-kv"><span>Roll / terrain</span><strong id="tc-is-rollmap">—</strong></div>
+            <div class="is-kv"><span>Working-point XTE</span><strong id="tc-is-wpxte">—</strong></div>
+            <div class="is-kv"><span>Hitch joint(s)</span><strong id="tc-is-joints">—</strong></div>
+            <div class="is-kv"><span>Slip (impl / trac)</span><strong id="tc-is-slip">—</strong></div>
+            <div class="is-kv"><span>Steer efficiency η</span><strong id="tc-is-eta">—</strong></div>
+            <div class="is-kv"><span>Tongue residual</span><strong id="tc-is-tongue">—</strong></div>
+          </div>
+          <div class="cfg-label" style="margin-top:10px">Learned pairing model</div>
+          <div class="is-card">
+            <div class="is-kv"><span>Active pair</span><strong id="tc-is-pair">—</strong></div>
+            <div class="is-kv"><span>Trusted windows</span><strong id="tc-is-windows">—</strong></div>
+            <div class="is-kv"><span>Model trust (I / T)</span><strong id="tc-is-trust">—</strong></div>
+            <div class="is-kv"><span>Trust gate</span><strong id="tc-is-gate">—</strong></div>
+            <button id="tc-is-reset" class="cfg-act cfg-actwide rn-gated" data-cmd="implsteer.resetLearned" style="margin-top:8px">Reset Learned Model</button>
+          </div>
+        </div>
+      </div>
     </div>
     <button id="tc-save" class="ln-savebtn">Save Profile</button>
   </div>
@@ -1905,6 +1982,7 @@
         <button class="dlg-mode" data-qab="aPlus" title="AB line from current position &amp; heading"><img src="/icons/ABTrackAPlus.png" alt=""><span>A+</span></button>
         <button class="dlg-mode" data-qab="driveAB" title="Drive from A to B"><img src="/icons/ABTrackAB.png" alt=""><span>Drive AB</span></button>
         <button class="dlg-mode" data-qab="recordCurve" title="Drive to record a curve"><img src="/icons/ABTrackCurve.png" alt=""><span>Curve</span></button>
+        <button class="dlg-mode" data-qab="recordRow" title="Drive to record an individual finite row path"><img src="/icons/ABTrackCurve.png" alt=""><span>Row</span></button>
         <!-- Ref side (#345, AgOpenGPS isRefRightSide): a driven line's reference goes to this
              edge of the implement; the reference line is the edge between passes, so a pass
              runs where the tractor drove. Only the driven modes use it, so it sits in their
@@ -1987,6 +2065,59 @@
       </div>
       <div class="trk-head"><span>Track</span><span>Type</span><span>Active</span></div>
       <div id="trk-list" class="trk-list"></div>
+      <div class="trk-rowbar" id="trk-rowbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0 4px;border-top:1px solid rgba(255,255,255,0.12);font-size:12px;">
+        <button class="dlg-btn" id="trk-nearest-row" data-t2 style="padding:4px 10px;font-size:12px;" title="Select the nearest recorded row within capture distance">Nearest Row</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Automatically select the nearest qualifying row when engaging AutoSteer">
+          <input type="checkbox" id="trk-row-auto" data-t2><span>Auto-select row</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;">
+          <span>Capture (m)</span>
+          <input type="number" id="trk-row-dist" data-t2 min="0.25" max="25" step="0.25" style="width:58px;padding:2px 4px;">
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;">
+          <span>Heading (°)</span>
+          <input type="number" id="trk-row-hdg" data-t2 min="5" max="85" step="5" style="width:52px;padding:2px 4px;">
+        </label>
+      </div>
+      <div class="trk-apbar" id="trk-apbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 4px;border-top:1px solid rgba(255,255,255,0.12);font-size:12px;">
+        <button class="dlg-btn" id="trk-ap-toggle" data-t2 style="padding:4px 10px;font-size:12px;" title="Record all planter/implement rows automatically while sections are active">Record AutoPath</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;">
+          <span>Rows</span>
+          <input type="number" id="trk-ap-rows" data-t2 min="1" max="96" step="1" style="width:50px;padding:2px 4px;">
+        </label>
+        <button class="dlg-btn" id="trk-ap-fit" data-t2 style="padding:3px 8px;font-size:11px;" title="Calculate row count from current tool width divided by row spacing">From Tool</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;">
+          <span>Spacing (m)</span>
+          <input type="number" id="trk-ap-spacing" data-t2 min="0.1" max="5" step="0.01" style="width:62px;padding:2px 4px;">
+        </label>
+      </div>
+      <div class="trk-apgbar" id="trk-apgbar" style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 4px;border-top:1px solid rgba(255,255,255,0.12);font-size:12px;">
+        <select id="trk-apg-set" data-t2 style="max-width:165px;padding:3px 4px;font-size:12px;" title="Planted row set to follow"></select>
+        <button class="dlg-btn" id="trk-apg-toggle" data-t2 style="padding:4px 10px;font-size:12px;" title="Synthesize centered cross-width guidance passes for the current implement">Guide AutoPath</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;" title="How the machine centerline aligns with crop rows">
+          <span>Align</span>
+          <select id="trk-apg-align" data-t2 style="padding:2px 4px;font-size:12px;">
+            <option value="0">Auto</option>
+            <option value="1">Between Rows</option>
+            <option value="2">On Row</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Keep passes strictly within each planter pass so headers never straddle guess rows">
+          <input type="checkbox" id="trk-apg-avoid" data-t2><span>Avoid guess</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;" title="Highlight guess-row seams between adjacent planter passes on the map">
+          <input type="checkbox" id="trk-apg-showguess" data-t2><span>Guess lines</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:4px;" title="Shift continuous pass pattern laterally by whole crop rows">
+          <span>Shift</span>
+          <input type="number" id="trk-apg-shift" data-t2 min="0" max="95" step="1" style="width:46px;padding:2px 4px;">
+        </label>
+        <span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;">
+          <button class="dlg-btn" id="trk-apg-prev" data-t2 style="padding:2px 8px;font-size:12px;" title="Previous AutoPath pass">◀</button>
+          <span id="trk-apg-status" style="min-width:58px;text-align:center;opacity:0.85;">Off</span>
+          <button class="dlg-btn" id="trk-apg-next" data-t2 style="padding:2px 8px;font-size:12px;" title="Next AutoPath pass">▶</button>
+        </span>
+      </div>
       <div class="dlg-buttons"><button id="dlg-tracks-close" class="dlg-btn dlg-cancel">Close</button></div>
     </div>
     <!-- Flag list — colour/rename/locate/delete. -->

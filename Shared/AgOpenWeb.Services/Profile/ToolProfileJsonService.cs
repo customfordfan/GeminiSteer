@@ -158,6 +158,23 @@ public static class ToolProfileJsonService
                 IsSteerSwitchEnabled = store.Tool.IsSteerSwitchEnabled,
                 IsSteerSwitchManualSections = store.Tool.IsSteerSwitchManualSections,
                 SectionColors = (uint[])store.Tool.SectionColors.Clone(),
+                AutoPathRowCount = store.Tool.AutoPathRowCount,
+                AutoPathRowSpacing = store.Tool.AutoPathRowSpacing,
+                AutoPathRowLateralOffset = store.Tool.AutoPathRowLateralOffset,
+                AutoPathRowLongitudinalOffset = store.Tool.AutoPathRowLongitudinalOffset,
+                AutoPathAlignmentMode = store.Tool.AutoPathAlignmentMode,
+                AutoPathAvoidGuessRows = store.Tool.AutoPathAvoidGuessRows,
+                AutoPathRowPhaseShift = store.Tool.AutoPathRowPhaseShift,
+                AutoPathShowGuessRows = store.Tool.AutoPathShowGuessRows,
+                IsPassiveSteerEnabled = store.Tool.IsPassiveSteerEnabled,
+                ImplementAntennaHeight = store.Tool.ImplementAntennaHeight,
+                ImplementAntennaBehindAxle = store.Tool.ImplementAntennaBehindAxle,
+                ImplementAntennaOffset = store.Tool.ImplementAntennaOffset,
+                TankRearHitchLength = store.Tool.TankRearHitchLength,
+                HasDedicatedImplementRoll = store.Tool.HasDedicatedImplementRoll,
+                ImplementHasDualHeading = store.Tool.ImplementHasDualHeading,
+                MaxWorkingPointErrorM = store.Tool.MaxWorkingPointErrorM,
+                MaxArticulationAngleDeg = store.Tool.MaxArticulationAngleDeg,
             },
             Sections = new SectionsDto
             {
@@ -247,6 +264,23 @@ public static class ToolProfileJsonService
         store.Tool.IsWorkSwitchManualSections = dto.Tool?.IsWorkSwitchManualSections ?? false;
         store.Tool.IsSteerSwitchEnabled = dto.Tool?.IsSteerSwitchEnabled ?? false;
         store.Tool.IsSteerSwitchManualSections = dto.Tool?.IsSteerSwitchManualSections ?? false;
+        store.Tool.AutoPathRowCount = dto.Tool?.AutoPathRowCount ?? ToolConfig.DefaultAutoPathRowCount;
+        store.Tool.AutoPathRowSpacing = dto.Tool?.AutoPathRowSpacing ?? ToolConfig.DefaultAutoPathRowSpacing;
+        store.Tool.AutoPathRowLateralOffset = dto.Tool?.AutoPathRowLateralOffset ?? 0.0;
+        store.Tool.AutoPathRowLongitudinalOffset = dto.Tool?.AutoPathRowLongitudinalOffset ?? 0.0;
+        store.Tool.AutoPathAlignmentMode = dto.Tool?.AutoPathAlignmentMode ?? 0;
+        store.Tool.AutoPathAvoidGuessRows = dto.Tool?.AutoPathAvoidGuessRows ?? false;
+        store.Tool.AutoPathRowPhaseShift = dto.Tool?.AutoPathRowPhaseShift ?? 0;
+        store.Tool.AutoPathShowGuessRows = dto.Tool?.AutoPathShowGuessRows ?? true;
+        store.Tool.IsPassiveSteerEnabled = dto.Tool?.IsPassiveSteerEnabled ?? false;
+        store.Tool.ImplementAntennaHeight = dto.Tool?.ImplementAntennaHeight ?? ToolConfig.DefaultImplementAntennaHeight;
+        store.Tool.ImplementAntennaBehindAxle = dto.Tool?.ImplementAntennaBehindAxle ?? 0.0;
+        store.Tool.ImplementAntennaOffset = dto.Tool?.ImplementAntennaOffset ?? 0.0;
+        store.Tool.TankRearHitchLength = dto.Tool?.TankRearHitchLength ?? 0.0;
+        store.Tool.HasDedicatedImplementRoll = dto.Tool?.HasDedicatedImplementRoll ?? false;
+        store.Tool.ImplementHasDualHeading = dto.Tool?.ImplementHasDualHeading ?? false;
+        store.Tool.MaxWorkingPointErrorM = dto.Tool?.MaxWorkingPointErrorM ?? ToolConfig.DefaultMaxWorkingPointErrorM;
+        store.Tool.MaxArticulationAngleDeg = dto.Tool?.MaxArticulationAngleDeg ?? ToolConfig.DefaultMaxArticulationAngleDeg;
         // Overlay saved colors onto the full MaxSections-length array so older
         // 16-color profiles keep palette defaults for sections 17–64.
         if (dto.Tool?.SectionColors != null && dto.Tool.SectionColors.Length > 0)
@@ -375,6 +409,23 @@ public static class ToolProfileJsonService
         public bool? IsSteerSwitchEnabled { get; set; }
         public bool? IsSteerSwitchManualSections { get; set; }
         public uint[]? SectionColors { get; set; }
+        public int? AutoPathRowCount { get; set; }
+        public double? AutoPathRowSpacing { get; set; }
+        public double? AutoPathRowLateralOffset { get; set; }
+        public double? AutoPathRowLongitudinalOffset { get; set; }
+        public int? AutoPathAlignmentMode { get; set; }
+        public bool? AutoPathAvoidGuessRows { get; set; }
+        public int? AutoPathRowPhaseShift { get; set; }
+        public bool? AutoPathShowGuessRows { get; set; }
+        public bool? IsPassiveSteerEnabled { get; set; }
+        public double? ImplementAntennaHeight { get; set; }
+        public double? ImplementAntennaBehindAxle { get; set; }
+        public double? ImplementAntennaOffset { get; set; }
+        public double? TankRearHitchLength { get; set; }
+        public bool? HasDedicatedImplementRoll { get; set; }
+        public bool? ImplementHasDualHeading { get; set; }
+        public double? MaxWorkingPointErrorM { get; set; }
+        public double? MaxArticulationAngleDeg { get; set; }
     }
 
     internal class SectionsDto

@@ -49,6 +49,12 @@ public struct VehicleState
     /// <summary>Age of differential corrections in seconds</summary>
     public double DifferentialAge;
 
+    /// <summary>UTC time of day in milliseconds (0 to 86,399,999), or -1 if not available</summary>
+    public int UtcTimeOfDayMs;
+
+    /// <summary>UTC timestamp in epoch milliseconds</summary>
+    public long UtcEpochMs;
+
     // ═══════════════════════════════════════════════════════════════════════
     // IMU Data (updated by NMEA parser if available)
     // ═══════════════════════════════════════════════════════════════════════
@@ -286,6 +292,7 @@ public struct VehicleState
     public void MarkParseStart()
     {
         ParseStartTicks = Stopwatch.GetTimestamp();
+        UtcTimeOfDayMs = -1;
     }
 
     /// <summary>

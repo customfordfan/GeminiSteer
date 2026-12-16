@@ -143,7 +143,9 @@ public class NmeaParserServiceFast
             DifferentialAge = state.DifferentialAge,
             HasDualHeading = state.HasDualHeading,
             SentenceType = state.SentenceType,
-            Timestamp = DateTime.UtcNow
+            Timestamp = DateTime.UtcNow,
+            UtcTimeOfDayMs = state.UtcTimeOfDayMs,
+            UtcEpochMs = state.UtcEpochMs
         };
 
         _gpsService.UpdateGpsData(_gpsData);
@@ -233,6 +235,8 @@ public class NmeaParserServiceFast
             // $GPGGA, $GNVTG, $GNHPR, $INHPR…: one member of a multi-sentence epoch.
             var type = data.Slice(3, 3);
             EpochMemberData member = default;
+            member.UtcCentiseconds = -1;
+            member.UtcTimeOfDayMs = -1;
             bool known = true, decoded;
             if (type.SequenceEqual(GGA)) decoded = DecodeGga(body, commas, fieldCount, ref member);
             else if (type.SequenceEqual(GNS)) decoded = DecodeGns(body, commas, fieldCount, ref member);
@@ -441,10 +445,27 @@ public class NmeaParserServiceFast
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static long ComputeUtcEpochMs(int timeOfDayMs)
+    {
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (timeOfDayMs < 0) return nowMs;
+        long todayMidnight = nowMs - (nowMs % 86_400_000L);
+        long candidate = todayMidnight + timeOfDayMs;
+        if (candidate - nowMs > 43_200_000L) candidate -= 86_400_000L;
+        else if (nowMs - candidate > 43_200_000L) candidate += 86_400_000L;
+        return candidate;
+    }
+
     /// <summary>Fields 1-11, identical between $PANDA and $PAOGI (the GGA part).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void DecodeAogPositionFields(ReadOnlySpan<byte> data, Span<int> commas, ref VehicleState state)
     {
+        // Parse time (field 1)
+        var timeField = GetField(data, commas, FIELD_TIME);
+        state.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
+        state.UtcEpochMs = ComputeUtcEpochMs(state.UtcTimeOfDayMs);
+
         // Parse latitude (field 2): DDMM.MMMMM
         var latField = GetField(data, commas, FIELD_LAT);
         if (latField.Length > 0)
@@ -560,6 +581,10 @@ public class NmeaParserServiceFast
             return false;
 
         // Signed decimal degrees, not DDMM.MMMM
+        var timeField = GetField(data, commas, FIELD_TIME);
+        state.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
+        state.UtcEpochMs = ComputeUtcEpochMs(state.UtcTimeOfDayMs);
+
         if (!Utf8Parser.TryParse(lonField, out state.Longitude, out _)) return false;
         if (!Utf8Parser.TryParse(latField, out state.Latitude, out _)) return false;
         Utf8Parser.TryParse(altField, out state.Altitude, out _);
@@ -665,7 +690,9 @@ public class NmeaParserServiceFast
     {
         if (fieldCount < 10) return false;
         m.Kind = EpochMembers.Position;
-        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
+        var timeField = GetField(data, commas, 1);
+        m.UtcCentiseconds = ParseUtc(timeField);
+        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
         DecodePositionFields(data, commas, 2, ref m);
         var fix = GetField(data, commas, 6);
         if (fix.Length > 0) Utf8Parser.TryParse(fix, out m.FixQuality, out _);
@@ -693,7 +720,9 @@ public class NmeaParserServiceFast
         if (fieldCount < 10) return false;
         m.Kind = EpochMembers.Position;
         m.IsGns = true;
-        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
+        var timeField = GetField(data, commas, 1);
+        m.UtcCentiseconds = ParseUtc(timeField);
+        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
         DecodePositionFields(data, commas, 2, ref m);
         m.FixQuality = 0;
         foreach (byte mode in GetField(data, commas, 6))
@@ -737,6 +766,7 @@ public class NmeaParserServiceFast
         if (fieldCount < 6) return false;
         m.Kind = EpochMembers.Vtg;
         m.UtcCentiseconds = -1;
+        m.UtcTimeOfDayMs = -1;
         var track = GetField(data, commas, 1);
         if (track.Length > 0) Utf8Parser.TryParse(track, out m.TrackDeg, out _);
         var kmh = fieldCount > 7 ? GetField(data, commas, 7) : ReadOnlySpan<byte>.Empty;
@@ -757,7 +787,9 @@ public class NmeaParserServiceFast
     {
         if (fieldCount < 6) return false;
         m.Kind = EpochMembers.Hpr;
-        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
+        var timeField = GetField(data, commas, 1);
+        m.UtcCentiseconds = ParseUtc(timeField);
+        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
         int qf = 0;
         var qfField = GetField(data, commas, 5);
         if (qfField.Length > 0) Utf8Parser.TryParse(qfField, out qf, out _);
@@ -774,6 +806,7 @@ public class NmeaParserServiceFast
         if (fieldCount < 2) return false;
         m.Kind = EpochMembers.Hdt;
         m.UtcCentiseconds = -1;
+        m.UtcTimeOfDayMs = -1;
         var heading = GetField(data, commas, 1);
         m.HeadingValid = heading.Length > 0 && Utf8Parser.TryParse(heading, out m.HeadingDeg, out _);
         return true;
@@ -785,6 +818,7 @@ public class NmeaParserServiceFast
         if (fieldCount < 2) return false;
         m.Kind = EpochMembers.Ths;
         m.UtcCentiseconds = -1;
+        m.UtcTimeOfDayMs = -1;
         var heading = GetField(data, commas, 1);
         var mode = fieldCount > 2 ? GetField(data, commas, 2) : ReadOnlySpan<byte>.Empty;
         bool modeOk = mode.Length > 0 && mode[0] != 'V';

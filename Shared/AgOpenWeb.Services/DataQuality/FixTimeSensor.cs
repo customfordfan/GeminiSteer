@@ -78,7 +78,9 @@ public sealed class FixTimeSensor : IDataSensor
 
             int before = _lastTime[kind];
             // Midnight: the time of day starts again, which is newer.
-            bool newer = before < 0 || centiseconds > before || before - centiseconds > Day / 2;
+            // Handles both centiseconds (Day = 8,640,000) and milliseconds (DayMs = 86,400,000).
+            int dayHalf = (centiseconds > 10_000_000 || before > 10_000_000) ? (Day * 10) / 2 : Day / 2;
+            bool newer = before < 0 || centiseconds > before || before - centiseconds > dayHalf;
             if (newer)
             {
                 _lastTime[kind] = centiseconds;
@@ -163,6 +165,48 @@ public sealed class FixTimeSensor : IDataSensor
         int hh = hhmmss / 10000, mm = hhmmss / 100 % 100, ss = hhmmss % 100;
         if (hh > 23 || mm > 59 || ss > 60) return -1;
         return ((hh * 60 + mm) * 60 + ss) * 100 + hundredths;
+    }
+
+    /// <summary>The receiver's time of day in milliseconds since midnight from a sentence's first field
+    /// (<c>hhmmss.sss</c>; KSXT's <c>yyyymmddhhmmss.sss</c>), or -1 when it has none.</summary>
+    public static int TimeOfDayMs(ReadOnlySpan<byte> sentence)
+    {
+        int at = sentence.IndexOf((byte)',');
+        if (at < 0) return -1;
+        return ParseTimeFieldMs(sentence.Slice(at + 1));
+    }
+
+    /// <summary>Parse a time field (<c>hhmmss.sss</c> or KSXT's <c>yyyymmddhhmmss.sss</c>) into milliseconds since midnight,
+    /// or -1 if empty or malformed.</summary>
+    public static int ParseTimeFieldMs(ReadOnlySpan<byte> field)
+    {
+        long whole = 0;
+        int digits = 0, i = 0;
+        for (; i < field.Length && field[i] >= '0' && field[i] <= '9'; i++, digits++)
+            whole = whole % 100_000_000_000_000L * 10 + (field[i] - '0');
+        if (digits < 6) return -1;
+        int ms = 0;
+        if (i < field.Length && field[i] == '.')
+        {
+            i++;
+            if (i < field.Length && field[i] >= '0' && field[i] <= '9')
+            {
+                ms = (field[i++] - '0') * 100;
+                if (i < field.Length && field[i] >= '0' && field[i] <= '9')
+                {
+                    ms += (field[i++] - '0') * 10;
+                    if (i < field.Length && field[i] >= '0' && field[i] <= '9')
+                    {
+                        ms += field[i] - '0';
+                    }
+                }
+            }
+        }
+        else if (i < field.Length && field[i] != ',' && field[i] != '*') return -1;
+        int hhmmss = (int)(whole % 1_000_000);
+        int hh = hhmmss / 10000, mm = hhmmss / 100 % 100, ss = hhmmss % 100;
+        if (hh > 23 || mm > 59 || ss > 60) return -1;
+        return ((hh * 60 + mm) * 60 + ss) * 1000 + ms;
     }
 
     private static double Seconds(long ticks) => ticks / (double)Stopwatch.Frequency;

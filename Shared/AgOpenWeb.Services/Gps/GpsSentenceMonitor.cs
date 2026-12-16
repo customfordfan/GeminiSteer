@@ -128,7 +128,7 @@ public sealed class GpsSentenceMonitor
             Whole.Record(result is NmeaParseResult.BadChecksum or NmeaParseResult.BadFields,
                 result == NmeaParseResult.BadChecksum, timestamp);
             if (slot.Timed >= 0 && (accepted || member))
-                Times.Record(slot.Timed, DataQuality.FixTimeSensor.TimeOfDay(data), timestamp);
+                Times.Record(slot.Timed, DataQuality.FixTimeSensor.TimeOfDayMs(data), timestamp);
 
             // A member of an open epoch is kept for the card but is not a fix: the rate and
             // the missed count follow emitted fixes.
@@ -184,6 +184,47 @@ public sealed class GpsSentenceMonitor
             _arrivals[_arrivalNext] = timestamp;
             _arrivalNext = (_arrivalNext + 1) % RateWindow;
             if (_arrivalCount < RateWindow) _arrivalCount++;
+        }
+    }
+
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            foreach (var slot in _slots)
+            {
+                slot.Length = 0;
+                slot.Stamp = 0;
+                slot.Seen = false;
+            }
+            Array.Clear(_arrivals, 0, _arrivals.Length);
+            _arrivalCount = 0;
+            _arrivalNext = 0;
+            _lastArrival = 0;
+            _meanInterval = 0;
+            _slowInARow = 0;
+            _slowInterval = 0;
+            _missed = 0;
+            _rejectedCount = 0;
+            _badChecksum = 0;
+            _unknownSentence = 0;
+        }
+    }
+
+    public double GetRateHz() => GetRateHz(Stopwatch.GetTimestamp());
+
+    /// <summary>Zero-allocation current fix rate in Hz for hot-path telemetry.</summary>
+    public double GetRateHz(long now)
+    {
+        lock (_lock)
+        {
+            if (_arrivalCount >= 2 && Seconds(now - _lastArrival) < SilentSeconds)
+            {
+                long oldest = _arrivals[_arrivalCount < RateWindow ? 0 : _arrivalNext];
+                double span = Seconds(_lastArrival - oldest);
+                if (span > 0) return (_arrivalCount - 1) / span;
+            }
+            return 0.0;
         }
     }
 

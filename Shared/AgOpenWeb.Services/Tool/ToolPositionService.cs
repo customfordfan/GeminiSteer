@@ -161,6 +161,28 @@ public class ToolPositionService : IToolPositionService
         }
     }
 
+    public void ApplyMeasuredImplementPose(
+        Vec3 toolCenterPosition,
+        Vec3 toolPivotPosition,
+        double toolHeading,
+        Vec3 tankPosition,
+        Vec3 hitchPosition)
+    {
+        lock (_writeLock)
+        {
+            _toolPosition = toolCenterPosition;
+            _toolPivotPosition = toolPivotPosition;
+            _toolHeading = toolHeading;
+            _tankPosition = tankPosition;
+            _hitchPosition = hitchPosition;
+            if (_startCounter < STARTUP_FRAMES)
+            {
+                _startCounter = STARTUP_FRAMES;
+            }
+            PublishSnapshot();
+        }
+    }
+
     /// <summary>
     /// Fixed tool position - tool follows vehicle heading exactly
     /// </summary>

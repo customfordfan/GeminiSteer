@@ -73,4 +73,20 @@ public class ElevationLogServiceTests
         Assert.That(File.Exists(Path.Combine(_dir, "Elevation.txt")), Is.False);
         Assert.That(File.ReadAllLines(Csv), Has.Length.EqualTo(3));
     }
+
+    [Test]
+    public void SlopeElevation_AccountsForRollAndPitchCosineCorrectly()
+    {
+        var svc = new ElevationLogService { IsEnabled = true };
+        // 10° roll, 5° pitch on 100m altitude with 3m antenna height:
+        // vertical height = 3.0 * cos(10°) * cos(5°) ≈ 2.943m
+        // elevation = 100.0 - 2.943 = 97.057m (flat without cosine would be 97.000m)
+        svc.LogPoint(32.5, -87.1, 100, 3, 4, 0, 0, 0, roll: 10, pitch: 5);
+        svc.Flush(_dir);
+
+        var lines = File.ReadAllLines(Csv);
+        Assert.That(lines, Has.Length.EqualTo(2));
+        var parts = lines[1].Split(',');
+        Assert.That(parts[2], Is.EqualTo("97.057"), "True ground elevation must correct for terrain roll and pitch slope");
+    }
 }

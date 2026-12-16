@@ -253,6 +253,14 @@ public sealed class RemoteServerHost
     }
     private Func<IReadOnlyList<DataStreamDto>?>? _dataQualityProvider;
 
+    /// <summary>Live telemetry and pairing status for Passive Implement Steering (Phase 8).</summary>
+    public Func<ImplementSteerStatusDto?>? ImplementSteerProvider
+    {
+        get => _broadcaster?.Projector.ImplementSteerProvider;
+        set { _implementSteerProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ImplementSteerProvider = value; }
+    }
+    private Func<ImplementSteerStatusDto?>? _implementSteerProvider;
+
     public Func<IReadOnlyList<HeadlandSegInfoDto>>? HeadlandSegsProvider
     {
         get => _broadcaster?.Projector.HeadlandSegsProvider;
@@ -266,6 +274,27 @@ public sealed class RemoteServerHost
         set { _headlandCanUndoProvider = value; if (_broadcaster is not null) _broadcaster.Projector.HeadlandCanUndoProvider = value; }
     }
     private Func<bool>? _headlandCanUndoProvider;
+
+    public Func<bool>? AutoPathRecordingProvider
+    {
+        get => _broadcaster?.Projector.AutoPathRecordingProvider;
+        set { _autoPathRecordingProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathRecordingProvider = value; }
+    }
+    private Func<bool>? _autoPathRecordingProvider;
+
+    public Func<long>? AutoPathGuidanceFingerprintProvider
+    {
+        get => _broadcaster?.Projector.AutoPathGuidanceFingerprintProvider;
+        set { _autoPathGuidanceFpProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathGuidanceFingerprintProvider = value; }
+    }
+    private Func<long>? _autoPathGuidanceFpProvider;
+
+    public Func<AutoPathGuidanceSceneDto>? AutoPathGuidanceProvider
+    {
+        get => _broadcaster?.Projector.AutoPathGuidanceProvider;
+        set { _autoPathGuidanceProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathGuidanceProvider = value; }
+    }
+    private Func<AutoPathGuidanceSceneDto>? _autoPathGuidanceProvider;
 
     /// <summary>Host-supplied projector for the generated tram lines (rides the Scene frame).
     /// Set after <see cref="StartAsync"/>.</summary>
@@ -349,12 +378,16 @@ public sealed class RemoteServerHost
         _broadcaster.ViewPrefsProvider = _viewPrefsProvider;
         _broadcaster.Projector.HeadlandSegsProvider = _headlandSegsProvider;
         _broadcaster.Projector.HeadlandCanUndoProvider = _headlandCanUndoProvider;
+        _broadcaster.Projector.AutoPathRecordingProvider = _autoPathRecordingProvider;
+        _broadcaster.Projector.AutoPathGuidanceFingerprintProvider = _autoPathGuidanceFpProvider;
+        _broadcaster.Projector.AutoPathGuidanceProvider = _autoPathGuidanceProvider;
         _broadcaster.Projector.HeadingChartProvider = _headingChartProvider;
         _broadcaster.Projector.GpsSourceProvider = _gpsSourceProvider;
         _broadcaster.Projector.IsobusProvider = _isobusProvider;
         _broadcaster.Projector.FieldDataProvider = _fieldDataProvider;
         _broadcaster.Projector.SystemDataProvider = _systemDataProvider;
         _broadcaster.Projector.DataQualityProvider = _dataQualityProvider;
+        _broadcaster.Projector.ImplementSteerProvider = _implementSteerProvider;
         _broadcaster.Projector.TramLinesProvider = _tramLinesProvider;
 
         // Control authority → broadcast state to clients + drive the native banner;
