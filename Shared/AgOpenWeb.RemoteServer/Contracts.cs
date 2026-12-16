@@ -20,6 +20,18 @@ public record TrackDto(string Id, string Name, int Type, IReadOnlyList<Vec2Dto> 
 public record TrackInfoDto(int Index, string Name, string Type, bool Active, bool Visible,
     string? RowSetId = null, string? RowSetName = null);
 
+/// <summary>Summary of an available AutoPath row set in the open field (Phase 4).</summary>
+public record RowSetSummaryDto(string Id, string Name, int RowCount, int SourcePassCount, double SpacingMeters);
+
+/// <summary>Projected cross-width AutoPath downstream guidance overlay for the Scene frame (Phase 4).</summary>
+public record AutoPathGuidanceSceneDto(
+    string ActiveRowSetId,
+    int PassCount,
+    int ActivePassNumber,
+    IReadOnlyList<IReadOnlyList<Vec2Dto>> Passes,
+    IReadOnlyList<IReadOnlyList<Vec2Dto>> GuessRowLines,
+    IReadOnlyList<RowSetSummaryDto> RowSets);
+
 /// <summary>One row in the Field Builder Headland tab: index into the VM's HeadlandSegments
 /// list, name, a type label (Line/Curve/Boundary), the inward offset (m), and Effective
 /// (false = the segment doesn't reach the boundary on both ends so it has no effect on the
@@ -65,7 +77,13 @@ public record SceneDto(
     IReadOnlyList<Vec2Dto>? ToolPass, // the centre of the pass shown, where the tool runs: the map draws the tool's width along it
     bool HeadlandCanUndo, // the Field Builder's headland edits can be undone (#978)
     IReadOnlyList<IReadOnlyList<Vec2Dto>>? RowPaths = null, // visible inactive individual finite row paths (#292 / #954)
-    bool IsAutoPathRecording = false); // AutoPath source-pass recording active (Phase 3)
+    bool IsAutoPathRecording = false, // AutoPath source-pass recording active (Phase 3)
+    string AutoPathActiveRowSetId = "", // active cross-width AutoPath rowSetId, "" when off (Phase 4)
+    int AutoPathPassCount = 0, // synthesized downstream pass count when enabled
+    int AutoPathActivePassNumber = 0, // 1-based active synthesized pass number, else 0
+    IReadOnlyList<IReadOnlyList<Vec2Dto>>? AutoPathPasses = null, // inactive synthesized downstream passes
+    IReadOnlyList<IReadOnlyList<Vec2Dto>>? GuessRowLines = null, // guess-row seams between source passes
+    IReadOnlyList<RowSetSummaryDto>? RowSets = null); // available row sets in the open field
 
 /// <summary>A field flag marker: field-local position (m) + display colour hex + name.</summary>
 public record FlagDto(double E, double N, string ColorHex, string Name);
@@ -338,7 +356,44 @@ public record StatusDto(
     NtripSessionDto? NtripSession = null,
     // How each stream from the modules arrives (gaps, bursts): the GPS fixes first. null before
     // the first judgement.
-    IReadOnlyList<DataStreamDto>? DataQuality = null);
+    IReadOnlyList<DataStreamDto>? DataQuality = null,
+    // Passive Implement Steering live telemetry & pairing status (Phase 8); null when service absent.
+    ImplementSteerStatusDto? ImplementSteer = null);
+
+/// <summary>Live telemetry and learned pairing status for Passive Implement Steering (Phase 8).</summary>
+public record ImplementSteerStatusDto(
+    bool Enabled,
+    int LinkageType,
+    int ReceiverSource,
+    int ReceiverPort,
+    bool ReceiverConnected,
+    int FixQuality,
+    double FixRateHz,
+    double FixAgeSec,
+    int HealthStatus,
+    bool EstimatorValid,
+    int RollSource,
+    bool BorrowedRollWarning,
+    int MapHealthStatus,
+    int TerrainCells,
+    int TerrainHealedStamps,
+    double WorkingPointErrorM,
+    double TractorCrossTrackM,
+    double HitchJointAngleDeg,
+    double SecondHitchJointAngleDeg,
+    double CrabAngleDeg,
+    double TractorSlipDeg,
+    double ImplementSlipDeg,
+    double SteeringEta,
+    double TongueResidualM,
+    int TrustGateStatus,
+    int LearnedWindows,
+    double LearnedDistanceM,
+    double ImplementLearnedTrust,
+    double TractorLearnedTrust,
+    double LearnedSteeringEta,
+    string PairingKey,
+    string DisengageReason);
 
 /// <summary>One data quality sensor's judgement (<c>DataReading</c>, <c>DataQualityMonitor</c>).</summary>
 /// <param name="Name">"GPS positions", "GPS position times", "Steer module data (PGN 253)", ...</param>
@@ -463,7 +518,12 @@ public record AutoSteerConfigDto(
     int AutoPathRowCount = 12,
     double AutoPathRowSpacing = 0.762,
     double AutoPathRowLateralOffset = 0.0,
-    double AutoPathRowLongitudinalOffset = 0.0);
+    double AutoPathRowLongitudinalOffset = 0.0,
+    // AutoPath cross-width downstream guidance (Phase 4).
+    int AutoPathAlignmentMode = 0,
+    bool AutoPathAvoidGuessRows = false,
+    int AutoPathRowPhaseShift = 0,
+    bool AutoPathShowGuessRows = true);
 
 /// <summary>Screen &amp; Alerts panel (ConfigStore.Display): display toggles, on-screen
 /// buttons, alert sounds, plus the App-Settings device flags (keyboard / start
@@ -500,7 +560,20 @@ public record ToolConfigDto(
     double SlowSpeedCutoff, double CoverageMargin,
     bool IsWorkSwitchEnabled, bool IsWorkSwitchActiveLow, bool IsWorkSwitchManualSections,
     bool IsSteerSwitchEnabled, bool IsSteerSwitchManualSections,
-    double TotalWidth);
+    double TotalWidth,
+    // Passive Implement Steering (Phase 8, append-only)
+    bool IsPassiveSteerEnabled = false,
+    double ImplementAntennaHeight = 2.0,
+    double ImplementAntennaBehindAxle = 0.0,
+    double ImplementAntennaOffset = 0.0,
+    double TankRearHitchLength = 0.0,
+    bool HasDedicatedImplementRoll = false,
+    bool ImplementHasDualHeading = false,
+    double MaxWorkingPointErrorM = 1.5,
+    double MaxArticulationAngleDeg = 55.0,
+    int ImplementReceiverSource = 1,
+    int ImplementReceiverPort = 2224,
+    int ImplementGpsUpdateRate = 10);
 
 /// <summary>U-Turn tab (ConfigStore.Guidance). Style: 0 Omega, 1 Sagitta.</summary>
 public record UturnConfigDto(int Style, double Extension, int Smoothing, double Radius, double DistanceFromBoundary, double MaxTurnLength);

@@ -5,6 +5,8 @@
 using System;
 using System.Threading;
 using AgOpenWeb.Models.Base;
+using AgOpenWeb.Models.Configuration;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Services.Interfaces;
 
 namespace AgOpenWeb.Services.Pipeline;
@@ -40,6 +42,8 @@ namespace AgOpenWeb.Services.Pipeline;
 /// <item>AutoSteer's vehicle state (<c>_state</c>): written by the GPS cycle and the UDP receive,
 /// read without a lock to build the PGNs (a torn field is acted on at the firmware's next loop,
 /// <see cref="IAutoSteerService.SendPgnsForControlTick"/>).</item>
+/// <item>Passive implement estimator pose (<see cref="IPassiveImplementSteerService"/>): written on
+/// the GPS cycle and read lock-free via seqlock snapshot.</item>
 /// </list>
 ///
 /// <para><b>What other threads read of what it writes:</b> the tool position (the host loop's
@@ -79,17 +83,23 @@ public sealed class ControlTick
     private readonly ISectionControlService _sectionControlService;
     private readonly IAutoSteerService _autoSteerService;
     private readonly IPositionEstimator? _positionEstimator;
+    private readonly ConfigurationStore? _configStore;
+    private readonly IPassiveImplementSteerService? _passiveImplementSteerService;
 
     public ControlTick(
         IToolPositionService toolPositionService,
         ISectionControlService sectionControlService,
         IAutoSteerService autoSteerService,
-        IPositionEstimator? positionEstimator = null)
+        IPositionEstimator? positionEstimator = null,
+        ConfigurationStore? configStore = null,
+        IPassiveImplementSteerService? passiveImplementSteerService = null)
     {
         _toolPositionService = toolPositionService;
         _sectionControlService = sectionControlService;
         _autoSteerService = autoSteerService;
         _positionEstimator = positionEstimator;
+        _configStore = configStore;
+        _passiveImplementSteerService = passiveImplementSteerService;
     }
 
 #if DEBUG
@@ -128,6 +138,30 @@ public sealed class ControlTick
             _toolPositionService.Update(
                 new Vec3(p.Position.Easting, p.Position.Northing, p.Heading),
                 p.Heading);
+            if (_configStore is { Tool.IsPassiveSteerEnabled: true } &&
+                _passiveImplementSteerService is { } passiveSteer)
+            {
+                var snap = passiveSteer.CurrentEstimatorSnapshot;
+                if (snap.IsValid)
+                {
+                    var cfg = passiveSteer.ChainConfig;
+                    double dE = p.Position.Easting - snap.TractorAxleE;
+                    double dN = p.Position.Northing - snap.TractorAxleN;
+                    double centerE = snap.WorkingPointE - Math.Cos(snap.WorkingPointHeadingRad) * cfg.ImplementOffset + dE;
+                    double centerN = snap.WorkingPointN + Math.Sin(snap.WorkingPointHeadingRad) * cfg.ImplementOffset + dN;
+                    var (hE, hN) = ImplementJointGeometry.GetTractorHitchPosition(
+                        cfg, snap.TractorAxleE, snap.TractorAxleN, snap.TractorHeadingRad);
+                    var tankPos = cfg.LinkageType == ImplementLinkageType.TowBetweenTractor
+                        ? new Vec3(snap.TankAxleE + dE, snap.TankAxleN + dN, snap.TankHeadingRad)
+                        : default;
+                    _toolPositionService.ApplyMeasuredImplementPose(
+                        new Vec3(centerE, centerN, snap.WorkingPointHeadingRad),
+                        new Vec3(snap.ImplementAxleE + dE, snap.ImplementAxleN + dN, snap.ImplementHeadingRad),
+                        snap.WorkingPointHeadingRad,
+                        tankPos,
+                        new Vec3(hE + dE, hN + dN, p.Heading));
+                }
+            }
             _sectionControlService.Update(
                 _toolPositionService.ToolPosition,
                 _toolPositionService.ToolHeading,

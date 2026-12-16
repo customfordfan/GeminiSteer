@@ -187,6 +187,47 @@ public sealed class GpsSentenceMonitor
         }
     }
 
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            foreach (var slot in _slots)
+            {
+                slot.Length = 0;
+                slot.Stamp = 0;
+                slot.Seen = false;
+            }
+            Array.Clear(_arrivals, 0, _arrivals.Length);
+            _arrivalCount = 0;
+            _arrivalNext = 0;
+            _lastArrival = 0;
+            _meanInterval = 0;
+            _slowInARow = 0;
+            _slowInterval = 0;
+            _missed = 0;
+            _rejectedCount = 0;
+            _badChecksum = 0;
+            _unknownSentence = 0;
+        }
+    }
+
+    public double GetRateHz() => GetRateHz(Stopwatch.GetTimestamp());
+
+    /// <summary>Zero-allocation current fix rate in Hz for hot-path telemetry.</summary>
+    public double GetRateHz(long now)
+    {
+        lock (_lock)
+        {
+            if (_arrivalCount >= 2 && Seconds(now - _lastArrival) < SilentSeconds)
+            {
+                long oldest = _arrivals[_arrivalCount < RateWindow ? 0 : _arrivalNext];
+                double span = Seconds(_lastArrival - oldest);
+                if (span > 0) return (_arrivalCount - 1) / span;
+            }
+            return 0.0;
+        }
+    }
+
     public Snapshot GetSnapshot() => GetSnapshot(Stopwatch.GetTimestamp());
 
     /// <summary>As <see cref="GetSnapshot()"/>, with the current time given (tests).</summary>

@@ -104,6 +104,12 @@ public interface IUdpCommunicationService
     IReadOnlyList<DataQuality.IDataSensor> DataSensors => Array.Empty<DataQuality.IDataSensor>();
 
     /// <summary>
+    /// Attaches the optional implement GPS receiver service so text NMEA datagrams arriving on
+    /// the dedicated implement port (e.g. GPS2 :2222) route to implement fusion rather than tractor pose.
+    /// </summary>
+    void SetImplementReceiverService(IImplementReceiverService? service) { }
+
+    /// <summary>
     /// Most-recently-observed remote IP for the given module, or null if no packet
     /// has been received from it yet. Dotted-quad string (no port).
     /// </summary>

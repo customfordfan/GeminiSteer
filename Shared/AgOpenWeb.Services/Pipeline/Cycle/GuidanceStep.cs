@@ -48,15 +48,18 @@ internal sealed class GuidanceStep
     private readonly ITrackGuidanceService _trackGuidanceService;
     private readonly YouTurnGuidanceService _youTurnGuidanceService;
     private readonly IAutoSteerService _autoSteerService;
+    private readonly IPassiveImplementSteerService? _passiveImplementSteerService;
     private readonly ILogger _logger;
 
     public GuidanceStep(ConfigurationStore configStore, ITrackGuidanceService trackGuidanceService,
-        YouTurnGuidanceService youTurnGuidanceService, IAutoSteerService autoSteerService, ILogger logger)
+        YouTurnGuidanceService youTurnGuidanceService, IAutoSteerService autoSteerService, ILogger logger,
+        IPassiveImplementSteerService? passiveImplementSteerService = null)
     {
         _configStore = configStore;
         _trackGuidanceService = trackGuidanceService;
         _youTurnGuidanceService = youTurnGuidanceService;
         _autoSteerService = autoSteerService;
+        _passiveImplementSteerService = passiveImplementSteerService;
         _logger = logger;
     }
 
@@ -416,6 +419,40 @@ internal sealed class GuidanceStep
                     disengageReason = GpsPipelineService.RowReverseReason;
                     _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
                 }
+                else if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
+                {
+                    // Phase 8: Passive Implement Steering on AB lines & curves.
+                    // Non-negotiable safety contract: never fall back to tractor-only Pure Pursuit / Stanley.
+                    bool youTurnArmedWithPath = youTurnEnabled && youTurnPath is { Count: > 0 };
+                    var implOutcome = _passiveImplementSteerService.SolveLineGuidance(
+                        track!,
+                        passNumber,
+                        nudgeOffset,
+                        _guidanceWorking.IsHeadingSameWay,
+                        isReverse,
+                        youTurnArmedWithPath);
+
+                    statusMessage = implOutcome.StatusMessage;
+
+                    if (implOutcome.ShouldDisengage)
+                    {
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = implOutcome.DisengageReason
+                            ?? "AutoSteer disengaged - implement steering safety fault";
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (!implOutcome.HasLine)
+                    {
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (implOutcome.HasGuidance)
+                    {
+                        steerAngle = implOutcome.SteerAngleDeg;
+                        crossTrackError = implOutcome.WorkingPointCrossTrackM;
+                        hasGuidance = true;
+                    }
+                }
                 else
                 {
                     // Normal track guidance
@@ -470,8 +507,18 @@ internal sealed class GuidanceStep
                 _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
                 _lastCrossTrackError = crossTrackError;
             }
-            // Stanley has no look-ahead target, so no goal marker (#99).
-            hasGoal = hasGuidance && !_configStore.Guidance.IsStanley;
+            // Stanley and Passive Implement MPC have no single Pure Pursuit look-ahead target (#99).
+            hasGoal = hasGuidance && !_configStore.Guidance.IsStanley && !_configStore.Tool.IsPassiveSteerEnabled;
+        }
+        else if (autoSteerEngaged && !hasTrack && _configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
+        {
+            if (_passiveImplementSteerService.TryCheckEngagedSafetyFault(out string implFault))
+            {
+                autoSteerEngaged = false;
+                autoSteerDisengaged = true;
+                disengageReason = implFault;
+                _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+            }
         }
         if (!contourOn && !autoSteerEngaged && hasTrack && !noPassOffset)
         {
@@ -513,20 +560,30 @@ internal sealed class GuidanceStep
                 if (toolPassArgs is { } ta)
                     toolPass = ToolPass(track!, nearestPass, ta.Width, nudgeOffset, ta.Extend);
 
-                // #95: show where Pure Pursuit would aim if engaged now, so the operator
-                // can see the target (field vs. ditch) before engaging. The steer angle it
-                // would command feeds the steer bar, as AgOpenGPS computes it whether or not
-                // AutoSteer is on (#479); nothing steers from it here.
-                var display = CalculateDisplayGuidance(
-                    pos, nearestDisplayTrack, driftedEasting, driftedNorthing, headingRad);
-                if (display is { } dg)
+                if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
                 {
-                    steerAngle = dg.SteerAngle;
-                    if (dg.Goal is { } goal)
+                    if (_passiveImplementSteerService.UpdateFreeDrivePreview(track!, nearestPass, nudgeOffset, out double wpFreeXte))
                     {
-                        goalE = goal.Easting;
-                        goalN = goal.Northing;
-                        hasGoal = true;
+                        crossTrackError = wpFreeXte;
+                    }
+                }
+                else
+                {
+                    // #95: show where Pure Pursuit would aim if engaged now, so the operator
+                    // can see the target (field vs. ditch) before engaging. The steer angle it
+                    // would command feeds the steer bar, as AgOpenGPS computes it whether or not
+                    // AutoSteer is on (#479); nothing steers from it here.
+                    var display = CalculateDisplayGuidance(
+                        pos, nearestDisplayTrack, driftedEasting, driftedNorthing, headingRad);
+                    if (display is { } dg)
+                    {
+                        steerAngle = dg.SteerAngle;
+                        if (dg.Goal is { } goal)
+                        {
+                            goalE = goal.Easting;
+                            goalN = goal.Northing;
+                            hasGoal = true;
+                        }
                     }
                 }
             }

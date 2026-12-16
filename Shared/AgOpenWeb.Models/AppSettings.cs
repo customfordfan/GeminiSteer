@@ -113,6 +113,9 @@ namespace AgOpenWeb.Models
         // GPS settings
         public int GpsUpdateRate { get; set; } = 10; // Hz
         public bool UseRtk { get; set; } = true;
+        public int ImplementReceiverSource { get; set; } = 1; // 0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP
+        public int ImplementReceiverPort { get; set; } = 2224;
+        public int ImplementGpsUpdateRate { get; set; } = 10;
 
         // Module presence — which modules the user expects to be present.
         // Drives the aggregate Module-status indicator in the top status strip.
@@ -205,6 +208,24 @@ namespace AgOpenWeb.Models
             {
                 fixes.Add($"NtripCasterPort was {NtripCasterPort}, reset to {defaults.NtripCasterPort}");
                 NtripCasterPort = defaults.NtripCasterPort;
+            }
+
+            if (ImplementReceiverSource < 0 || ImplementReceiverSource > 3)
+            {
+                fixes.Add($"ImplementReceiverSource was {ImplementReceiverSource}, reset to {defaults.ImplementReceiverSource}");
+                ImplementReceiverSource = defaults.ImplementReceiverSource;
+            }
+
+            if (ImplementReceiverPort < 1 || ImplementReceiverPort > 65535)
+            {
+                fixes.Add($"ImplementReceiverPort was {ImplementReceiverPort}, reset to {defaults.ImplementReceiverPort}");
+                ImplementReceiverPort = defaults.ImplementReceiverPort;
+            }
+
+            if (ImplementGpsUpdateRate < 1 || ImplementGpsUpdateRate > 100)
+            {
+                fixes.Add($"ImplementGpsUpdateRate was {ImplementGpsUpdateRate}, reset to {defaults.ImplementGpsUpdateRate}");
+                ImplementGpsUpdateRate = defaults.ImplementGpsUpdateRate;
             }
 
             return fixes;

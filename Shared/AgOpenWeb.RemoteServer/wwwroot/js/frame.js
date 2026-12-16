@@ -25,6 +25,7 @@ function renderSkia(canvas, rp) {
       strokeFixedPtsSk(canvas, scene.headland, true, SKP.headland);
     drawExtraGuidelinesSk(canvas); // faint adjacent passes (under the bold lines)
     drawRowPathsSk(canvas);        // visible inactive individual finite rows (#292 / #954)
+    drawAutoPathGuidanceSk(canvas); // cross-width AutoPath passes & guess-row seams (Phase 4)
     for (const l of scene.recordedPaths || []) strokeFixedPtsSk(canvas, l, false, SKP.recPath);   // #110
     for (const l of scene.contourStrips || []) strokeFixedPtsSk(canvas, l, false, SKP.contourStrip);
     drawContourRefSk(canvas);
@@ -120,6 +121,7 @@ function skFrame(ts) {
     updateTramLights();
     updatePassHud();
     updateHeadlandHud();
+    updateImplementSteerHud();
     updateContourAheadHud();
     renderStatusBar();
     renderSimBar();

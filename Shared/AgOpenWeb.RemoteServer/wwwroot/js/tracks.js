@@ -718,11 +718,19 @@ function renderRowCaptureControls() {
     const hdg = document.getElementById('trk-row-hdg');
     const apRows = document.getElementById('trk-ap-rows');
     const apSp = document.getElementById('trk-ap-spacing');
+    const apAlign = document.getElementById('trk-apg-align');
+    const apAvoid = document.getElementById('trk-apg-avoid');
+    const apGuess = document.getElementById('trk-apg-showguess');
+    const apShift = document.getElementById('trk-apg-shift');
     if (cb) cb.checked = !!a.isAutoSelectRowEnabled;
     if (dist && document.activeElement !== dist) dist.value = (a.rowCaptureDistance ?? 1.5).toFixed(2);
     if (hdg && document.activeElement !== hdg) hdg.value = Math.round(a.rowCaptureHeadingDegrees ?? 30);
     if (apRows && document.activeElement !== apRows) apRows.value = a.autoPathRowCount ?? 12;
     if (apSp && document.activeElement !== apSp) apSp.value = (a.autoPathRowSpacing ?? 0.762).toFixed(3);
+    if (apAlign && document.activeElement !== apAlign) apAlign.value = String(a.autoPathAlignmentMode ?? 0);
+    if (apAvoid) apAvoid.checked = !!a.autoPathAvoidGuessRows;
+    if (apGuess) apGuess.checked = a.autoPathShowGuessRows !== false;
+    if (apShift && document.activeElement !== apShift) apShift.value = a.autoPathRowPhaseShift ?? 0;
   }
   const apBtn = document.getElementById('trk-ap-toggle');
   if (apBtn) {
@@ -730,6 +738,47 @@ function renderRowCaptureControls() {
     apBtn.textContent = rec ? tr('Stop AutoPath') : tr('Record AutoPath');
     apBtn.style.background = rec ? '#b91c1c' : '';
   }
+  const setSel = document.getElementById('trk-apg-set');
+  const gBtn = document.getElementById('trk-apg-toggle');
+  const gStatus = document.getElementById('trk-apg-status');
+  const gPrev = document.getElementById('trk-apg-prev');
+  const gNext = document.getElementById('trk-apg-next');
+  const rsets = (scene && scene.rowSets) || [];
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  const guiding = activeSetId.length > 0;
+  if (setSel && document.activeElement !== setSel) {
+    const prevVal = setSel.value;
+    setSel.innerHTML = '';
+    if (!rsets.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = tr('No row sets');
+      setSel.appendChild(opt);
+      setSel.disabled = true;
+    } else {
+      setSel.disabled = false;
+      for (const rs of rsets) {
+        const opt = document.createElement('option');
+        opt.value = rs.id;
+        opt.textContent = rs.name + ' (' + rs.rowCount + ')';
+        setSel.appendChild(opt);
+      }
+      if (guiding && rsets.some(r => r.id === activeSetId)) setSel.value = activeSetId;
+      else if (prevVal && rsets.some(r => r.id === prevVal)) setSel.value = prevVal;
+    }
+  }
+  if (gBtn) {
+    gBtn.disabled = !rsets.length && !guiding;
+    gBtn.textContent = guiding ? tr('Stop Guide') : tr('Guide AutoPath');
+    gBtn.style.background = guiding ? '#0284c7' : '';
+  }
+  if (gStatus) {
+    const pCnt = (scene && scene.autoPathPassCount) || 0;
+    const pNum = (scene && scene.autoPathActivePassNumber) || 0;
+    gStatus.textContent = !guiding ? tr('Off') : pNum > 0 ? tr('Pass {n}/{total}', { n: pNum, total: pCnt }) : tr('{total} passes', { total: pCnt });
+  }
+  if (gPrev) gPrev.disabled = !guiding;
+  if (gNext) gNext.disabled = !guiding;
 }
 function openTracksManager() { trkSel = -1; renderTracksList(); renderRowCaptureControls(); openDialog('dlg-tracks'); }
 function renderTrackRow(list, t, i, indented) {
@@ -794,7 +843,8 @@ function renderTracksList() {
     }
     const g = entry.group;
     const allVis = g.items.every(x => x.t.visible);
-    const anyActive = g.items.some(x => x.t.active);
+    const isGuidingSet = !!(scene && scene.autoPathActiveRowSetId === g.id);
+    const anyActive = isGuidingSet || g.items.some(x => x.t.active);
     const expanded = expandedRowSets.has(g.id);
     const hdr = document.createElement('div');
     hdr.className = 'trk-row' + (anyActive ? ' active' : '');
@@ -802,16 +852,21 @@ function renderTracksList() {
     hdr.innerHTML =
       '<input type="checkbox" class="trk-vis"' + (allVis ? ' checked' : '') + '>' +
       '<span class="trk-name"></span>' +
-      '<span class="trk-type"></span>' +
+      '<button class="trk-set-guide" data-t2 title="Synthesize cross-width guidance passes for this row set" style="background:' + (isGuidingSet ? '#0284c7' : 'rgba(255,255,255,0.1)') + ';border:none;border-radius:4px;color:#fff;cursor:pointer;font-size:11px;padding:2px 6px;margin-right:4px;"></button>' +
       '<button class="trk-set-del" data-t2 title="Delete row set" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:14px;padding:0 4px;">×</button>';
     hdr.querySelector('.trk-name').textContent = (expanded ? '▾ ' : '▸ ') + g.name + ' (' + g.items.length + ')';
-    hdr.querySelector('.trk-type').textContent = 'Row Set';
+    hdr.querySelector('.trk-set-guide').textContent = isGuidingSet ? tr('Guiding') : tr('Guide');
     hdr.addEventListener('pointerdown', e => {
-      if (e.target.classList.contains('trk-vis') || e.target.classList.contains('trk-set-del')) return;
+      if (e.target.classList.contains('trk-vis') || e.target.classList.contains('trk-set-del') || e.target.classList.contains('trk-set-guide')) return;
       e.stopPropagation();
       if (expandedRowSets.has(g.id)) expandedRowSets.delete(g.id);
       else expandedRowSets.add(g.id);
       renderTracksList();
+    });
+    hdr.querySelector('.trk-set-guide').addEventListener('pointerdown', e => {
+      e.preventDefault(); e.stopPropagation();
+      if (!iHoldControl) return;
+      transport.send(isGuidingSet ? 'autopath.guideDisable' : ('autopath.guideEnable|' + g.id));
     });
     const cb = hdr.querySelector('.trk-vis');
     cb.addEventListener('change', e => {
@@ -889,6 +944,29 @@ document.getElementById('trk-ap-toggle').addEventListener('pointerdown', e => {
   transport.send(rec ? 'autopath.stop' : 'autopath.start');
 });
 document.getElementById('trk-ap-rows').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v) && v >= 1) transport.send('config.set|autopath.rowCount:' + v); });
+document.getElementById('trk-ap-fit').addEventListener('pointerdown', e => {
+  e.preventDefault(); e.stopPropagation();
+  const sel = document.getElementById('trk-apg-set');
+  transport.send('autopath.fitToolWidth|' + (sel && sel.value ? sel.value : ''));
+});
 document.getElementById('trk-ap-spacing').addEventListener('change', e => { const v = parseFloat(e.target.value); if (isFinite(v) && v > 0) transport.send('config.set|autopath.rowSpacing:' + v); });
+document.getElementById('trk-apg-toggle').addEventListener('pointerdown', e => {
+  e.preventDefault(); e.stopPropagation();
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  const sel = document.getElementById('trk-apg-set');
+  const chosen = (sel && sel.value) || '';
+  if (activeSetId && (!chosen || activeSetId === chosen)) transport.send('autopath.guideDisable');
+  else transport.send('autopath.guideEnable|' + chosen);
+});
+document.getElementById('trk-apg-set').addEventListener('change', e => {
+  const activeSetId = (scene && scene.autoPathActiveRowSetId) || '';
+  if (activeSetId && e.target.value) transport.send('autopath.guideEnable|' + e.target.value);
+});
+document.getElementById('trk-apg-align').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v)) transport.send('config.set|autopath.alignment:' + v); });
+document.getElementById('trk-apg-avoid').addEventListener('change', e => { transport.send('config.set|autopath.avoidGuessRows:' + (e.target.checked ? '1' : '0')); });
+document.getElementById('trk-apg-showguess').addEventListener('change', e => { transport.send('config.set|autopath.showGuessRows:' + (e.target.checked ? '1' : '0')); });
+document.getElementById('trk-apg-shift').addEventListener('change', e => { const v = parseInt(e.target.value, 10); if (isFinite(v) && v >= 0) transport.send('config.set|autopath.rowPhaseShift:' + v); });
+document.getElementById('trk-apg-prev').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('autopath.stepPass|-1'); });
+document.getElementById('trk-apg-next').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('autopath.stepPass|1'); });
 document.getElementById('trk-import').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); closeDialog(); lnOpen('importtracks'); });
 document.getElementById('dlg-tracks-close').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); closeDialog(); });

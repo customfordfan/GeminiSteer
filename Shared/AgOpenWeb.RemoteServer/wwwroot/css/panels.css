@@ -608,3 +608,15 @@ input.as-valbox { width: 80px; box-sizing: content-box; }
 .hub-foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .hub-status { flex: 1; color: var(--text-muted); font: 500 12px system-ui, sans-serif; }
 .hub-load { width: auto; padding: 0 22px; margin-top: 0; }
+/* Passive Implement Steering tab (Tool Configuration). */
+.is-toprow { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.is-pill { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border);
+  background: rgba(var(--ov),0.08); color: #4A90D9; font: 700 12px system-ui, sans-serif; white-space: nowrap; }
+.is-banner { padding: 7px 11px; border-radius: 7px; font: 600 12px/1.35 system-ui, sans-serif; margin-bottom: 10px; }
+.is-banner[hidden] { display: none; }
+.is-banner.is-warn { background: rgba(210,140,20,0.18); border: 1px solid rgba(245,176,65,0.65); color: #f5b041; }
+.is-banner.is-fault { background: rgba(210,45,45,0.22); border: 1px solid rgba(255,107,91,0.75); color: #ff8a7a; }
+.is-card { background: rgba(var(--ov),0.04); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
+.is-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 2px 0; font-size: 12px; }
+.is-kv span { color: var(--text-muted); }
+.is-kv strong { color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; text-align: right; }

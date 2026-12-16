@@ -69,10 +69,110 @@ public sealed record SlipParameters
 }
 
 /// <summary>
+/// Allocation-free effective slip coefficients (stiffness already folded into <c>Kg</c>, <c>Kc</c>, <c>Kp</c>).
+/// Matches the linear physics basis:
+/// <c>beta = Kg * sin(gamma_cross) + Kc * (-v^2 * kappa) + Kp * max(0, -sin(gamma_grade)) * sin(gamma_cross) + SoilBias</c>.
+/// </summary>
+public readonly record struct SlipCoefficients(
+    double Kg,
+    double Kc,
+    double Kp,
+    double SoilBias)
+{
+    public static readonly SlipCoefficients NominalTrailingTool = new(0.35, 0.015, 0.40, 0.0);
+    public static readonly SlipCoefficients NominalTractorRear = new(0.18, 0.008, 0.20, 0.0);
+
+    public static SlipCoefficients FromParameters(SlipParameters @params)
+    {
+        ArgumentNullException.ThrowIfNull(@params);
+        double invStiffness = 1.0 / Math.Max(0.1, @params.SoilStiffness);
+        return new SlipCoefficients(
+            @params.Kg * invStiffness,
+            @params.Kc * invStiffness,
+            @params.Kp * invStiffness,
+            @params.SoilBias);
+    }
+
+    public SlipParameters ToParameters() => new()
+    {
+        Kg = Kg,
+        Kc = Kc,
+        Kp = Kp,
+        SoilBias = SoilBias,
+        SoilStiffness = 1.0
+    };
+
+    public static SlipCoefficients Lerp(in SlipCoefficients a, in SlipCoefficients b, double t)
+    {
+        double w = Math.Clamp(t, 0.0, 1.0);
+        double oneMinusW = 1.0 - w;
+        return new SlipCoefficients(
+            oneMinusW * a.Kg + w * b.Kg,
+            oneMinusW * a.Kc + w * b.Kc,
+            oneMinusW * a.Kp + w * b.Kp,
+            oneMinusW * a.SoilBias + w * b.SoilBias);
+    }
+}
+
+/// <summary>
+/// Linear physics basis vector <c>phi = [sin(gamma_cross), -v^2 * kappa, max(0, -sin(gamma_grade))*sin(gamma_cross), 1]</c>
+/// for real-time slip prediction and online Bayesian regression.
+/// </summary>
+public readonly record struct SlipBasisFeatures(
+    double SinCross,
+    double NegSpeedSqCurvature,
+    double DownhillCrossPush,
+    double BiasUnit);
+
+/// <summary>
 /// Pure physics calculator for implement and tractor sideslip and steering efficiency.
 /// </summary>
 public static class ImplementSlipPhysics
 {
+    private const double MaxPhysicalSlipRad = 0.785398;
+
+    /// <summary>
+    /// Computes the linear slip basis vector <c>phi</c> from local slopes, forward speed, and path curvature.
+    /// </summary>
+    public static SlipBasisFeatures ComputeBasisFeatures(
+        double crossSlopeRad,
+        double gradeRad,
+        double speedMs,
+        double curvature)
+    {
+        double sinCross = Math.Sin(crossSlopeRad);
+        double negSpeedSqCurv = -(speedMs * speedMs) * curvature;
+        double sinGrade = Math.Sin(gradeRad);
+        double downhillPush = sinGrade < 0.0 ? (-sinGrade) * sinCross : 0.0;
+        return new SlipBasisFeatures(sinCross, negSpeedSqCurv, downhillPush, 1.0);
+    }
+
+    /// <summary>
+    /// Evaluates the unclamped linear slip angle <c>theta^T * phi</c> in radians.
+    /// </summary>
+    public static double EvaluateUnclamped(in SlipCoefficients coeffs, in SlipBasisFeatures features)
+    {
+        return coeffs.Kg * features.SinCross +
+               coeffs.Kc * features.NegSpeedSqCurvature +
+               coeffs.Kp * features.DownhillCrossPush +
+               coeffs.SoilBias * features.BiasUnit;
+    }
+
+    /// <summary>
+    /// Calculates the lateral sideslip angle beta (in radians) from effective <see cref="SlipCoefficients"/>,
+    /// clamped to +/- 45 degrees (+/- 0.785398 rad). Zero allocations.
+    /// </summary>
+    public static double CalculateSlipAngle(
+        in SlipCoefficients coeffs,
+        double crossSlopeRad,
+        double gradeRad,
+        double speedMs,
+        double curvature)
+    {
+        var features = ComputeBasisFeatures(crossSlopeRad, gradeRad, speedMs, curvature);
+        return Math.Clamp(EvaluateUnclamped(in coeffs, in features), -MaxPhysicalSlipRad, MaxPhysicalSlipRad);
+    }
+
     /// <summary>
     /// Calculates the lateral sideslip angle beta (in radians) from ground slopes, curvature, speed, and slip coefficients.
     /// Positive beta corresponds to sliding to the right (downhill on positive cross slope).
@@ -118,7 +218,7 @@ public static class ImplementSlipPhysics
         double totalSlip = gravitySlip + curveSlip + downhillPush + bias;
 
         // Physical clamping: sideslip angle cannot exceed +/- 45 degrees (+/- 0.785 rad) in realistic field operations
-        return Math.Clamp(totalSlip, -0.785398, 0.785398);
+        return Math.Clamp(totalSlip, -MaxPhysicalSlipRad, MaxPhysicalSlipRad);
     }
 
     /// <summary>

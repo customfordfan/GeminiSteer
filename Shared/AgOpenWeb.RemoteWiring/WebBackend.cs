@@ -125,6 +125,7 @@ public sealed class WebBackend
     {
         sp.GetRequiredService<IBatteryService>().Start();
         sp.GetRequiredService<IAutoSteerService>().Start(); // Enable zero-copy GPS pipeline
+        sp.GetService<IPassiveImplementSteerService>()?.Start();
         sp.GetRequiredService<IGpsPipelineService>().Start(); // the background GPS processing pipeline
         sp.GetService<ISteerMachineLoopService>()?.Start(); // the 100 Hz control loop (#313)
         // Chart data collection from the start, so a chart opened mid-session shows recent
@@ -147,6 +148,7 @@ public sealed class WebBackend
         sp.GetRequiredService<IChartDataService>().Stop();
         sp.GetService<ISteerMachineLoopService>()?.Stop();
         sp.GetRequiredService<IGpsPipelineService>().Stop();
+        sp.GetService<IPassiveImplementSteerService>()?.Stop();
         sp.GetRequiredService<IAutoSteerService>().Stop();
         sp.GetRequiredService<IBatteryService>().Stop();
     }
@@ -159,8 +161,10 @@ public sealed class WebBackend
     /// here, where they are built, not by casts in the view model.</summary>
     public static void WireCrossServices(IServiceProvider sp)
     {
-        var udp = sp.GetRequiredService<IUdpCommunicationService>() as UdpCommunicationService;
+        var udpSvc = sp.GetRequiredService<IUdpCommunicationService>();
+        var udp = udpSvc as UdpCommunicationService;
         udp?.SetAutoSteerService(sp.GetRequiredService<IAutoSteerService>());
+        udpSvc.SetImplementReceiverService(sp.GetService<IImplementReceiverService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetTramLineService(sp.GetRequiredService<ITramLineService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetToolPositionService(sp.GetRequiredService<IToolPositionService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetSmartWasService(sp.GetRequiredService<ISmartWasCalibrationService>());

@@ -282,4 +282,26 @@ public class ConnectionConfig : ObservableObject
         get => _isMachineConfigured;
         set => SetProperty(ref _isMachineConfigured, value);
     }
+
+    // Implement GPS receiver stream (0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP port)
+    private int _implementReceiverSource = 1;
+    public int ImplementReceiverSource
+    {
+        get => _implementReceiverSource;
+        set => SetProperty(ref _implementReceiverSource, Math.Clamp(value, 0, 3));
+    }
+
+    private int _implementReceiverPort = 2224;
+    public int ImplementReceiverPort
+    {
+        get => _implementReceiverPort;
+        set => SetProperty(ref _implementReceiverPort, Math.Clamp(value, 1, 65535));
+    }
+
+    private int _implementGpsUpdateRate = 10;
+    public int ImplementGpsUpdateRate
+    {
+        get => _implementGpsUpdateRate;
+        set => SetProperty(ref _implementGpsUpdateRate, Math.Clamp(value, 1, 100));
+    }
 }

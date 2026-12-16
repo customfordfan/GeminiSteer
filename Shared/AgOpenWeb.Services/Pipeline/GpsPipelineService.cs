@@ -12,6 +12,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Guidance;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
 using AgOpenWeb.Models.Timing;
@@ -133,6 +134,7 @@ public sealed class GpsPipelineService : IGpsPipelineService
     private int _cycleCounter;
 
     private readonly IPositionEstimator? _positionEstimator;
+    private readonly IPassiveImplementSteerService? _passiveImplementSteerService;
 
     public GpsPipelineService(
         IGpsService gpsService,
@@ -149,7 +151,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
         ILogger<GpsPipelineService> logger,
         ConfigurationStore configStore,
         IPositionEstimator? positionEstimator = null,
-        TurnPlannerService? turnPlanner = null)
+        TurnPlannerService? turnPlanner = null,
+        IPassiveImplementSteerService? passiveImplementSteerService = null)
     {
         _gpsService = gpsService;
         _toolPositionService = toolPositionService;
@@ -157,7 +160,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
         _coverageMapService = coverageMapService;
         _isPointCovered = coverageMapService.IsPointCovered;
         _autoSteerService = autoSteerService;
-        _guidance = new GuidanceStep(configStore, trackGuidanceService, youTurnGuidanceService, autoSteerService, logger);
+        _passiveImplementSteerService = passiveImplementSteerService;
+        _guidance = new GuidanceStep(configStore, trackGuidanceService, youTurnGuidanceService, autoSteerService, logger, passiveImplementSteerService);
         // The search planner is given only when it is switched on (BackendServices registers it then).
         _uTurnStep = new UTurnStep(youTurnStateMachine, audioService, configStore, _isPointCovered, logger,
             turnPlanner is null ? null : new UTurnPlannerLink(turnPlanner, configStore, _isPointCovered));
@@ -682,6 +686,18 @@ public sealed class GpsPipelineService : IGpsPipelineService
         _sectionControlService.IsReversing = _poseStep.IsReverse; // Auto sections off in reverse (#173)
 
         // ── Step 6: the pose to the estimator ────────────────────────────
+        _passiveImplementSteerService?.UpdateCycle(
+            data,
+            pos,
+            headingPlane,
+            antennaE,
+            antennaN,
+            headingRad,
+            _poseStep.Roll,
+            driftE,
+            driftN,
+            _poseStep.IsReverse,
+            autoSteerEngaged);
         PublishPose(data, pos, driftedEasting, driftedNorthing, headingRad);
 
         // ── Step 7: the U-turn (UTurnStep), before the guidance: completing a turn moves the pass ──
@@ -726,6 +742,20 @@ public sealed class GpsPipelineService : IGpsPipelineService
         var hitchPos = _toolPositionService.HitchPosition;
         double toolHeading = _toolPositionService.ToolHeading;
         bool isToolReady = _toolPositionService.IsToolPositionReady;
+        if (_passiveImplementSteerService != null &&
+            config.Tool.IsPassiveSteerEnabled &&
+            _passiveImplementSteerService.CurrentEstimatorSnapshot is { IsValid: true } implSnap)
+        {
+            var implCfg = _passiveImplementSteerService.ChainConfig;
+            double centerE = implSnap.WorkingPointE - Math.Cos(implSnap.WorkingPointHeadingRad) * implCfg.ImplementOffset;
+            double centerN = implSnap.WorkingPointN + Math.Sin(implSnap.WorkingPointHeadingRad) * implCfg.ImplementOffset;
+            toolPos = new Vec3(centerE, centerN, implSnap.WorkingPointHeadingRad);
+            toolHeading = implSnap.WorkingPointHeadingRad;
+            var (hE, hN) = ImplementJointGeometry.GetTractorHitchPosition(
+                implCfg, implSnap.TractorAxleE, implSnap.TractorAxleN, implSnap.TractorHeadingRad);
+            hitchPos = new Vec3(hE, hN, implSnap.TractorHeadingRad);
+            isToolReady = true;
+        }
         double toolWidth = config.ActualToolWidth;
 
 

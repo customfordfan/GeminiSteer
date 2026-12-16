@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using AgOpenWeb.Models.ImplementSteer;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AgOpenWeb.Models.Configuration;
@@ -83,6 +84,12 @@ public class ConfigurationStore : ObservableObject
         get => _activeToolProfilePath;
         set => SetProperty(ref _activeToolProfilePath, value);
     }
+
+    /// <summary>
+    /// Learned steering and slip model profile for the active (Vehicle + Tool) pairing.
+    /// Null before a profile pair is loaded; managed by <c>IConfigurationService</c>.
+    /// </summary>
+    public ImplementPairingProfile? ActiveImplementPairingProfile { get; set; }
 
     // Dirty tracking for save prompts
     private bool _hasUnsavedChanges;

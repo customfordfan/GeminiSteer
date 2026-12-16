@@ -129,11 +129,22 @@ window.RemoteTransport = {
           const rwc = i32(); const rowPaths = new Array(rwc); // #292 / #954
           for (let k = 0; k < rwc; k++) rowPaths[k] = pts();
           const isAutoPathRecording = !!u8(); // Phase 3
+          const autoPathActiveRowSetId = str(); // Phase 4
+          const autoPathPassCount = i32(), autoPathActivePassNumber = i32();
+          const appc = i32(); const autoPathPasses = new Array(appc);
+          for (let k = 0; k < appc; k++) autoPathPasses[k] = pts();
+          const grlc = i32(); const guessRowLines = new Array(grlc);
+          for (let k = 0; k < grlc; k++) guessRowLines[k] = pts();
+          const rsc = i32(); const rowSets = new Array(rsc);
+          for (let k = 0; k < rsc; k++)
+            rowSets[k] = { id: str(), name: str(), rowCount: i32(), sourcePassCount: i32(), spacingMeters: f64() };
           handlers.onScene && handlers.onScene({
             version, originLat, originLon, fieldName, hasField, boundaries, boundaryInner, tracks,
             headland, guidanceLine, toolSections, uTurnPath, nextTrack, flags, imagery, trackList,
             headlandSegs, tramSystems, tramLines, recordedPaths, contourStrips, contourRef, contourLocked,
             guideLines, toolPass, headlandCanUndo, rowPaths, isAutoPathRecording,
+            autoPathActiveRowSetId, autoPathPassCount, autoPathActivePassNumber,
+            autoPathPasses, guessRowLines, rowSets,
           });
           break;
         }
@@ -272,6 +283,21 @@ window.RemoteTransport = {
           const dataQuality = [];
           for (let k = u8(); k > 0; k--)
             dataQuality.push({ name: str(), finding: u8(), faulty: !!u8(), rateHz: f32(), nominalHz: f32(), amount: f32() });
+          let implementSteer = null;
+          if (o < dv.byteLength && u8()) {
+            implementSteer = {
+              enabled: !!u8(), linkageType: u8(), receiverSource: u8(), receiverPort: i32(),
+              receiverConnected: !!u8(), fixQuality: u8(), fixRateHz: f32(), fixAgeSec: f32(),
+              healthStatus: u8(), estimatorValid: !!u8(), rollSource: u8(), borrowedRollWarning: !!u8(),
+              mapHealthStatus: u8(), terrainCells: i32(), terrainHealedStamps: i32(),
+              workingPointErrorM: f32(), tractorCrossTrackM: f32(),
+              hitchJointAngleDeg: f32(), secondHitchJointAngleDeg: f32(), crabAngleDeg: f32(),
+              tractorSlipDeg: f32(), implementSlipDeg: f32(), steeringEta: f32(), tongueResidualM: f32(),
+              trustGateStatus: u8(), learnedWindows: i32(), learnedDistanceM: f32(),
+              implementLearnedTrust: f32(), tractorLearnedTrust: f32(), learnedSteeringEta: f32(),
+              pairingKey: str(), disengageReason: str(),
+            };
+          }
           handlers.onStatusBar && handlers.onStatusBar({
             fixQuality, fixText, age, sats, isMetric,
             gpsOk, imuOk, autoSteerOk, machineOk, imuIp, autoSteerIp, machineIp,
@@ -284,6 +310,7 @@ window.RemoteTransport = {
             simPanelVisible, driftEasting, driftNorthing, unsavedCoveragePrompt,
             devOverlay, gpsToPgnLatencyMs, gpsSentence, dualHeadingMissing, ntripRtcm, systemData,
             gpsLost, isobus, fieldData, sendCorrectedPosition, scanReplySubnet, ntripSession, dataQuality,
+            implementSteer,
           });
           break;
         }
@@ -444,7 +471,22 @@ window.RemoteTransport = {
             lightbarEnabled: !!u8(), steerBarEnabled: !!u8(), guidanceBarOn: !!u8(), refNudgeDistance: i32(),
             isAutoSelectRowEnabled: !!u8(), rowCaptureDistance: f64(), rowCaptureHeadingDegrees: f64(),
             autoPathRowCount: i32(), autoPathRowSpacing: f64(), autoPathRowLateralOffset: f64(), autoPathRowLongitudinalOffset: f64(),
+            autoPathAlignmentMode: i32(), autoPathAvoidGuessRows: !!u8(), autoPathRowPhaseShift: i32(), autoPathShowGuessRows: !!u8(),
           };
+          if (o < dv.byteLength) {
+            tool.isPassiveSteerEnabled = !!u8();
+            tool.implementAntennaHeight = f64();
+            tool.implementAntennaBehindAxle = f64();
+            tool.implementAntennaOffset = f64();
+            tool.tankRearHitchLength = f64();
+            tool.hasDedicatedImplementRoll = !!u8();
+            tool.implementHasDualHeading = !!u8();
+            tool.maxWorkingPointErrorM = f64();
+            tool.maxArticulationAngleDeg = f64();
+            tool.implementReceiverSource = i32();
+            tool.implementReceiverPort = i32();
+            tool.implementGpsUpdateRate = i32();
+          }
           handlers.onConfig && handlers.onConfig({ vehicle, gps, roll, tool, uturn, tram, machine, display, autosteer });
           break;
         }

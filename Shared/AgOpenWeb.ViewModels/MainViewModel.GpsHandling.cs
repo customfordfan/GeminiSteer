@@ -294,6 +294,19 @@ public partial class MainViewModel
         double headingRadians = position.Heading * Math.PI / 180.0;
         var vehiclePos = new Models.Base.Vec2(position.Easting, position.Northing);
 
+        if (_autoPathGuidance is { IsEnabled: true } apg && apg.OwnsTrack(SelectedTrack))
+        {
+            var apMatch = apg.FindNearestPass(
+                SavedTracks,
+                vehiclePos,
+                headingRadians,
+                Math.Max(ConfigStore.Guidance.RowCaptureDistance, ConfigStore.ActualToolWidth),
+                ConfigStore.Guidance.RowCaptureHeadingDegrees);
+            if (apMatch is { } apFound && !ReferenceEquals(apFound.Track, SelectedTrack))
+                SelectedTrack = apFound.Track;
+            return;
+        }
+
         var closest = Services.Track.AutoTrackSelectionService.FindClosestTrack(
             tracks, vehiclePos, headingRadians);
 

@@ -146,6 +146,17 @@ body.fs-on #sb-role { margin-left: 75px; }
   pointer-events: none; z-index: 10; text-shadow: 0 1px 2px #000;
 }
 #headland-hud.warn { background: rgba(130,32,32,0.9); border-color: #ff6b5b; }
+/* Passive Implement Steering HUD pill (Phase 8): live working-point XTE, hitch angle, η, borrowed-roll & safety fault status. */
+#implsteer-hud {
+  display: none; margin-top: calc(3px * var(--hud-s)); max-width: min(92vw, 620px);
+  padding: calc(4px * var(--hud-s)) calc(13px * var(--hud-s)); border-radius: 999px;
+  border: 1px solid rgba(74,190,235,0.55); background: rgba(14,34,50,0.88);
+  color: #dff4ff; font: 700 calc(13px * var(--hud-s))/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center; pointer-events: none; z-index: 10; text-shadow: 0 1px 2px #000;
+  font-variant-numeric: tabular-nums;
+}
+#implsteer-hud.warn { background: rgba(95,62,12,0.90); border-color: #f5b041; color: #ffe5b4; }
+#implsteer-hud.fault { background: rgba(135,28,28,0.94); border-color: #ff6b5b; color: #fff; }
 /* Contour: the line ahead can't be driven as a lap (it turns back, or runs onto sprayed ground):
    take over. Red as the headland warning; shown while it lasts (updateContourAheadHud). */
 #contour-ahead-hud {

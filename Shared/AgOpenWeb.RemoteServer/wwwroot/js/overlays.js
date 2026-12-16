@@ -227,6 +227,43 @@ function updateHeadlandHud() {
   hlHud.style.display = 'block';
 }
 
+// Passive Implement Steering live HUD pill (Phase 8): shows working-point XTE, hitch joint
+// angle(s), steering efficiency η, borrowed-roll accuracy warning, and explicit safety stops.
+const implSteerHud = document.getElementById('implsteer-hud');
+function updateImplementSteerHud() {
+  const ims = statusBar && statusBar.implementSteer;
+  const creating = document.body.classList.contains('maptap');
+  if (!ims || !ims.enabled || creating) { implSteerHud.style.display = 'none'; return; }
+
+  const engaged = !!(tick && tick.op && tick.op.autoSteerEngaged);
+  const hasFault = !engaged && !!ims.disengageReason;
+  const unhealthy = engaged && !ims.estimatorValid;
+  let text;
+  if (hasFault) {
+    text = '⚠ ' + ims.disengageReason;
+  } else if (!ims.estimatorValid) {
+    const jointed = ims.linkageType === 2 || ims.linkageType === 3;
+    text = jointed && ims.receiverSource === 0
+      ? tr('IMPL STEER: Implement GPS receiver required')
+      : tr('IMPL STEER: Waiting for RTK + Roll');
+  } else {
+    const wp = xteText(ims.workingPointErrorM);
+    const jointed = ims.linkageType === 2 || ims.linkageType === 3;
+    const jointPart = !jointed ? ''
+      : ims.linkageType === 3
+        ? ` · J ${ims.hitchJointAngleDeg.toFixed(1)}°/${ims.secondHitchJointAngleDeg.toFixed(1)}°`
+        : ` · J ${ims.hitchJointAngleDeg.toFixed(1)}°`;
+    const etaPart = ` · η ${Math.round(ims.steeringEta * 100)}%`;
+    const rollWarn = ims.borrowedRollWarning ? (' · ' + tr('Borrowed Roll ⚠')) : '';
+    text = `IMPL ${wp}${jointPart}${etaPart}${rollWarn}`;
+  }
+
+  if (implSteerHud.textContent !== text) implSteerHud.textContent = text;
+  implSteerHud.classList.toggle('fault', hasFault || unhealthy);
+  implSteerHud.classList.toggle('warn', !hasFault && !unhealthy && !!ims.borrowedRollWarning);
+  implSteerHud.style.display = 'block';
+}
+
 // Contour: the line ahead can't be driven as a lap, so the operator should take over before
 // it gets there (ContourAheadCheck on the host): it turns back where the field narrows, runs
 // onto ground already sprayed, or ends.
@@ -709,15 +746,18 @@ function renderRightNav() {
   // Track picking (#336), AgOpenGPS's rule: two or more visible tracks, one active, no contour.
   const tl = scene.trackList || [];
   const visible = tl.filter(t => t.visible);
+  const apPassCount = scene.autoPathPassCount || 0;
   const activeName = tick.activeTrackName || '';
-  const showPick = visible.length > 1 && !!activeName && !op.contour;
+  const showPick = (visible.length > 1 || apPassCount > 1) && !!activeName && !op.contour;
   for (const b of [RN.cycle, RN.cycleBack, RN.autoTrack]) b.style.display = showPick ? '' : 'none';
   rnIcon(RN.autoTrackI, tick.tools && tick.tools.autoTrack ? 'AutoTrack.png' : 'AutoTrackOff.png');
   // Name and "n/total" after a cycle tap, like AgOpenGPS's guidance-line label.
   if (activeName !== rnLastTrack) {
     if (rnLastTrack !== null && Date.now() - rnCycleAt < 2000) {
-      const n = visible.findIndex(t => t.name === activeName) + 1;
-      flashHint(n > 0 ? activeName + '  ' + n + '/' + visible.length : activeName);
+      const apNum = scene.autoPathActivePassNumber || 0;
+      const n = apNum > 0 ? apNum : (visible.findIndex(t => t.name === activeName) + 1);
+      const tot = apNum > 0 ? apPassCount : visible.length;
+      flashHint(n > 0 ? activeName + '  ' + n + '/' + tot : activeName);
     }
     rnLastTrack = activeName;
   }

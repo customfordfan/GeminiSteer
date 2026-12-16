@@ -152,6 +152,7 @@ public partial class MainViewModel : ObservableObject
     private string _fieldsRootDirectory = string.Empty;
     private readonly IRowSelectionService _rowSelectionService;
     private readonly IAutoPathRecorderService _autoPathRecorder;
+    private readonly IAutoPathGuidanceService? _autoPathGuidance;
 
     public MainViewModel(
         IUdpCommunicationService udpService,
@@ -197,7 +198,8 @@ public partial class MainViewModel : ObservableObject
         IUiTimerFactory uiTimerFactory,
         IIsobusTaskControllerService? isobus = null,
         IRowSelectionService? rowSelectionService = null,
-        IAutoPathRecorderService? autoPathRecorder = null)
+        IAutoPathRecorderService? autoPathRecorder = null,
+        IAutoPathGuidanceService? autoPathGuidance = null)
     {
         _isobus = isobus;
         _rowSelectionService = rowSelectionService ?? new Services.Track.RowSelectionService();
@@ -205,6 +207,7 @@ public partial class MainViewModel : ObservableObject
             configStore,
             new Services.Track.ToolPositionImplementPoseSource(toolPositionService),
             sectionControlService);
+        _autoPathGuidance = autoPathGuidance;
         _logger = logger;
         _configStore = configStore;
         _persistentStateService = persistentStateService;
@@ -2288,6 +2291,8 @@ public partial class MainViewModel : ObservableObject
         }
         var names = SavedTracks.Select(t => t.Name).ToList();
         SavedTracks.Clear();
+        _autoPathGuidance?.Disable();
+        _rowSelectionService.Invalidate();
         SelectedTrack = null;
         RebuildRecordedPathsAndContours(); // clear rec-path/contour display
         SaveTracksToFile();

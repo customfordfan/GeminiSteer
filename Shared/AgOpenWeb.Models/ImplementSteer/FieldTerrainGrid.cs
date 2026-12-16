@@ -100,6 +100,9 @@ public sealed record FieldTerrainGridOptions
 
     /// <summary>Maximum plausible terrain slope magnitude tan(angle) when fitting local gradients.</summary>
     public double MaxPlausibleSlopeTan { get; init; } = 1.0; // 45 deg
+
+    /// <summary>Optional extra bounding-box padding (m) around logged points so nearby unmapped strips can heal in place.</summary>
+    public double ExtraBoundsMarginM { get; init; } = 0.0;
 }
 
 /// <summary>
@@ -119,6 +122,18 @@ public interface ITerrainGridSurface : ITerrainSurface
 
     /// <summary>Queries elevation, cross-slope, and longitudinal grade along headingRad if within mapped coverage.</summary>
     bool TryGetSlopeAt(double easting, double northing, double headingRad, out GroundSlope slope);
+
+    /// <summary>
+    /// Queries elevation, world-frame slope partial derivatives (dZ/dE, dZ/dN), and spatial coverage confidence [0..1]
+    /// without trigonometric heading conversions. Zero allocations.
+    /// </summary>
+    bool TryGetWorldGradient(
+        double easting,
+        double northing,
+        out double elevationM,
+        out double dzDe,
+        out double dzDn,
+        out double coverageConfidence);
 }
 
 /// <summary>
@@ -143,10 +158,16 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
     private readonly double[] _elevation;
     private readonly double[] _dzDe;
     private readonly double[] _dzDn;
+    private readonly double[] _healWeight;
     private readonly bool[] _covered;
+    private int _coveredCellCount;
+    private int _healedStampCount;
+    private int _healedCellUpdateCount;
 
     public int SourcePointCount { get; }
-    public int CoveredCellCount { get; }
+    public int CoveredCellCount => _coveredCellCount;
+    public int HealedStampCount => _healedStampCount;
+    public int HealedCellUpdateCount => _healedCellUpdateCount;
     public double CellSizeM => _cellSizeM;
     public int Cols => _cols;
     public int Rows => _rows;
@@ -154,7 +175,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
     public double MinNorthing => _originN;
     public double MaxEasting => _cols > 0 ? _originE + (_cols - 1) * _cellSizeM : 0.0;
     public double MaxNorthing => _rows > 0 ? _originN + (_rows - 1) * _cellSizeM : 0.0;
-    public double MappedAreaSqM => CoveredCellCount * _cellSizeM * _cellSizeM;
+    public double MappedAreaSqM => _coveredCellCount * _cellSizeM * _cellSizeM;
 
     private FieldTerrainGrid()
     {
@@ -163,6 +184,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
         _elevation = Array.Empty<double>();
         _dzDe = Array.Empty<double>();
         _dzDn = Array.Empty<double>();
+        _healWeight = Array.Empty<double>();
         _covered = Array.Empty<bool>();
     }
 
@@ -188,9 +210,10 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
         _elevation = elevation;
         _dzDe = dzDe;
         _dzDn = dzDn;
+        _healWeight = new double[elevation.Length];
         _covered = covered;
         SourcePointCount = sourcePointCount;
-        CoveredCellCount = coveredCellCount;
+        _coveredCellCount = coveredCellCount;
     }
 
     /// <summary>
@@ -234,7 +257,15 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
             return Empty;
         }
 
-        double pad = maxCovDist;
+        // Fast lossless path: if samples come from a previously saved 9-column FieldTerrainGrid
+        // (every sample has Roll + Pitch and sits on exact integer multiples of cellSize), restore nodes directly
+        // without re-smoothing across distant swaths.
+        if (TryReconstructAlignedGrid(valid, cellSize, maxSlopeTan, out var alignedGrid))
+        {
+            return alignedGrid;
+        }
+
+        double pad = maxCovDist + Math.Max(0.0, options.ExtraBoundsMarginM);
         double spanE = (maxE - minE) + 2.0 * pad;
         double spanN = (maxN - minN) + 2.0 * pad;
 
@@ -575,17 +606,17 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
 
     public bool HasCoverageAt(double easting, double northing)
     {
-        return TryInterpolateInternal(easting, northing, out _, out _, out _);
+        return TryInterpolateInternal(easting, northing, out _, out _, out _, out _);
     }
 
     public bool TryGetElevation(double easting, double northing, out double elevationM)
     {
-        return TryInterpolateInternal(easting, northing, out elevationM, out _, out _);
+        return TryInterpolateInternal(easting, northing, out elevationM, out _, out _, out _);
     }
 
     public bool TryGetSlopeAt(double easting, double northing, double headingRad, out GroundSlope slope)
     {
-        if (TryInterpolateInternal(easting, northing, out double elev, out double ge, out double gn))
+        if (TryInterpolateInternal(easting, northing, out double elev, out double ge, out double gn, out _))
         {
             slope = GroundSlope.FromGradient(elev, ge, gn, headingRad);
             return true;
@@ -595,9 +626,20 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
         return false;
     }
 
+    public bool TryGetWorldGradient(
+        double easting,
+        double northing,
+        out double elevationM,
+        out double dzDe,
+        out double dzDn,
+        out double coverageConfidence)
+    {
+        return TryInterpolateInternal(easting, northing, out elevationM, out dzDe, out dzDn, out coverageConfidence);
+    }
+
     public double GetElevation(double easting, double northing)
     {
-        return TryInterpolateInternal(easting, northing, out double elev, out _, out _) ? elev : 0.0;
+        return TryInterpolateInternal(easting, northing, out double elev, out _, out _, out _) ? elev : 0.0;
     }
 
     public GroundSlope GetSlopeAt(double easting, double northing, double headingRad)
@@ -605,18 +647,338 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
         return TryGetSlopeAt(easting, northing, headingRad, out var slope) ? slope : GroundSlope.Flat;
     }
 
+    /// <summary>
+    /// Resets accumulated per-pass Shepard kernel weights so subsequent field operations or future
+    /// earthwork passes can reshape already-healed regions with fresh symmetric weighting. Zero allocations.
+    /// </summary>
+    public void ResetHealPassWeights()
+    {
+        if (_healWeight.Length > 0)
+        {
+            Array.Clear(_healWeight, 0, _healWeight.Length);
+        }
+    }
+
+    /// <summary>
+    /// Applies a zero-allocation, compactly supported Shepard-Hermite C2 update around (easting, northing)
+    /// to heal sustained terrain changes (newly cut terraces, cleaned ditches, filled washouts) in place.
+    /// Tracks accumulated kernel support per node within a pass so observations at closest approach dominate
+    /// symmetrically (eliminating receding-tractor phase lag) while updating node gradients directly so
+    /// brush boundaries never introduce artificial slope ramps.
+    /// </summary>
+    /// <returns>Number of grid nodes updated.</returns>
+    public int ApplyLocalHermiteHeal(
+        double easting,
+        double northing,
+        double elevationM,
+        double dzDe,
+        double dzDn,
+        double elevationRadiusM = 5.5,
+        double gradientRadiusM = 5.0,
+        double gain = 0.65,
+        bool hasValidElevation = true,
+        bool fillUncoveredCells = true,
+        double maxPlausibleSlopeTan = 1.0)
+    {
+        if (_cols < 2 ||
+            _rows < 2 ||
+            gain <= 0.0 ||
+            !double.IsFinite(easting) ||
+            !double.IsFinite(northing) ||
+            !double.IsFinite(dzDe) ||
+            !double.IsFinite(dzDn))
+        {
+            return 0;
+        }
+
+        double maxSlope = Math.Max(0.05, maxPlausibleSlopeTan);
+        double clampedGe = Math.Clamp(dzDe, -maxSlope, maxSlope);
+        double clampedGn = Math.Clamp(dzDn, -maxSlope, maxSlope);
+
+        double elevR = Math.Max(_cellSizeM * 0.60, elevationRadiusM);
+        double gradR = Math.Max(_cellSizeM * 0.60, gradientRadiusM > 0.0 ? gradientRadiusM : elevationRadiusM);
+        double maxR = Math.Max(elevR, gradR);
+        double maxRSq = maxR * maxR;
+
+        int cMin = Math.Max(0, (int)Math.Ceiling((easting - maxR - _originE) * _invCellSizeM));
+        int cMax = Math.Min(_cols - 1, (int)Math.Floor((easting + maxR - _originE) * _invCellSizeM));
+        int rMin = Math.Max(0, (int)Math.Ceiling((northing - maxR - _originN) * _invCellSizeM));
+        int rMax = Math.Min(_rows - 1, (int)Math.Floor((northing + maxR - _originN) * _invCellSizeM));
+
+        if (cMin > cMax || rMin > rMax)
+        {
+            return 0;
+        }
+
+        bool validElev = hasValidElevation && double.IsFinite(elevationM);
+        double invElevRSq = 1.0 / (elevR * elevR);
+        double invGradRSq = 1.0 / (gradR * gradR);
+        double sigmaM = Math.Max(0.75, 0.55 * _cellSizeM);
+        double invSigmaSq = 1.0 / (sigmaM * sigmaM);
+        double priorAnchor = 0.0035 / Math.Clamp(gain, 0.05, 2.0);
+        int touchedNodes = 0;
+
+        for (int r = rMin; r <= rMax; r++)
+        {
+            double nodeN = _originN + r * _cellSizeM;
+            double dn = nodeN - northing;
+            int rowOffset = r * _cols;
+
+            for (int c = cMin; c <= cMax; c++)
+            {
+                double nodeE = _originE + c * _cellSizeM;
+                double de = nodeE - easting;
+                double distSq = de * de + dn * dn;
+                if (distSq >= maxRSq)
+                {
+                    continue;
+                }
+
+                double wElev = EvaluateShepardHermiteWeight(distSq, invElevRSq, invSigmaSq);
+                double wGrad = EvaluateShepardHermiteWeight(distSq, invGradRSq, invSigmaSq);
+
+                int idx = rowOffset + c;
+                double zTarget = validElev ? (elevationM + clampedGe * de + clampedGn * dn) : 0.0;
+
+                if (!_covered[idx])
+                {
+                    if (fillUncoveredCells && validElev && distSq <= 0.65 * maxRSq)
+                    {
+                        _covered[idx] = true;
+                        _coveredCellCount++;
+                        _elevation[idx] = zTarget;
+                        _dzDe[idx] = clampedGe;
+                        _dzDn[idx] = clampedGn;
+                        _healWeight[idx] = Math.Max(wElev, wGrad);
+                        touchedNodes++;
+                    }
+                    continue;
+                }
+
+                double wDom = Math.Max(wElev, wGrad);
+                if (wDom <= 1e-6)
+                {
+                    continue;
+                }
+
+                double prevW = _healWeight[idx];
+                double newW = prevW + wDom;
+                _healWeight[idx] = newW;
+
+                bool nodeUpdated = false;
+                if (validElev && wElev > 1e-6)
+                {
+                    double alphaZ = Math.Clamp(wElev / (priorAnchor + prevW + wElev), 0.0, 1.0);
+                    _elevation[idx] += alphaZ * (zTarget - _elevation[idx]);
+                    nodeUpdated = true;
+                }
+
+                if (wGrad > 1e-6)
+                {
+                    double alphaG = Math.Clamp(wGrad / (priorAnchor + prevW + wGrad), 0.0, 1.0);
+                    _dzDe[idx] += alphaG * (clampedGe - _dzDe[idx]);
+                    _dzDn[idx] += alphaG * (clampedGn - _dzDn[idx]);
+                    nodeUpdated = true;
+                }
+
+                if (nodeUpdated)
+                {
+                    touchedNodes++;
+                }
+            }
+        }
+
+        if (touchedNodes > 0)
+        {
+            _healedStampCount++;
+            _healedCellUpdateCount += touchedNodes;
+        }
+
+        return touchedNodes;
+    }
+
+    /// <summary>
+    /// Exports all covered grid nodes as CSV text in the 9-column ground-level elevation format
+    /// (latitude,longitude,elevation,fixQuality,easting,northing,heading,roll,pitch) so healed
+    /// field maps persist cleanly across future passes and field operations.
+    /// </summary>
+    public string ExportToElevationCsv(double referenceLatitude = 0.0, double referenceLongitude = 0.0)
+    {
+        var sb = new System.Text.StringBuilder(Math.Max(128, _coveredCellCount * 64));
+        sb.AppendLine("latitude,longitude,elevation,fixQuality,easting,northing,heading,roll,pitch");
+
+        var inv = CultureInfo.InvariantCulture;
+        for (int r = 0; r < _rows; r++)
+        {
+            double nodeN = _originN + r * _cellSizeM;
+            int rowOffset = r * _cols;
+            for (int c = 0; c < _cols; c++)
+            {
+                int idx = rowOffset + c;
+                if (!_covered[idx])
+                {
+                    continue;
+                }
+
+                double nodeE = _originE + c * _cellSizeM;
+                var slopeNorth = GroundSlope.FromGradient(_elevation[idx], _dzDe[idx], _dzDn[idx], headingRad: 0.0);
+                sb.AppendFormat(
+                    inv,
+                    "{0:F7},{1:F7},{2:F3},4,{3:F3},{4:F3},0.000,{5:F3},{6:F3}",
+                    referenceLatitude,
+                    referenceLongitude,
+                    slopeNorth.ElevationM,
+                    nodeE,
+                    nodeN,
+                    slopeNorth.RollDeg,
+                    slopeNorth.PitchDeg);
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Saves the current (including any live-healed) terrain grid to elevation.csv in <paramref name="fieldDirectory"/>
+    /// atomically via a temporary file rename.
+    /// </summary>
+    public void SaveToFieldDirectory(
+        string fieldDirectory,
+        double referenceLatitude = 0.0,
+        double referenceLongitude = 0.0)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(fieldDirectory);
+        Directory.CreateDirectory(fieldDirectory);
+        string path = Path.Combine(fieldDirectory, ElevationCsvFileName);
+        string tempPath = path + ".tmp";
+        var utf8NoBom = new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        File.WriteAllText(tempPath, ExportToElevationCsv(referenceLatitude, referenceLongitude), utf8NoBom);
+        File.Move(tempPath, path, overwrite: true);
+    }
+
+    private static bool TryReconstructAlignedGrid(
+        List<TerrainElevationSample> valid,
+        double cellSize,
+        double maxSlopeTan,
+        out FieldTerrainGrid grid)
+    {
+        grid = Empty;
+        if (valid.Count < 4)
+        {
+            return false;
+        }
+
+        double minE = double.MaxValue, maxE = double.MinValue;
+        double minN = double.MaxValue, maxN = double.MinValue;
+
+        for (int i = 0; i < valid.Count; i++)
+        {
+            var s = valid[i];
+            if (!s.HasRoll || !s.HasPitch)
+            {
+                return false;
+            }
+            if (s.Easting < minE) minE = s.Easting;
+            if (s.Easting > maxE) maxE = s.Easting;
+            if (s.Northing < minN) minN = s.Northing;
+            if (s.Northing > maxN) maxN = s.Northing;
+        }
+
+        double invCell = 1.0 / cellSize;
+        double spanCols = (maxE - minE) * invCell;
+        double spanRows = (maxN - minN) * invCell;
+        int cols = (int)Math.Round(spanCols) + 1;
+        int rows = (int)Math.Round(spanRows) + 1;
+
+        if (cols < 2 || rows < 2 || cols > MaxAxisCells || rows > MaxAxisCells)
+        {
+            return false;
+        }
+
+        // Verify every sample lies on the exact (minE + c*cellSize, minN + r*cellSize) lattice
+        const double latticeTolM = 0.005;
+        for (int i = 0; i < valid.Count; i++)
+        {
+            var s = valid[i];
+            double fc = (s.Easting - minE) * invCell;
+            double fr = (s.Northing - minN) * invCell;
+            int c = (int)Math.Round(fc);
+            int r = (int)Math.Round(fr);
+            if ((uint)c >= (uint)cols ||
+                (uint)r >= (uint)rows ||
+                Math.Abs((fc - c) * cellSize) > latticeTolM ||
+                Math.Abs((fr - r) * cellSize) > latticeTolM)
+            {
+                return false;
+            }
+        }
+
+        int totalCells = rows * cols;
+        var elevation = new double[totalCells];
+        var dzDe = new double[totalCells];
+        var dzDn = new double[totalCells];
+        var covered = new bool[totalCells];
+        int coveredCount = 0;
+
+        for (int i = 0; i < valid.Count; i++)
+        {
+            var s = valid[i];
+            int c = (int)Math.Round((s.Easting - minE) * invCell);
+            int r = (int)Math.Round((s.Northing - minN) * invCell);
+            int idx = r * cols + c;
+            if (covered[idx])
+            {
+                // Duplicate lattice point means scattered raw samples, not an exported grid
+                return false;
+            }
+
+            var (ge, gn) = GroundSlope.ToWorldGradient(s.HeadingRad, s.RollRad, s.PitchRad);
+            elevation[idx] = s.ElevationM;
+            dzDe[idx] = Math.Clamp(ge, -maxSlopeTan, maxSlopeTan);
+            dzDn[idx] = Math.Clamp(gn, -maxSlopeTan, maxSlopeTan);
+            covered[idx] = true;
+            coveredCount++;
+        }
+
+        grid = new FieldTerrainGrid(
+            minE,
+            minN,
+            cellSize,
+            cols,
+            rows,
+            elevation,
+            dzDe,
+            dzDn,
+            covered,
+            valid.Count,
+            coveredCount);
+        return true;
+    }
+
+    private static double EvaluateShepardHermiteWeight(double distSq, double invRadiusSq, double invSigmaSq)
+    {
+        double uSq = distSq * invRadiusSq;
+        if (uSq >= 1.0) return 0.0;
+        double taper = 1.0 - uSq;
+        double denom = 1.0 + distSq * invSigmaSq;
+        return (taper * taper) / (denom * denom);
+    }
+
     private bool TryInterpolateInternal(
         double easting,
         double northing,
         out double elev,
         out double ge,
-        out double gn)
+        out double gn,
+        out double coverageConfidence)
     {
         if (_cols < 2 || _rows < 2 || !double.IsFinite(easting) || !double.IsFinite(northing))
         {
             elev = 0.0;
             ge = 0.0;
             gn = 0.0;
+            coverageConfidence = 0.0;
             return false;
         }
 
@@ -628,6 +990,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
             elev = 0.0;
             ge = 0.0;
             gn = 0.0;
+            coverageConfidence = 0.0;
             return false;
         }
 
@@ -643,6 +1006,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
             elev = 0.0;
             ge = 0.0;
             gn = 0.0;
+            coverageConfidence = 0.0;
             return false;
         }
 
@@ -670,6 +1034,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
             elev = w00 * _elevation[i00] + w10 * _elevation[i10] + w01 * _elevation[i01] + w11 * _elevation[i11];
             ge = w00 * _dzDe[i00] + w10 * _dzDe[i10] + w01 * _dzDe[i01] + w11 * _dzDe[i11];
             gn = w00 * _dzDn[i00] + w10 * _dzDn[i10] + w01 * _dzDn[i01] + w11 * _dzDn[i11];
+            coverageConfidence = 1.0;
             return true;
         }
 
@@ -685,6 +1050,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
             elev = 0.0;
             ge = 0.0;
             gn = 0.0;
+            coverageConfidence = 0.0;
             return false;
         }
 
@@ -692,6 +1058,7 @@ public sealed class FieldTerrainGrid : ITerrainGridSurface
         elev = (w00 * _elevation[i00] + w10 * _elevation[i10] + w01 * _elevation[i01] + w11 * _elevation[i11]) * invW;
         ge = (w00 * _dzDe[i00] + w10 * _dzDe[i10] + w01 * _dzDe[i01] + w11 * _dzDe[i11]) * invW;
         gn = (w00 * _dzDn[i00] + w10 * _dzDn[i10] + w01 * _dzDn[i01] + w11 * _dzDn[i11]) * invW;
+        coverageConfidence = Math.Clamp((wTotal - 0.25) / 0.75, 0.0, 1.0);
         return true;
     }
 

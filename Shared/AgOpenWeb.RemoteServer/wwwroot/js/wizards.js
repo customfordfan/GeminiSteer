@@ -245,8 +245,9 @@ function renderSettings() {
     if (asPanel.classList.contains('open')) populateAutoSteer(false);
     if (document.getElementById('viewsettings').classList.contains('open')) renderViewSettings();
   }
-  // AutoSteer live telemetry rides every status frame (not just config changes).
+  // AutoSteer & Implement Steer live telemetry rides every status frame.
   if (asPanel.classList.contains('open')) renderAutoSteerLive();
+  if (tcPanel.classList.contains('open')) renderImplementSteerLive();
   // Smart-WAS stats refresh while its modal is open.
   if (swPanel.classList.contains('open')) populateSmartWas();
   // Steer Wizard: re-render while open (host-driven; live every frame).

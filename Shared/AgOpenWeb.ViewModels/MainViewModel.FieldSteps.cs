@@ -293,6 +293,7 @@ public partial class MainViewModel
         _recordingRow = false;
         _rowSelectionService.Invalidate();
         _autoPathRecorder.Reset();
+        _autoPathGuidance?.Reset();
         OnPropertyChanged(nameof(IsAutoPathRecording));
         SelectedTrack = null;
         IsAutoTrackEnabled = false; // AgOpenGPS turns Auto Track off with the job

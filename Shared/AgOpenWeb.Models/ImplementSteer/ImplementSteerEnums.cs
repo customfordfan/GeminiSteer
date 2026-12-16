@@ -36,3 +36,21 @@ public enum ImplementRollSource
     /// <summary>No roll correction available.</summary>
     None = 2
 }
+
+/// <summary>
+/// Selects where the implement GPS receiver stream arrives from.
+/// </summary>
+public enum ImplementReceiverSourceMode
+{
+    /// <summary>No implement GPS receiver configured (valid only for mounted tools).</summary>
+    Disabled = 0,
+
+    /// <summary>UDP port 2222 (Ace GPS2 bridge port — default dual-receiver layout).</summary>
+    Gps2Port = 1,
+
+    /// <summary>UDP port 2211 (Ace GPS1 bridge port).</summary>
+    Gps1Port = 2,
+
+    /// <summary>Dedicated custom UDP port configured in <c>ImplementReceiverPort</c>.</summary>
+    CustomUdpPort = 3,
+}

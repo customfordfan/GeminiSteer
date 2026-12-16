@@ -87,4 +87,15 @@ public interface IToolPositionService
     /// <param name="vehiclePivot">Vehicle pivot point position</param>
     /// <param name="vehicleHeading">Vehicle heading in radians</param>
     void ResetTrailingState(Vec3 vehiclePivot, double vehicleHeading);
+
+    /// <summary>
+    /// Publishes an estimator-fused implement pose (centerline before lateral offset, axle pivot,
+    /// heading, TBT tank pose, and tractor hitch pose) directly into the seqlock snapshot.
+    /// </summary>
+    void ApplyMeasuredImplementPose(
+        Vec3 toolCenterPosition,
+        Vec3 toolPivotPosition,
+        double toolHeading,
+        Vec3 tankPosition,
+        Vec3 hitchPosition) { }
 }

@@ -189,6 +189,12 @@ public partial class MainViewModel
         SnapLeftCommand = new RelayCommand(() =>
         {
             if (ManualTurnTooFast()) return; // lateral move, AgOpenGPS functionSpeedLimit (#110)
+            if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+            {
+                int delta = SelectedTrack != null && !State.Guidance.IsHeadingSameWay ? 1 : -1;
+                StepAutoPathPass(delta);
+                return;
+            }
             if (SelectedTrack == null)
             {
                 ReportFailure("No track selected");
@@ -201,6 +207,12 @@ public partial class MainViewModel
         SnapRightCommand = new RelayCommand(() =>
         {
             if (ManualTurnTooFast()) return; // lateral move, AgOpenGPS functionSpeedLimit (#110)
+            if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+            {
+                int delta = SelectedTrack != null && !State.Guidance.IsHeadingSameWay ? -1 : 1;
+                StepAutoPathPass(delta);
+                return;
+            }
             if (SelectedTrack == null)
             {
                 ReportFailure("No track selected");
@@ -271,6 +283,26 @@ public partial class MainViewModel
         SelectNearestRowCommand = new RelayCommand(() =>
         {
             var v = State.Vehicle;
+            if (_autoPathGuidance is { IsEnabled: true } apg)
+            {
+                var apMatch = apg.FindNearestPass(
+                    SavedTracks,
+                    new Vec2(v.Easting, v.Northing),
+                    v.Heading * Math.PI / 180.0,
+                    ConfigStore.Guidance.RowCaptureDistance,
+                    ConfigStore.Guidance.RowCaptureHeadingDegrees);
+                if (apMatch is not { } apFound)
+                {
+                    ReportFailure("No AutoPath pass within capture distance");
+                    return;
+                }
+                if (IsAutoSteerEngaged && !ReferenceEquals(SelectedTrack, apFound.Track))
+                    StopGuidanceOnActiveTrack("AutoPath pass changed", "Guidance stopped: AutoPath pass changed");
+                SelectedTrack = apFound.Track;
+                StatusMessage = $"Selected {apFound.Track.Name} ({apFound.DistanceMeters:F2} m)";
+                return;
+            }
+
             var match = _rowSelectionService.FindNearestRow(
                 SavedTracks,
                 new Vec2(v.Easting, v.Northing),
@@ -342,6 +374,17 @@ public partial class MainViewModel
 
             if (SelectedTrack != null && toRemove.Contains(SelectedTrack))
                 SelectedTrack = null;
+            if (_autoPathGuidance is { IsEnabled: true } apg
+                && string.Equals(apg.ActiveRowSetId, rowSetId, StringComparison.Ordinal))
+            {
+                if (apg.OwnsTrack(SelectedTrack))
+                    StopGuidanceOnActiveTrack("row set deleted", "Guidance stopped: AutoPath row set deleted");
+                apg.Disable();
+            }
+            else
+            {
+                _autoPathGuidance?.Invalidate();
+            }
             foreach (var t in toRemove)
                 SavedTracks.Remove(t);
 
@@ -1000,7 +1043,26 @@ public partial class MainViewModel
             // Disengage is always allowed — the user must be able to stop the
             // tractor even after the track/field has been cleared. Engagement
             // is the only path with preconditions.
-            if (!IsAutoSteerEngaged && !IsContourModeOn && ConfigStore.Guidance.IsAutoSelectRowEnabled
+            if (!IsAutoSteerEngaged && !IsContourModeOn && _autoPathGuidance is { IsEnabled: true } apg
+                && ConfigStore.Guidance.IsAutoSelectRowEnabled
+                && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack) || SelectedTrack.IsRow))
+            {
+                var v = State.Vehicle;
+                var apMatch = apg.FindNearestPass(
+                    SavedTracks,
+                    new Vec2(v.Easting, v.Northing),
+                    v.Heading * Math.PI / 180.0,
+                    ConfigStore.Guidance.RowCaptureDistance,
+                    ConfigStore.Guidance.RowCaptureHeadingDegrees);
+                if (apMatch is not { } apFound)
+                {
+                    ReportFailure("AutoSteer not available - no AutoPath pass within capture distance");
+                    return;
+                }
+                if (!ReferenceEquals(SelectedTrack, apFound.Track))
+                    SelectedTrack = apFound.Track;
+            }
+            else if (!IsAutoSteerEngaged && !IsContourModeOn && ConfigStore.Guidance.IsAutoSelectRowEnabled
                 && (SelectedTrack == null || SelectedTrack.IsRow)
                 && SavedTracks.Any(t => t.IsRow && t.IsVisible && t.Points.Count >= 2))
             {
@@ -1631,6 +1693,12 @@ public partial class MainViewModel
     /// </summary>
     private void CycleTrack(int step)
     {
+        if (_autoPathGuidance is { IsEnabled: true } apg && (SelectedTrack == null || apg.OwnsTrack(SelectedTrack)))
+        {
+            StepAutoPathPass(step);
+            return;
+        }
+
         if (SavedTracks.Count == 0)
         {
             ReportFailure("No tracks to cycle");
@@ -1725,7 +1793,102 @@ public partial class MainViewModel
         for (int i = 0; i < rows.Count; i++)
             AddSavedTrack(rows[i]);
         _rowSelectionService.Invalidate();
+        _autoPathGuidance?.Invalidate();
         SaveTracksToFile();
+    }
+
+    public void EnableAutoPathGuidance(string? rowSetId)
+    {
+        if (_autoPathGuidance == null) return;
+        if (!IsFieldOpen)
+        {
+            ReportFailure("Open a field first");
+            return;
+        }
+
+        var snap = _autoPathGuidance.Enable(SavedTracks, rowSetId);
+        if (!snap.IsEnabled || snap.Passes.Count == 0)
+        {
+            ReportFailure("No planted rows available to build AutoPath passes");
+            return;
+        }
+
+        if (IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath enabled", "Guidance stopped: switched to AutoPath passes");
+
+        var v = State.Vehicle;
+        var near = _autoPathGuidance.FindNearestPass(
+            SavedTracks,
+            new Vec2(v.Easting, v.Northing),
+            v.Heading * Math.PI / 180.0,
+            maxCaptureDistanceMeters: 1000.0,
+            maxHeadingDiffDegrees: 89.0);
+        SelectedTrack = near?.Track ?? snap.Passes[0].Track;
+        StatusMessage = $"AutoPath ready: {snap.Passes.Count} pass(es) ({snap.GuidanceRowCount} rows)";
+    }
+
+    public void DisableAutoPathGuidance()
+    {
+        if (_autoPathGuidance == null || !_autoPathGuidance.IsEnabled) return;
+        bool owned = _autoPathGuidance.OwnsTrack(SelectedTrack);
+        if (owned && IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath disabled", "Guidance stopped: AutoPath cross-width turned off");
+        _autoPathGuidance.Disable();
+        if (owned)
+            SelectedTrack = null;
+        StatusMessage = "AutoPath cross-width guidance off";
+    }
+
+    public void StepAutoPathPass(int delta)
+    {
+        if (_autoPathGuidance is not { IsEnabled: true } apg) return;
+        var next = apg.StepPass(SavedTracks, SelectedTrack, delta);
+        if (next == null)
+        {
+            ReportFailure("No AutoPath passes available");
+            return;
+        }
+        if (ReferenceEquals(next.Track, SelectedTrack)) return;
+
+        if (IsAutoSteerEngaged)
+            StopGuidanceOnActiveTrack("AutoPath pass changed", "Guidance stopped: AutoPath pass changed");
+        SelectedTrack = next.Track;
+        StatusMessage = $"Active pass: {next.Track.Name}";
+    }
+
+    public void FitAutoPathRowsToTool(string? rowSetId = null)
+    {
+        if (_autoPathGuidance == null) return;
+        bool wasOwned = _autoPathGuidance.OwnsTrack(SelectedTrack);
+        int rows = _autoPathGuidance.FitRowCountToToolWidth(SavedTracks, rowSetId);
+        if (_autoPathGuidance.IsEnabled && wasOwned)
+            RefreshAutoPathGuidanceAfterConfigChange();
+        StatusMessage = $"AutoPath width matched to tool: {rows} row(s)";
+    }
+
+    public void RefreshAutoPathGuidanceAfterConfigChange()
+    {
+        if (_autoPathGuidance is not { IsEnabled: true } apg) return;
+        bool wasOwned = SelectedTrack == null || apg.OwnsTrack(SelectedTrack);
+        var snap = apg.Refresh(SavedTracks);
+        if (!snap.IsEnabled || snap.Passes.Count == 0)
+        {
+            if (wasOwned) SelectedTrack = null;
+            return;
+        }
+        if (wasOwned && !apg.OwnsTrack(SelectedTrack))
+        {
+            if (IsAutoSteerEngaged)
+                StopGuidanceOnActiveTrack("AutoPath layout updated", "Guidance stopped: AutoPath pass layout changed");
+            var v = State.Vehicle;
+            var near = apg.FindNearestPass(
+                SavedTracks,
+                new Vec2(v.Easting, v.Northing),
+                v.Heading * Math.PI / 180.0,
+                maxCaptureDistanceMeters: 1000.0,
+                maxHeadingDiffDegrees: 89.0);
+            SelectedTrack = near?.Track ?? snap.Passes[0].Track;
+        }
     }
 
     private string NextRowName()

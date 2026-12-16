@@ -507,6 +507,117 @@ public class ToolConfig : ObservableObject
             double.IsFinite(value) ? Math.Clamp(value, -10.0, 10.0) : 0.0);
     }
 
+    // AutoPath downstream cross-width guidance (Phase 4 of PR #292 / Issue #954)
+    private int _autoPathAlignmentMode; // AutoPathAlignmentMode: 0 Auto, 1 BetweenRows, 2 OnRow
+    /// <summary>How the downstream implement's centreline aligns to crop rows (0 Auto, 1 BetweenRows, 2 OnRow).</summary>
+    public int AutoPathAlignmentMode
+    {
+        get => _autoPathAlignmentMode;
+        set => SetProperty(ref _autoPathAlignmentMode, Math.Clamp(value, 0, 2));
+    }
+
+    private bool _autoPathAvoidGuessRows;
+    /// <summary>When true, downstream passes stay strictly within each source planter pass
+    /// instead of straddling guess rows between adjacent planter passes (ideal for corn heads).</summary>
+    public bool AutoPathAvoidGuessRows
+    {
+        get => _autoPathAvoidGuessRows;
+        set => SetProperty(ref _autoPathAvoidGuessRows, value);
+    }
+
+    private int _autoPathRowPhaseShift;
+    /// <summary>Whole-row lateral shift (0 .. AutoPathRowCount - 1) applied to continuous cross-width pass tiling.</summary>
+    public int AutoPathRowPhaseShift
+    {
+        get => _autoPathRowPhaseShift;
+        set => SetProperty(ref _autoPathRowPhaseShift, Math.Clamp(value, 0, 95));
+    }
+
+    private bool _autoPathShowGuessRows = true;
+    /// <summary>When true, highlights guess-row seams between adjacent source planter passes on the map.</summary>
+    public bool AutoPathShowGuessRows
+    {
+        get => _autoPathShowGuessRows;
+        set => SetProperty(ref _autoPathShowGuessRows, value);
+    }
+
+    // ── Passive Implement Steering (Phase 8) ───────────────────────────
+    public const double DefaultImplementAntennaHeight = 2.0;
+    public const double DefaultMaxWorkingPointErrorM = 1.5;
+    public const double DefaultMaxArticulationAngleDeg = 55.0;
+
+    private bool _isPassiveSteerEnabled;
+    /// <summary>When true, AutoSteer guides the implement working point onto the active AB line or curve via MPC.</summary>
+    public bool IsPassiveSteerEnabled
+    {
+        get => _isPassiveSteerEnabled;
+        set => SetProperty(ref _isPassiveSteerEnabled, value);
+    }
+
+    private double _implementAntennaHeight = DefaultImplementAntennaHeight;
+    /// <summary>Height of the implement GPS antenna above ground (m).</summary>
+    public double ImplementAntennaHeight
+    {
+        get => _implementAntennaHeight;
+        set => SetProperty(ref _implementAntennaHeight, Math.Clamp(value, 0.0, 10.0));
+    }
+
+    private double _implementAntennaBehindAxle;
+    /// <summary>Fore/aft offset of the implement GPS antenna from the implement axle (m; + behind, - ahead).</summary>
+    public double ImplementAntennaBehindAxle
+    {
+        get => _implementAntennaBehindAxle;
+        set => SetProperty(ref _implementAntennaBehindAxle, Math.Clamp(value, -15.0, 15.0));
+    }
+
+    private double _implementAntennaOffset;
+    /// <summary>Lateral offset of the implement GPS antenna from the implement centerline (m; + right, - left).</summary>
+    public double ImplementAntennaOffset
+    {
+        get => _implementAntennaOffset;
+        set => SetProperty(ref _implementAntennaOffset, Math.Clamp(value, -15.0, 15.0));
+    }
+
+    private double _tankRearHitchLength;
+    /// <summary>TBT only: distance from the tow-between tank axle back to the rear seeder hitch pin (m).</summary>
+    public double TankRearHitchLength
+    {
+        get => _tankRearHitchLength;
+        set => SetProperty(ref _tankRearHitchLength, Math.Clamp(value, 0.0, 15.0));
+    }
+
+    private bool _hasDedicatedImplementRoll;
+    /// <summary>When true, an implement roll sensor (IMU or dual antenna) is fitted and required.</summary>
+    public bool HasDedicatedImplementRoll
+    {
+        get => _hasDedicatedImplementRoll;
+        set => SetProperty(ref _hasDedicatedImplementRoll, value);
+    }
+
+    private bool _implementHasDualHeading;
+    /// <summary>When true, the implement receiver provides dual-antenna heading.</summary>
+    public bool ImplementHasDualHeading
+    {
+        get => _implementHasDualHeading;
+        set => SetProperty(ref _implementHasDualHeading, value);
+    }
+
+    private double _maxWorkingPointErrorM = DefaultMaxWorkingPointErrorM;
+    /// <summary>Maximum allowed implement working-point cross-track error (m) while engaged before safety disengage.</summary>
+    public double MaxWorkingPointErrorM
+    {
+        get => _maxWorkingPointErrorM;
+        set => SetProperty(ref _maxWorkingPointErrorM, Math.Clamp(value, 0.1, 20.0));
+    }
+
+    private double _maxArticulationAngleDeg = DefaultMaxArticulationAngleDeg;
+    /// <summary>Maximum allowed hitch articulation angle (deg) before jackknife safety disengage.</summary>
+    public double MaxArticulationAngleDeg
+    {
+        get => _maxArticulationAngleDeg;
+        set => SetProperty(ref _maxArticulationAngleDeg, Math.Clamp(value, 15.0, 85.0));
+    }
+
     /// <summary>
     /// Gets the current tool type as a string for display
     /// </summary>
