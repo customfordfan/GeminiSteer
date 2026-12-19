@@ -288,20 +288,20 @@ public class ConnectionConfig : SettingsObject
     public int ImplementReceiverSource
     {
         get => _implementReceiverSource;
-        set => SetProperty(ref _implementReceiverSource, Math.Clamp(value, 0, 3));
+        set => Set(ref _implementReceiverSource, value);
     }
 
     private int _implementReceiverPort = 2224;
     public int ImplementReceiverPort
     {
         get => _implementReceiverPort;
-        set => SetProperty(ref _implementReceiverPort, Math.Clamp(value, 1, 65535));
+        set => Set(ref _implementReceiverPort, value);
     }
 
     private int _implementGpsUpdateRate = 10;
     public int ImplementGpsUpdateRate
     {
         get => _implementGpsUpdateRate;
-        set => SetProperty(ref _implementGpsUpdateRate, Math.Clamp(value, 1, 100));
+        set => Set(ref _implementGpsUpdateRate, value);
     }
 }

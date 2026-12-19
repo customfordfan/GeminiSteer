@@ -224,8 +224,7 @@ public class GuidanceConfig : SettingsObject
     public double RowCaptureDistance
     {
         get => _rowCaptureDistance;
-        set => SetProperty(ref _rowCaptureDistance,
-            double.IsFinite(value) ? Math.Clamp(value, 0.25, 25.0) : DefaultRowCaptureDistance);
+        set => Set(ref _rowCaptureDistance, value);
     }
 
     private double _rowCaptureHeadingDegrees = DefaultRowCaptureHeadingDegrees;
@@ -234,7 +233,6 @@ public class GuidanceConfig : SettingsObject
     public double RowCaptureHeadingDegrees
     {
         get => _rowCaptureHeadingDegrees;
-        set => SetProperty(ref _rowCaptureHeadingDegrees,
-            double.IsFinite(value) ? Math.Clamp(value, 5.0, 85.0) : DefaultRowCaptureHeadingDegrees);
+        set => Set(ref _rowCaptureHeadingDegrees, value);
     }
 }

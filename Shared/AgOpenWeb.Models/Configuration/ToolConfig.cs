@@ -474,7 +474,7 @@ public class ToolConfig : SettingsObject
     public int AutoPathRowCount
     {
         get => _autoPathRowCount;
-        set => SetProperty(ref _autoPathRowCount, Math.Clamp(value, 1, 96));
+        set => Set(ref _autoPathRowCount, value);
     }
 
     private double _autoPathRowSpacing = DefaultAutoPathRowSpacing;
@@ -482,8 +482,7 @@ public class ToolConfig : SettingsObject
     public double AutoPathRowSpacing
     {
         get => _autoPathRowSpacing;
-        set => SetProperty(ref _autoPathRowSpacing,
-            double.IsFinite(value) ? Math.Clamp(value, 0.1, 5.0) : DefaultAutoPathRowSpacing);
+        set => Set(ref _autoPathRowSpacing, value);
     }
 
     private double _autoPathRowLateralOffset;
@@ -491,8 +490,7 @@ public class ToolConfig : SettingsObject
     public double AutoPathRowLateralOffset
     {
         get => _autoPathRowLateralOffset;
-        set => SetProperty(ref _autoPathRowLateralOffset,
-            double.IsFinite(value) ? Math.Clamp(value, -5.0, 5.0) : 0.0);
+        set => Set(ref _autoPathRowLateralOffset, value);
     }
 
     private double _autoPathRowLongitudinalOffset;
@@ -500,8 +498,7 @@ public class ToolConfig : SettingsObject
     public double AutoPathRowLongitudinalOffset
     {
         get => _autoPathRowLongitudinalOffset;
-        set => SetProperty(ref _autoPathRowLongitudinalOffset,
-            double.IsFinite(value) ? Math.Clamp(value, -10.0, 10.0) : 0.0);
+        set => Set(ref _autoPathRowLongitudinalOffset, value);
     }
 
     // AutoPath downstream cross-width guidance (Phase 4 of PR #292 / Issue #954)
@@ -510,7 +507,7 @@ public class ToolConfig : SettingsObject
     public int AutoPathAlignmentMode
     {
         get => _autoPathAlignmentMode;
-        set => SetProperty(ref _autoPathAlignmentMode, Math.Clamp(value, 0, 2));
+        set => Set(ref _autoPathAlignmentMode, value);
     }
 
     private bool _autoPathAvoidGuessRows;
@@ -527,7 +524,7 @@ public class ToolConfig : SettingsObject
     public int AutoPathRowPhaseShift
     {
         get => _autoPathRowPhaseShift;
-        set => SetProperty(ref _autoPathRowPhaseShift, Math.Clamp(value, 0, 95));
+        set => Set(ref _autoPathRowPhaseShift, value);
     }
 
     private bool _autoPathShowGuessRows = true;
@@ -556,7 +553,7 @@ public class ToolConfig : SettingsObject
     public double ImplementAntennaHeight
     {
         get => _implementAntennaHeight;
-        set => SetProperty(ref _implementAntennaHeight, Math.Clamp(value, 0.0, 10.0));
+        set => Set(ref _implementAntennaHeight, value);
     }
 
     private double _implementAntennaBehindAxle;
@@ -564,7 +561,7 @@ public class ToolConfig : SettingsObject
     public double ImplementAntennaBehindAxle
     {
         get => _implementAntennaBehindAxle;
-        set => SetProperty(ref _implementAntennaBehindAxle, Math.Clamp(value, -15.0, 15.0));
+        set => Set(ref _implementAntennaBehindAxle, value);
     }
 
     private double _implementAntennaOffset;
@@ -572,7 +569,7 @@ public class ToolConfig : SettingsObject
     public double ImplementAntennaOffset
     {
         get => _implementAntennaOffset;
-        set => SetProperty(ref _implementAntennaOffset, Math.Clamp(value, -15.0, 15.0));
+        set => Set(ref _implementAntennaOffset, value);
     }
 
     private double _tankRearHitchLength;
@@ -580,7 +577,7 @@ public class ToolConfig : SettingsObject
     public double TankRearHitchLength
     {
         get => _tankRearHitchLength;
-        set => SetProperty(ref _tankRearHitchLength, Math.Clamp(value, 0.0, 15.0));
+        set => Set(ref _tankRearHitchLength, value);
     }
 
     private bool _hasDedicatedImplementRoll;
@@ -604,7 +601,7 @@ public class ToolConfig : SettingsObject
     public double MaxWorkingPointErrorM
     {
         get => _maxWorkingPointErrorM;
-        set => SetProperty(ref _maxWorkingPointErrorM, Math.Clamp(value, 0.1, 20.0));
+        set => Set(ref _maxWorkingPointErrorM, value);
     }
 
     private double _maxArticulationAngleDeg = DefaultMaxArticulationAngleDeg;
@@ -612,7 +609,7 @@ public class ToolConfig : SettingsObject
     public double MaxArticulationAngleDeg
     {
         get => _maxArticulationAngleDeg;
-        set => SetProperty(ref _maxArticulationAngleDeg, Math.Clamp(value, 15.0, 85.0));
+        set => Set(ref _maxArticulationAngleDeg, value);
     }
 
     /// <summary>

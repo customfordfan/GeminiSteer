@@ -234,6 +234,25 @@ public static class SettingRules
 
         // ── Simulator ── its heading as it drives: any direction.
         R<SimulatorConfig>(nameof(SimulatorConfig.Heading), null, "Simulator heading", -Inf, Inf),
+
+        // ── GeminiSteer: AutoPath & Passive Implement Steering ──
+        R<ToolConfig>(nameof(ToolConfig.AutoPathRowCount), null, "AutoPath row count", 1, 96, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.AutoPathRowSpacing), null, "AutoPath row spacing", 0.1, 5.0, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.AutoPathRowLateralOffset), null, "AutoPath row lateral offset", -5, 5, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.AutoPathRowLongitudinalOffset), null, "AutoPath row longitudinal offset", -10, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.AutoPathAlignmentMode), null, "AutoPath alignment mode", 0, 2, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.AutoPathRowPhaseShift), null, "AutoPath row phase shift", 0, 95, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaHeight), null, "Implement antenna height", 0, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaBehindAxle), null, "Implement antenna behind axle", -15, 15, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaOffset), null, "Implement antenna offset", -15, 15, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.TankRearHitchLength), null, "Tank rear hitch length", 0, 15, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.MaxWorkingPointErrorM), null, "Max working point error", 0.1, 20, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.MaxArticulationAngleDeg), null, "Max articulation angle", 15, 85, SettingUnit.Degree),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverSource), null, "Implement receiver source", 0, 3, whole: true),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverPort), null, "Implement receiver port", 1, 65535, whole: true),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsUpdateRate), null, "Implement GPS update rate", 1, 100, SettingUnit.Hertz, whole: true),
+        R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureDistance), null, "Row capture distance", 0.25, 25, SettingUnit.Metre),
+        R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureHeadingDegrees), null, "Row capture heading", 5, 85, SettingUnit.Degree),
     };
 
     private static readonly Dictionary<(Type, string), SettingRule> ByProperty = All.ToDictionary(r => (r.Owner, r.Property));
