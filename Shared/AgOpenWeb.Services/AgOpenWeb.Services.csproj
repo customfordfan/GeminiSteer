@@ -25,7 +25,7 @@
 
   <ItemGroup>
     <!-- Unmerged upstream UTURN_PLANNER_WIRING_PLAN files not wired on this branch -->
-    <Compile Remove="YouTurn\PlannedDrive.cs;YouTurn\TurnSpeed.cs;YouTurn\Planner\TurnTable.cs" />
+    <Compile Remove="YouTurn\PlannedDrive.cs;YouTurn\TurnSpeed.cs" />
   </ItemGroup>
 
   <ItemGroup>

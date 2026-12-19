@@ -298,6 +298,13 @@ window.RemoteTransport = {
               pairingKey: str(), disengageReason: str(),
             };
           }
+          // The host control loop's delivered rate (append-only): measured Hz, requested Hz, the
+          // worst gap between ticks in the last second (ms), and whether it is running but silent.
+          // 0 Hz means "not measured yet" unless that last flag says otherwise.
+          const controlLoopHz = o < dv.byteLength ? f32() : 0;
+          const controlLoopTargetHz = o < dv.byteLength ? f32() : 0;
+          const controlLoopWorstMs = o < dv.byteLength ? f32() : 0;
+          const controlLoopStalled = o < dv.byteLength ? !!u8() : false;
           handlers.onStatusBar && handlers.onStatusBar({
             fixQuality, fixText, age, sats, isMetric,
             gpsOk, imuOk, autoSteerOk, machineOk, imuIp, autoSteerIp, machineIp,
@@ -311,6 +318,7 @@ window.RemoteTransport = {
             devOverlay, gpsToPgnLatencyMs, gpsSentence, dualHeadingMissing, ntripRtcm, systemData,
             gpsLost, isobus, fieldData, sendCorrectedPosition, scanReplySubnet, ntripSession, dataQuality,
             implementSteer,
+            controlLoopHz, controlLoopTargetHz, controlLoopWorstMs, controlLoopStalled,
           });
           break;
         }

@@ -184,52 +184,8 @@ namespace AgOpenWeb.Models
         // Hotkey bindings (empty = use defaults)
         public Dictionary<string, string> HotkeyBindings { get; set; } = new();
 
-        /// <summary>
-        /// Validate and clamp all settings to valid ranges.
-        /// Returns list of fields that were corrected.
-        /// </summary>
-        public List<string> ValidateAndFix()
-        {
-            var defaults = new AppSettings();
-            var fixes = new List<string>();
-
-            // Note: simulator-coordinate, window-dimension, and camera ranges
-            // are now validated by PersistentAppState (the values moved there).
-
-            // GPS update rate
-            if (GpsUpdateRate < 1 || GpsUpdateRate > 100)
-            {
-                fixes.Add($"GpsUpdateRate was {GpsUpdateRate}, reset to {defaults.GpsUpdateRate}");
-                GpsUpdateRate = defaults.GpsUpdateRate;
-            }
-
-            // NTRIP port
-            if (NtripCasterPort < 1 || NtripCasterPort > 65535)
-            {
-                fixes.Add($"NtripCasterPort was {NtripCasterPort}, reset to {defaults.NtripCasterPort}");
-                NtripCasterPort = defaults.NtripCasterPort;
-            }
-
-            if (ImplementReceiverSource < 0 || ImplementReceiverSource > 3)
-            {
-                fixes.Add($"ImplementReceiverSource was {ImplementReceiverSource}, reset to {defaults.ImplementReceiverSource}");
-                ImplementReceiverSource = defaults.ImplementReceiverSource;
-            }
-
-            if (ImplementReceiverPort < 1 || ImplementReceiverPort > 65535)
-            {
-                fixes.Add($"ImplementReceiverPort was {ImplementReceiverPort}, reset to {defaults.ImplementReceiverPort}");
-                ImplementReceiverPort = defaults.ImplementReceiverPort;
-            }
-
-            if (ImplementGpsUpdateRate < 1 || ImplementGpsUpdateRate > 100)
-            {
-                fixes.Add($"ImplementGpsUpdateRate was {ImplementGpsUpdateRate}, reset to {defaults.ImplementGpsUpdateRate}");
-                ImplementGpsUpdateRate = defaults.ImplementGpsUpdateRate;
-            }
-
-            return fixes;
-        }
+        // The settings that go to the ConfigurationStore are held to its rules there, and a value
+        // it refuses is reported (SettingRules, #1098); none is repaired here.
     }
 
     /// <summary>A web card's bookmark: a name and an http(s) URL, where <c>{host}</c> is the

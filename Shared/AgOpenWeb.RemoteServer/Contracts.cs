@@ -358,7 +358,17 @@ public record StatusDto(
     // the first judgement.
     IReadOnlyList<DataStreamDto>? DataQuality = null,
     // Passive Implement Steering live telemetry & pairing status (Phase 8); null when service absent.
-    ImplementSteerStatusDto? ImplementSteer = null);
+    ImplementSteerStatusDto? ImplementSteer = null,
+    // The control loop's delivered rate over its last measured second (Hz), the rate it asks for,
+    // and the worst gap between ticks in that second (ms); 0 = not measured yet (or no timer).
+    // Windows' default 15.6 ms timer granularity runs a requested 100 Hz at ~65 Hz, which
+    // stretches every seconds-based section delay by the same factor — this is that number.
+    double ControlLoopHz = 0,
+    double ControlLoopTargetHz = 0,
+    double ControlLoopWorstMs = 0,
+    // Running but not ticking (a subscriber blocking or thrown): 0 Hz would otherwise read as
+    // "not measured yet", which is not a fault at all.
+    bool ControlLoopStalled = false);
 
 /// <summary>Live telemetry and learned pairing status for Passive Implement Steering (Phase 8).</summary>
 public record ImplementSteerStatusDto(

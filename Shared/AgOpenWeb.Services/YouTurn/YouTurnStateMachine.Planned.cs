@@ -320,7 +320,7 @@ public sealed partial class YouTurnStateMachine
             }
             var asked = end.Candidates[end.Index];
             var pose = new Vec3(ctx.CurrentPosition.Easting, ctx.CurrentPosition.Northing, headingRadians);
-            end.Question = view.Ask(new TurnRequest(pose, on, way, asked.Stretch, asked.Way));
+            end.Question = view.Ask(new TurnRequest(on, way, asked.Stretch, asked.Way));
         }
 
         var question = end.Question;
@@ -627,7 +627,7 @@ public sealed partial class YouTurnStateMachine
         _manualAsks++;
         var p = ctx.CurrentPosition;
         var pose = new Vec3(p.Easting, p.Northing, p.Heading * Math.PI / 180.0);
-        _manualQuestion = view.AskManual(new ManualTurnRequest(pose, _manualPass, _manualWay, _manualAcross, Math.Max(0, ctx.UTurnSkipRows) + 1));
+        _manualQuestion = view.AskManual(new ManualTurnRequest(pose, _manualPass, _manualWay, _manualAcross, Math.Max(0, ctx.UTurnSkipRows) + 1, SearchOptions.DrivenInAnswerTime(p.Speed / 3.6)));
     }
 
     /// <summary>The manual turn asked for is no longer wanted: AutoSteer off, the track gone or changed.</summary>

@@ -979,6 +979,13 @@ public static class WireCodec
             WriteStr(w, ims.PairingKey);
             WriteStr(w, ims.DisengageReason);
         }
+        // The control loop's delivered rate (append-only): f32 measured Hz, f32 requested Hz,
+        // f32 worst tick gap ms. 0 = not measured yet.
+        w.Write((float)s.ControlLoopHz);
+        w.Write((float)s.ControlLoopTargetHz);
+        w.Write((float)s.ControlLoopWorstMs);
+        // Append-only: is the loop running but silent (as opposed to merely unmeasured yet)?
+        w.Write((byte)(s.ControlLoopStalled ? 1 : 0));
         return ms.ToArray();
     }
 
