@@ -104,7 +104,8 @@ namespace AgOpenWeb.Models.Tool
             TrailingHitchLength: tool.TrailingHitchLength,
             TrailingToolToPivotLength: tool.TrailingToolToPivotLength,
             TankTrailingHitchLength: tool.TankTrailingHitchLength,
-            Length: tool.Length);
+            Length: tool.Length,
+            TankRearHitchLength: Math.Max(0.0, tool.TankRearHitchLength));
 
         /// <summary>
         /// A stamp of every setting that moves the tool relative to the tractor: a value worked out
@@ -112,6 +113,7 @@ namespace AgOpenWeb.Models.Tool
         /// </summary>
         public static int Stamp(VehicleConfig vehicle, ToolConfig tool) => HashCode.Combine(
             Mount(tool), AttachX(vehicle, tool), tool.TrailingHitchLength,
-            tool.TrailingToolToPivotLength, tool.TankTrailingHitchLength, tool.Offset, tool.Length);
+            tool.TrailingToolToPivotLength, tool.TankTrailingHitchLength, tool.Offset, tool.Length,
+            tool.TankRearHitchLength);
     }
 }

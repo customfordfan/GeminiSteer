@@ -36,6 +36,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Unmerged upstream SmartWAS test referencing APIs not present on this branch -->
+    <Compile Remove="SmartWasApplyTests.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Content Include="TestData\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

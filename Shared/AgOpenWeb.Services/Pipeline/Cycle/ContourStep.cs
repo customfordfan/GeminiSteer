@@ -56,6 +56,8 @@ internal sealed class ContourStep
     private (int strip, int count) _contourRefKey = (-1, 0);
     private IReadOnlyList<Vec3>? _contourRefShown;
     private bool _contourLockedShown, _contourHasPending;
+    private int _contourStripNumShown = -1;
+    private bool? _contourLineSameWayShown;
 
     public void SetContourMode(bool on)
     {
@@ -102,19 +104,34 @@ internal sealed class ContourStep
     public bool HasPending => _contourHasPending;
     /// <summary>A stretch ahead that can't be driven as a lap, and how far ahead, for the snapshot.</summary>
     public (ContourAhead What, double AtM) Ahead => _contourAhead;
+    /// <summary>Version of the built contour guidance line, bumped whenever it is rebuilt or cleared.</summary>
+    public int LineVersion => _contourLineVersion;
+    /// <summary>Index of the reference strip used to build the current contour line, or -1.</summary>
+    public int StripNum => _contourStripNumShown;
+    /// <summary>Held travel direction along the current contour line (true = increasing index); null when unlocked.</summary>
+    public bool? LineSameWay => _contourLineSameWayShown;
 
     /// <summary>
-    /// Contour for one cycle (#110), like AgOpenGPS: record the pivot (+ tool offset) as a
-    /// strip while any section paints, each time it has moved a third of a width (or 1 m);
-    /// with the contour button on, rebuild the guidance line and compute steering against
-    /// it (also when not engaged, for the XTE display). Returns null with no usable line.
+    /// Contour for one cycle (#110), like AgOpenGPS: record the pivot (+ tool offset) — or the
+    /// passive implement working point when passive implement steering is active — as a strip
+    /// while any section paints, each time it has moved a third of a width (or 1 m); with the
+    /// contour button on, rebuild the guidance line and compute steering against it (also when
+    /// not engaged, for the XTE display). Returns null with no usable line or when passive
+    /// implement steering handles steering instead.
     /// </summary>
     public ContourSteer? ProcessContour(bool contourOn, bool hasActiveField,
         double pivotE, double pivotN, double headingRad, double antennaE, double antennaN,
-        double speedKmh, bool autoSteerEngaged, bool isReverse, double roll, out Models.Track.Track? displayTrack)
+        double speedKmh, bool autoSteerEngaged, bool isReverse, double roll, out Models.Track.Track? displayTrack,
+        bool passiveSteerEnabled = false, Vec3? passiveWorkingPoint = null, double? gpsTimeSeconds = null)
     {
         var config = _configStore;
         var pivot = new Vec3(pivotE, pivotN, headingRad);
+        bool usePassiveWp = passiveSteerEnabled && passiveWorkingPoint.HasValue;
+        Vec3 recordRef = usePassiveWp ? passiveWorkingPoint!.Value : pivot;
+        double recordToolOffset = usePassiveWp ? 0.0 : config.Tool.Offset;
+        double nowSec = (passiveSteerEnabled && gpsTimeSeconds is > 0.0)
+            ? gpsTimeSeconds.Value
+            : Clock.Current.GetTimestamp() / (double)Clock.Current.Frequency;
         ContourSteer? steer = null;
         lock (_contourLock)
         {
@@ -123,24 +140,36 @@ internal sealed class ContourStep
             {
                 double contourWidth = (config.ActualToolWidth - config.Tool.Overlap) / 3.0;
                 double moved = _lastContourPos is { } lp
-                    ? Math.Sqrt((pivotE - lp.Easting) * (pivotE - lp.Easting) + (pivotN - lp.Northing) * (pivotN - lp.Northing))
+                    ? Math.Sqrt((recordRef.Easting - lp.Easting) * (recordRef.Easting - lp.Easting)
+                        + (recordRef.Northing - lp.Northing) * (recordRef.Northing - lp.Northing))
                     : double.MaxValue;
                 if (moved > Math.Min(contourWidth, 1.0))
                 {
+                    if (usePassiveWp && _contour.IsRecording && _lastContourPos is { } prevPos && moved <= 10.0)
+                    {
+                        double chordHeading = Models.ImplementSteer.ImplementJointGeometry.NormalizeAngle(
+                            Math.Atan2(recordRef.Easting - prevPos.Easting, recordRef.Northing - prevPos.Northing));
+                        recordRef = new Vec3(recordRef.Easting, recordRef.Northing, chordHeading);
+                    }
+
                     bool painting = false;
                     var states = _sectionControlService.SectionStates;
                     for (int i = 0; i < states.Count && !painting; i++) painting = states[i].IsMappingOn;
-                    _contour.Record(painting, pivot, config.Tool.Offset);
+                    _contour.Record(painting, recordRef, recordToolOffset);
 
-                    var p = ContourParamsFor(speedKmh);
+                    var p = ContourParamsFor(speedKmh, passiveSteerEnabled);
                     if (contourOn)
-                        _contour.BuildContourGuidanceLine(pivot, headingRad, p,
-                            Clock.Current.GetTimestamp() / (double)Clock.Current.Frequency, autoSteerEngaged);
-                    _lastContourPos = new Vec2(pivotE, pivotN);
+                        _contour.BuildContourGuidanceLine(recordRef, recordRef.Heading, p, nowSec, autoSteerEngaged);
+                    _lastContourPos = new Vec2(recordRef.Easting, recordRef.Northing);
+                }
+                else if (contourOn && _contour.Line.Count == 0 && _contour.Strips.Count > 0)
+                {
+                    var p = ContourParamsFor(speedKmh, passiveSteerEnabled);
+                    _contour.BuildContourGuidanceLine(recordRef, recordRef.Heading, p, nowSec, autoSteerEngaged);
                 }
             }
 
-            if (contourOn)
+            if (contourOn && !passiveSteerEnabled)
             {
                 var p = ContourParamsFor(speedKmh);
                 double wb = config.Vehicle.Wheelbase;
@@ -164,6 +193,8 @@ internal sealed class ContourStep
             displayTrack = contourOn ? _contourDisplayTrack : null;
 
             int sn = contourOn && _contour.Line.Count >= 2 ? _contour.StripNum : -1;
+            _contourStripNumShown = sn;
+            _contourLineSameWayShown = sn >= 0 ? _contour.LineSameWay : null;
             var key = (sn, sn >= 0 ? _contour.Strips[sn].Count : 0);
             if (key != _contourRefKey)
             {
@@ -201,11 +232,11 @@ internal sealed class ContourStep
     private int _contourAheadVersion = -1;
     private Vec2 _contourAheadPos;
 
-    private ContourParams ContourParamsFor(double speedKmh)
+    private ContourParams ContourParamsFor(double speedKmh, bool passiveSteerEnabled = false)
     {
         var c = _configStore;
         return new ContourParams(
-            c.ActualToolWidth, c.Tool.Overlap, c.Tool.Offset,
+            c.ActualToolWidth, c.Tool.Overlap, passiveSteerEnabled ? 0.0 : c.Tool.Offset,
             c.Guidance.IsStanley, c.Guidance.StanleyHeadingErrorGain, c.Guidance.StanleyDistanceErrorGain,
             c.Vehicle.Wheelbase, c.Vehicle.MaxSteerAngle, c.Guidance.PurePursuitIntegralGain,
             c.AutoSteer.SideHillCompensation, GoalLookAheadDistance.For(_configStore, speedKmh, _contour.LastCrossTrackError));

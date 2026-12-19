@@ -165,5 +165,19 @@ namespace AgOpenWeb.Models.YouTurn
         /// This is the user's UTurnExtension setting.
         /// </summary>
         public double LegLength { get; set; } = 0;
+
+        /// <summary>
+        /// When true, prefer the zero-outward-kick exit-counter-arc S-turn
+        /// (<see cref="SagittaTurnGeometry.BuildFenceSafeSTurn"/>) when the target pass is within
+        /// <c>2 * TurnRadius</c> (used beside a hard side fence where Sagitta/Keyhole swings outward).
+        /// </summary>
+        public bool PreferFenceSafeSTurn { get; set; }
+
+        /// <summary>
+        /// When true, allow falling back to <see cref="SagittaTurnGeometry.BuildFenceSafeSTurn"/>
+        /// if both Sagitta/Keyhole and Omega fail to fit inside the turn line beside a side fence.
+        /// Enabled for passive implement steering; left false for legacy tractor-only turns.
+        /// </summary>
+        public bool AllowFenceSafeSTurnFallback { get; set; }
     }
 }

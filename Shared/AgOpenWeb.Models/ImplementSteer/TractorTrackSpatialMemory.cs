@@ -114,6 +114,7 @@ public sealed class TractorTrackSpatialMemory : ITractorTrackMemory
     private readonly TractorTrackSample[] _ring;
     private readonly long[] _slotCellKeys;
     private readonly Dictionary<long, List<long>> _buckets;
+    private readonly Stack<List<long>> _freeBuckets;
 
     private long _nextSampleId = 1;
     private int _count;
@@ -136,7 +137,13 @@ public sealed class TractorTrackSpatialMemory : ITractorTrackMemory
 
         _ring = new TractorTrackSample[_capacity];
         _slotCellKeys = new long[_capacity];
-        _buckets = new Dictionary<long, List<long>>(512);
+        int initialBuckets = Math.Min(2048, Math.Max(256, _capacity / 16));
+        _buckets = new Dictionary<long, List<long>>(Math.Max(2048, initialBuckets * 2));
+        _freeBuckets = new Stack<List<long>>(initialBuckets);
+        for (int i = 0; i < initialBuckets; i++)
+        {
+            _freeBuckets.Push(new List<long>(32));
+        }
     }
 
     public int Count => _count;
@@ -145,6 +152,11 @@ public sealed class TractorTrackSpatialMemory : ITractorTrackMemory
 
     public void Reset()
     {
+        foreach (var list in _buckets.Values)
+        {
+            list.Clear();
+            _freeBuckets.Push(list);
+        }
         _buckets.Clear();
         _nextSampleId = 1;
         _count = 0;
@@ -404,6 +416,7 @@ public sealed class TractorTrackSpatialMemory : ITractorTrackMemory
                 if (oldList.Count == 0)
                 {
                     _buckets.Remove(oldKey);
+                    _freeBuckets.Push(oldList);
                 }
             }
         }
@@ -431,7 +444,7 @@ public sealed class TractorTrackSpatialMemory : ITractorTrackMemory
 
         if (!_buckets.TryGetValue(cellKey, out var bucket))
         {
-            bucket = new List<long>(8);
+            bucket = _freeBuckets.Count > 0 ? _freeBuckets.Pop() : new List<long>(32);
             _buckets[cellKey] = bucket;
         }
         bucket.Add(id);

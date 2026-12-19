@@ -40,6 +40,7 @@ namespace AgOpenWeb.Models.Tool
     /// is counted separately). 0 collapses the body to the working-centre line
     /// (legacy behaviour).
     /// </param>
+    /// <param name="TankRearHitchLength">Tank pivot → rear drawbar pin (TBT only, positive behind tank axle).</param>
     public readonly record struct ToolGeometry(
         ToolMount Mount,
         double Width,
@@ -48,7 +49,8 @@ namespace AgOpenWeb.Models.Tool
         double TrailingHitchLength,
         double TrailingToolToPivotLength,
         double TankTrailingHitchLength,
-        double Length = 0.0);
+        double Length = 0.0,
+        double TankRearHitchLength = 0.0);
 
     /// <summary>
     /// The implement's swept path along a candidate vehicle-pivot trajectory.
@@ -135,17 +137,20 @@ namespace AgOpenWeb.Models.Tool
                     }
                     case ToolMount.TBT:
                     {
+                        double tankRearHitch = Math.Max(0.0, geom.TankRearHitchLength);
                         if (!seeded)
                         {
                             lastTank = Behind(hitch, heading, geom.TankTrailingHitchLength);
-                            lastToolPivot = Behind(lastTank, heading, geom.TrailingHitchLength);
+                            Vec3 seedHitch2 = Behind(lastTank, heading, tankRearHitch);
+                            lastToolPivot = Behind(seedHitch2, heading, geom.TrailingHitchLength);
                             seeded = true;
                         }
                         double tankHeading = DirectionFrom(lastTank, hitch, heading);
                         Vec3 tank = Behind(hitch, tankHeading, geom.TankTrailingHitchLength);
-                        toolHeading = DirectionFrom(lastToolPivot, tank, tankHeading);
-                        attachment = Behind(tank, toolHeading, geom.TrailingHitchLength);
-                        toolCenter = Behind(tank, toolHeading, geom.TrailingHitchLength + geom.TrailingToolToPivotLength);
+                        Vec3 hitch2 = Behind(tank, tankHeading, tankRearHitch);
+                        toolHeading = DirectionFrom(lastToolPivot, hitch2, tankHeading);
+                        attachment = Behind(hitch2, toolHeading, geom.TrailingHitchLength);
+                        toolCenter = Behind(hitch2, toolHeading, geom.TrailingHitchLength + geom.TrailingToolToPivotLength);
                         lastTank = tank;
                         lastToolPivot = attachment;
                         break;

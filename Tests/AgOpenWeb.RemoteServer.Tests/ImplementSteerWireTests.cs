@@ -136,6 +136,8 @@ public class ImplementSteerWireTests
             let capturedSocket = null;
             globalThis.location = { protocol: 'http:', host: '127.0.0.1:5174' };
             globalThis.performance = { now: () => 1000 };
+            globalThis.document = { hidden: false, addEventListener() {} };
+            globalThis.addEventListener = () => {};
             globalThis.setInterval = () => 1;
             globalThis.clearInterval = () => {};
             globalThis.setTimeout = () => 1;
@@ -147,10 +149,11 @@ public class ImplementSteerWireTests
             globalThis.window = globalThis;
             {{transportJs}}
             let decodedCfg = null, decodedStatus = null;
-            window.RemoteTransport.create({
+            const transport = window.RemoteTransport.create({
               onConfig: c => { decodedCfg = c; },
               onStatusBar: s => { decodedStatus = s; }
             });
+            transport.start();
             const b1 = Buffer.from('{{Convert.ToBase64String(cfgBytes)}}', 'base64');
             const b2 = Buffer.from('{{Convert.ToBase64String(statusBytes)}}', 'base64');
             capturedSocket.onmessage({ data: b1.buffer.slice(b1.byteOffset, b1.byteOffset + b1.byteLength) });

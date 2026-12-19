@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using AgOpenWeb.Models.Base;
+using AgOpenWeb.Models.ImplementSteer;
 
 namespace AgOpenWeb.Services.PathPlanning;
 
@@ -91,22 +92,48 @@ public sealed class RecordedPathFollower
 /// </summary>
 public sealed class RecordedRouteGuide
 {
+    private readonly IReadOnlyList<Vec3>? _approach;
     private readonly IReadOnlyList<Vec3> _route;
     private readonly int _routeStart;
     private RecordedPathFollower _current;
     private bool _onRoute;
+    private RecordedRoutePreviewAdapter? _previewAdapter;
+    private bool _previewBuilt;
 
     public RecordedRouteGuide(IReadOnlyList<Vec3>? approach, IReadOnlyList<Vec3> route, int routeStartIndex)
     {
+        _approach = approach;
         _route = route;
         _routeStart = routeStartIndex;
         _onRoute = approach is not { Count: >= 2 };
         _current = _onRoute ? new RecordedPathFollower(route, routeStartIndex, approach: false) : new RecordedPathFollower(approach!, 0, approach: true);
     }
 
+    public IReadOnlyList<Vec3>? Approach => _approach;
+    public IReadOnlyList<Vec3> Route => _route;
+    public int RouteStartIndex => _routeStart;
+    public bool HasApproach => _approach is { Count: >= 2 };
+    internal int FollowCallCount { get; private set; }
+
+    /// <summary>
+    /// Returns a lazily built, cached <see cref="RecordedRoutePreviewAdapter"/> for passive implement MPC.
+    /// Zero allocations on subsequent cycles.
+    /// </summary>
+    public RecordedRoutePreviewAdapter? GetPreviewAdapter()
+    {
+        if (!_previewBuilt)
+        {
+            _previewAdapter = RecordedRoutePreviewAdapter.TryCreate(_approach, _route, _routeStart);
+            _previewBuilt = true;
+        }
+
+        return _previewAdapter;
+    }
+
     /// <summary>The steer along the approach or the route; null at the route's end.</summary>
     public RecordedPathFollower.Steer? Follow(double e, double n, double headingRad, double wheelbase, double maxSteerDegrees)
     {
+        FollowCallCount++;
         if (_current.Follow(e, n, headingRad, wheelbase, maxSteerDegrees) is { } s) return s;
         if (_onRoute) return null;
         _onRoute = true;

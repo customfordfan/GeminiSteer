@@ -220,7 +220,8 @@ internal sealed class GuidanceStep
         out bool hasGuidance, out bool hasGoal, out bool youTurnCompleted, out string? statusMessage,
         out Models.Track.Track? displayTrack, out Models.Track.Track? baseTrack,
         out IReadOnlyList<IReadOnlyList<Vec3>>? guideLines, out IReadOnlyList<Vec3>? toolPass, out int? shownLandingPass,
-        out int diagPathAnchorA, out int diagPathAnchorB, out int diagTurnPathCount, out bool diagAntiTangentGuardFired)
+        out int diagPathAnchorA, out int diagPathAnchorB, out int diagTurnPathCount, out bool diagAntiTangentGuardFired,
+        int contourLineVersion = -1, int contourStripNum = -1, bool? contourLineSameWay = null)
     {
         // ── (6) Guidance calculation ────────────────────────────────────
         steerAngle = 0;
@@ -333,7 +334,57 @@ internal sealed class GuidanceStep
             // Contour replaces the track: its line is the one shown and followed.
             displayTrack = contourDisplay;
             baseTrack = null;
-            if (contourSteer is { } cs)
+            if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
+            {
+                if (autoSteerEngaged)
+                {
+                    var contourOutcome = _passiveImplementSteerService.SolveContourGuidance(
+                        contourDisplay?.Points,
+                        contourLineVersion,
+                        contourStripNum,
+                        contourLineSameWay,
+                        isReverse);
+
+                    statusMessage = contourOutcome.StatusMessage;
+
+                    if (contourOutcome.ShouldDisengage)
+                    {
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = contourOutcome.DisengageReason
+                            ?? "AutoSteer disengaged - implement steering safety fault";
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (!contourOutcome.HasLine)
+                    {
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (contourOutcome.HasGuidance)
+                    {
+                        steerAngle = contourOutcome.SteerAngleDeg;
+                        crossTrackError = contourOutcome.WorkingPointCrossTrackM;
+                        hasGuidance = true;
+                        hasGoal = false;
+                        Volatile.Write(ref _simulatorSteerAngle, steerAngle);
+                        _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
+                        _lastCrossTrackError = crossTrackError;
+                    }
+                }
+                else if (contourDisplay?.Points is { Count: >= 2 } previewPts)
+                {
+                    if (_passiveImplementSteerService.UpdateContourFreeDrivePreview(
+                        previewPts,
+                        contourLineVersion,
+                        contourStripNum,
+                        contourLineSameWay,
+                        out double wpContourXte))
+                    {
+                        crossTrackError = wpContourXte;
+                        _autoSteerService.UpdateGuidanceResults(0, crossTrackError);
+                    }
+                }
+            }
+            else if (contourSteer is { } cs)
             {
                 crossTrackError = cs.CrossTrackError;
                 goalE = cs.GoalPoint.Easting;
@@ -350,63 +401,143 @@ internal sealed class GuidanceStep
         }
         else if (recordedPath != null)
         {
-            // A recorded route playing replaces the track, as contour does: AutoSteer steers
-            // along it (AgOpenGPS steers the module along it; here the operator engages AutoSteer).
-            var cfgRp = _configStore.Vehicle;
-            if (recordedPath.Follow(driftedEasting, driftedNorthing, headingRad, cfgRp.Wheelbase, cfgRp.MaxSteerAngle) is { } rp)
+            if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
             {
-                crossTrackError = rp.CrossTrackError;
-                goalE = rp.GoalE;
-                goalN = rp.GoalN;
-                hasGoal = !_configStore.Guidance.IsStanley;
+                // Phase 9c: Passive Implement Steering on recorded paths.
+                // Non-negotiable safety contract: never fall back to tractor-only Pure Pursuit.
                 if (autoSteerEngaged)
                 {
-                    steerAngle = rp.SteerAngleDegrees;
-                    hasGuidance = true;
-                    Volatile.Write(ref _simulatorSteerAngle, steerAngle);
-                    _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
+                    var recOutcome = _passiveImplementSteerService.SolveRecordedPathGuidance(
+                        recordedPath,
+                        isReverse);
+
+                    statusMessage = recOutcome.StatusMessage;
+
+                    if (recOutcome.ShouldDisengage)
+                    {
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = recOutcome.DisengageReason
+                            ?? "AutoSteer disengaged - implement steering safety fault";
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
+                    else if (recOutcome.HasGuidance)
+                    {
+                        steerAngle = recOutcome.SteerAngleDeg;
+                        crossTrackError = recOutcome.WorkingPointCrossTrackM;
+                        hasGuidance = true;
+                        Volatile.Write(ref _simulatorSteerAngle, steerAngle);
+                        _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
+                        _lastCrossTrackError = crossTrackError;
+                    }
+                    else
+                    {
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                    }
                 }
+                else if (_passiveImplementSteerService.UpdateRecordedPathFreeDrivePreview(recordedPath, out double wpFreeXte))
+                {
+                    crossTrackError = wpFreeXte;
+                }
+
+                hasGoal = false;
             }
-            else if (autoSteerEngaged)
+            else
             {
-                // The end of the route: nothing left ahead to steer to. AutoSteer off with the
-                // reason, as past the end of an open curve (AgOpenGPS stops playback there).
-                autoSteerEngaged = false;
-                autoSteerDisengaged = true;
-                disengageReason = GpsPipelineService.RecordedPathEndReason;
-                _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                // A recorded route playing replaces the track, as contour does: AutoSteer steers
+                // along it (AgOpenGPS steers the module along it; here the operator engages AutoSteer).
+                var cfgRp = _configStore.Vehicle;
+                if (recordedPath.Follow(driftedEasting, driftedNorthing, headingRad, cfgRp.Wheelbase, cfgRp.MaxSteerAngle) is { } rp)
+                {
+                    crossTrackError = rp.CrossTrackError;
+                    goalE = rp.GoalE;
+                    goalN = rp.GoalN;
+                    hasGoal = !_configStore.Guidance.IsStanley;
+                    if (autoSteerEngaged)
+                    {
+                        steerAngle = rp.SteerAngleDegrees;
+                        hasGuidance = true;
+                        Volatile.Write(ref _simulatorSteerAngle, steerAngle);
+                        _autoSteerService.UpdateGuidanceResults(steerAngle, crossTrackError);
+                    }
+                }
+                else if (autoSteerEngaged)
+                {
+                    // The end of the route: nothing left ahead to steer to. AutoSteer off with the
+                    // reason, as past the end of an open curve (AgOpenGPS stops playback there).
+                    autoSteerEngaged = false;
+                    autoSteerDisengaged = true;
+                    disengageReason = GpsPipelineService.RecordedPathEndReason;
+                    _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
+                }
             }
         }
         else if (autoSteerEngaged && hasTrack)
         {
             if (isYouTurnTriggered && youTurnPath != null && youTurnPath.Count > 0)
             {
-                // YouTurn guidance — steer along turn path
-                // Use drifted local coordinates (not pos which has raw E=0,N=0)
-                var ytPos = pos with { Easting = driftedEasting, Northing = driftedNorthing };
-                var ytResult = CalculateYouTurnGuidance(ytPos, youTurnPath, isReverse);
-                if (ytResult != null)
+                if (_configStore.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null)
                 {
-                    steerAngle = ytResult.Value.steerAngle;
-                    crossTrackError = ytResult.Value.xte;
-                    goalE = ytResult.Value.goalE;
-                    goalN = ytResult.Value.goalN;
-                    youTurnCompleted = ytResult.Value.turnComplete;
-                    hasGuidance = !youTurnCompleted;
-                    if (youTurnCompleted && uTurn.IsExecuting)
+                    // Phase 9b: Passive Implement Steering along U-turns and S-turns.
+                    // Non-negotiable safety contract: never fall back to tractor-only Pure Pursuit / Stanley.
+                    var turnOutcome = _passiveImplementSteerService.SolveTurnGuidance(
+                        youTurnPath,
+                        isReverse,
+                        out bool implTurnCompleted);
+
+                    statusMessage = turnOutcome.StatusMessage;
+
+                    if (turnOutcome.ShouldDisengage)
                     {
-                        // Guidance ran off the end of the path before the state machine's
-                        // own checks fired. Complete the turn here (AgOpenGPS does the same
-                        // from its U-turn guidance) so the next cycle follows the new pass
-                        // instead of sitting in a turn with no steering (#163).
-                        var completion = uTurn.CompleteFromGuidance(in tickCtx, _guidanceWorking);
-                        if (youTurnTickEffects == null) youTurnTickEffects = completion;
-                        else youTurnTickEffects.TurnCompleted |= completion.TurnCompleted;
+                        autoSteerEngaged = false;
+                        autoSteerDisengaged = true;
+                        disengageReason = turnOutcome.DisengageReason
+                            ?? "AutoSteer disengaged - implement steering safety fault";
+                        _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
                     }
-                    diagPathAnchorA = ytResult.Value.pointA;
-                    diagPathAnchorB = ytResult.Value.pointB;
-                    diagTurnPathCount = ytResult.Value.pathPointCount;
-                    diagAntiTangentGuardFired = ytResult.Value.antiTangentGuardFired;
+                    else
+                    {
+                        steerAngle = turnOutcome.SteerAngleDeg;
+                        crossTrackError = turnOutcome.WorkingPointCrossTrackM;
+                        youTurnCompleted = implTurnCompleted;
+                        hasGuidance = turnOutcome.HasGuidance && !youTurnCompleted;
+                        if (youTurnCompleted && uTurn.IsExecuting)
+                        {
+                            var completion = uTurn.CompleteFromGuidance(in tickCtx, _guidanceWorking);
+                            if (youTurnTickEffects == null) youTurnTickEffects = completion;
+                            else youTurnTickEffects.TurnCompleted |= completion.TurnCompleted;
+                        }
+                    }
+                }
+                else
+                {
+                    // YouTurn guidance — steer along turn path
+                    // Use drifted local coordinates (not pos which has raw E=0,N=0)
+                    var ytPos = pos with { Easting = driftedEasting, Northing = driftedNorthing };
+                    var ytResult = CalculateYouTurnGuidance(ytPos, youTurnPath, isReverse);
+                    if (ytResult != null)
+                    {
+                        steerAngle = ytResult.Value.steerAngle;
+                        crossTrackError = ytResult.Value.xte;
+                        goalE = ytResult.Value.goalE;
+                        goalN = ytResult.Value.goalN;
+                        youTurnCompleted = ytResult.Value.turnComplete;
+                        hasGuidance = !youTurnCompleted;
+                        if (youTurnCompleted && uTurn.IsExecuting)
+                        {
+                            // Guidance ran off the end of the path before the state machine's
+                            // own checks fired. Complete the turn here (AgOpenGPS does the same
+                            // from its U-turn guidance) so the next cycle follows the new pass
+                            // instead of sitting in a turn with no steering (#163).
+                            var completion = uTurn.CompleteFromGuidance(in tickCtx, _guidanceWorking);
+                            if (youTurnTickEffects == null) youTurnTickEffects = completion;
+                            else youTurnTickEffects.TurnCompleted |= completion.TurnCompleted;
+                        }
+                        diagPathAnchorA = ytResult.Value.pointA;
+                        diagPathAnchorB = ytResult.Value.pointB;
+                        diagTurnPathCount = ytResult.Value.pathPointCount;
+                        diagAntiTangentGuardFired = ytResult.Value.antiTangentGuardFired;
+                    }
                 }
             }
             else
@@ -520,7 +651,7 @@ internal sealed class GuidanceStep
                 _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
             }
         }
-        if (!contourOn && !autoSteerEngaged && hasTrack && !noPassOffset)
+        if (!contourOn && recordedPath == null && !autoSteerEngaged && hasTrack && !noPassOffset)
         {
             // Display-only: auto-detect nearest pass and update visualization.
             // Phase D D3: write the detected pass directly into the cycle's

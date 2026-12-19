@@ -321,11 +321,16 @@ public class Phase8LineIntegrationTests
     //    Through REAL GpsPipelineService + ImplementReceiverService + NMEA
     // =========================================================================
 
+    [TestCase(ImplementLinkageType.FrontMounted, 10)]
     [TestCase(ImplementLinkageType.FrontMounted, 20)]
+    [TestCase(ImplementLinkageType.FrontMounted, 50)]
+    [TestCase(ImplementLinkageType.RearMounted, 10)]
     [TestCase(ImplementLinkageType.RearMounted, 20)]
+    [TestCase(ImplementLinkageType.RearMounted, 50)]
     [TestCase(ImplementLinkageType.Trailing, 10)]
     [TestCase(ImplementLinkageType.Trailing, 20)]
     [TestCase(ImplementLinkageType.Trailing, 50)]
+    [TestCase(ImplementLinkageType.TowBetweenTractor, 10)]
     [TestCase(ImplementLinkageType.TowBetweenTractor, 20)]
     [TestCase(ImplementLinkageType.TowBetweenTractor, 50)]
     public void GateA_Straight8DegSideHill4PercentDownhillAt12Mph_RealPipelineAndNmea_WorkingPointP95Within5CmAndBeatsTractorOnly(
@@ -378,11 +383,16 @@ public class Phase8LineIntegrationTests
     //    (P95 <= 10.0 cm, Curve Entry/Exit Peak <= 15.0 cm)
     // =========================================================================
 
+    [TestCase(ImplementLinkageType.FrontMounted, 10)]
     [TestCase(ImplementLinkageType.FrontMounted, 20)]
+    [TestCase(ImplementLinkageType.FrontMounted, 50)]
+    [TestCase(ImplementLinkageType.RearMounted, 10)]
     [TestCase(ImplementLinkageType.RearMounted, 20)]
+    [TestCase(ImplementLinkageType.RearMounted, 50)]
     [TestCase(ImplementLinkageType.Trailing, 10)]
     [TestCase(ImplementLinkageType.Trailing, 20)]
     [TestCase(ImplementLinkageType.Trailing, 50)]
+    [TestCase(ImplementLinkageType.TowBetweenTractor, 10)]
     [TestCase(ImplementLinkageType.TowBetweenTractor, 20)]
     [TestCase(ImplementLinkageType.TowBetweenTractor, 50)]
     public void GateB_TerraceCurveR40m_8DegSideHill4PercentDownhillAt12Mph_RealPipeline_Meets10CmP95And15CmEntryExitGate(
@@ -597,7 +607,8 @@ public class Phase8LineIntegrationTests
             useRealNmeaDatagrams: false,
             receiverSourceOverride: ImplementReceiverSourceMode.Gps2Port);
 
-        Assert.That(withRx.Disengaged, Is.False);
+        Assert.That(withRx.Disengaged, Is.False,
+            $"[{linkage} withRx] Unexpected disengage: {withRx.DisengageReason}");
         Assert.That(withRx.P95WorkingPointErrorM, Is.LessThanOrEqualTo(0.050));
     }
 
@@ -647,7 +658,8 @@ public class Phase8LineIntegrationTests
             rig.ImplementReceiver.PushSimulatedFix(unrolledImplFix);
             PushTractorSimulatedFix(rig, tFix);
 
-            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True);
+            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                $"Unexpected disengage at step {step}: {rig.LastResult.DisengageReason}");
             cmdSteer = rig.Pipeline.SimulatorSteerAngle;
             if (step >= 120)
             {
@@ -692,7 +704,8 @@ public class Phase8LineIntegrationTests
             rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
             PushTractorSimulatedFix(rig, tFix);
 
-            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True);
+            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                $"Unexpected disengage at step {step}: {rig.LastResult.DisengageReason}");
             cmdSteer = rig.Pipeline.SimulatorSteerAngle;
             if (step >= 100)
             {
@@ -767,11 +780,15 @@ public class Phase8LineIntegrationTests
             cmdSteer = outcome.SteerAngleDeg;
         }
 
-        // Pre-generate 300 steady-state fixes so simulator fixture calls are outside the measured block
-        const int measuredSteps = 300;
-        var tFixes = new SimulatedReceiverFix[measuredSteps];
-        var iFixes = new SimulatedReceiverFix[measuredSteps];
-        for (int i = 0; i < measuredSteps; i++)
+        // Pre-generate 350 continuous steady-state fixes (300 warmup + 50 measured)
+        // so simulator fixture calls and backwards cell crossings are outside the measured block.
+        const int warmupFixCount = 300;
+        const int measuredFixCount = 50;
+        const int totalFixCount = warmupFixCount + measuredFixCount;
+        var tFixes = new SimulatedReceiverFix[totalFixCount];
+        var iFixes = new SimulatedReceiverFix[totalFixCount];
+        var positions = new Position[totalFixCount];
+        for (int i = 0; i < totalFixCount; i++)
         {
             var ts = terrain.GetSlopeAt(chain.State.TractorE, chain.State.TractorN, chain.State.TractorHeadingRad);
             var islp = terrain.GetSlopeAt(chain.State.ImplementAxleE, chain.State.ImplementAxleN, chain.State.ImplementHeadingRad);
@@ -779,22 +796,7 @@ public class Phase8LineIntegrationTests
             var (tf, imf) = sim.GenerateFixes(chain, terrain);
             tFixes[i] = tf;
             iFixes[i] = imf!.Value;
-        }
-
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-
-        for (int i = 0; i < measuredSteps; i++)
-        {
-            var tf = tFixes[i];
-            rig.ImplementReceiver.PushSimulatedFix(iFixes[i]);
-            reusableGpsData.UtcEpochMs = tf.UtcEpochMs;
-            reusableGpsData.ImuRoll = tf.RollRad * RadToDeg;
-            reusableGpsData.ImuPitch = tf.PitchRad * RadToDeg;
-
-            var pos = new Position
+            positions[i] = new Position
             {
                 Easting = tf.Easting,
                 Northing = tf.Northing,
@@ -802,10 +804,20 @@ public class Phase8LineIntegrationTests
                 Heading = tf.HeadingRad * RadToDeg,
                 Speed = tf.SpeedMs
             };
+        }
+
+        // Warm up on passNumber=1 so the offset preview cache and JIT Tier-1 paths are already populated
+        for (int i = 0; i < warmupFixCount; i++)
+        {
+            var tf = tFixes[i];
+            rig.ImplementReceiver.PushSimulatedFix(iFixes[i]);
+            reusableGpsData.UtcEpochMs = tf.UtcEpochMs;
+            reusableGpsData.ImuRoll = tf.RollRad * RadToDeg;
+            reusableGpsData.ImuPitch = tf.PitchRad * RadToDeg;
 
             rig.PassiveSteer.UpdateCycle(
                 reusableGpsData,
-                pos,
+                positions[i],
                 rig.Plane,
                 tf.Easting,
                 tf.Northing,
@@ -818,7 +830,7 @@ public class Phase8LineIntegrationTests
 
             var outcome = rig.PassiveSteer.SolveLineGuidance(
                 abTrack,
-                passNumber: 1, // non-zero pass to prove offset preview cache allocates 0 bytes!
+                passNumber: 1,
                 nudgeOffset: 0.15,
                 isHeadingSameWay: true,
                 isReverse: false,
@@ -826,26 +838,21 @@ public class Phase8LineIntegrationTests
             _ = outcome.SteerAngleDeg;
         }
 
-        // First call on passNumber=1 built the cached preview once; measure pure steady-state on passNumber=1:
-        allocBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 50; i++)
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = warmupFixCount; i < totalFixCount; i++)
         {
-            var tf = tFixes[i] with { UtcEpochMs = tFixes[^1].UtcEpochMs + (i + 1) * 20L };
-            var imf = iFixes[i] with { UtcEpochMs = tf.UtcEpochMs };
-            rig.ImplementReceiver.PushSimulatedFix(imf);
+            var tf = tFixes[i];
+            rig.ImplementReceiver.PushSimulatedFix(iFixes[i]);
             reusableGpsData.UtcEpochMs = tf.UtcEpochMs;
-            var pos = new Position
-            {
-                Easting = tf.Easting,
-                Northing = tf.Northing,
-                Altitude = tf.AltitudeM,
-                Heading = tf.HeadingRad * RadToDeg,
-                Speed = tf.SpeedMs
-            };
+            reusableGpsData.ImuRoll = tf.RollRad * RadToDeg;
+            reusableGpsData.ImuPitch = tf.PitchRad * RadToDeg;
 
             rig.PassiveSteer.UpdateCycle(
                 reusableGpsData,
-                pos,
+                positions[i],
                 rig.Plane,
                 tf.Easting,
                 tf.Northing,
@@ -940,7 +947,8 @@ public class Phase8LineIntegrationTests
             var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
             rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
             PushTractorSimulatedFix(rig, tFix);
-            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True);
+            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                $"Unexpected disengage at step {i}: {rig.LastResult.DisengageReason}");
         }
 
         // Drop 3 implement fixes (100 ms, 200 ms, 300 ms): must bridge safely without disengaging!
@@ -1114,17 +1122,13 @@ public class Phase8LineIntegrationTests
             rateHz: 10);
 
         rig.Store.Tool.MaxWorkingPointErrorM = 1.20;
-        rig.EngageOnTrack(BuildNorthAbTrack());
+        SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
 
-        // Place rig 2.4 m off the active AB line (> 1.20 m MaxWorkingPointErrorM)
-        var chain = new SlidingKinematicChain(rig.PassiveSteer.ChainConfig);
-        chain.Reset(2.40, 5.0, 0.0);
-        var sim = new MultiRateReceiverSimulator(rig.PassiveSteer.ChainConfig, updateRateHz: 10);
-
+        // Inject a sudden 2.4 m runaway working-point excursion off the active AB line (> 1.20 m MaxWorkingPointErrorM)
         chain.Step(0.10, 0.0, 3.5, GroundSlope.Flat, GroundSlope.Flat);
         var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
-        rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
-        PushTractorSimulatedFix(rig, tFix);
+        rig.ImplementReceiver.PushSimulatedFix(iFix!.Value with { Easting = iFix.Value.Easting + 2.40 });
+        PushTractorSimulatedFix(rig, tFix with { Easting = tFix.Easting + 2.40 });
 
         AssertImmediateSafetyDisengageWithZeroFallback(
             rig,
@@ -1164,12 +1168,16 @@ public class Phase8LineIntegrationTests
 
         SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
 
-        // 1. Drive into headland zone (N = 78 m is inside outer boundary -10..90, outside headland 0..70)
+        // 1. Drive into headland zone (N = 78..82 m is inside outer boundary -10..90, outside headland 0..70)
+        //    Feed several fixes after entering so the EKF tracks the implement working point past N = 70.
         chain.Reset(0.0, 82.0, 0.0);
-        chain.Step(0.10, 0.0, 3.5, GroundSlope.Flat, GroundSlope.Flat);
-        var (tFixHl, iFixHl) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
-        rig.ImplementReceiver.PushSimulatedFix(iFixHl!.Value);
-        PushTractorSimulatedFix(rig, tFixHl);
+        for (int i = 0; i < 12; i++)
+        {
+            chain.Step(0.10, 0.0, 3.5, GroundSlope.Flat, GroundSlope.Flat);
+            var (tFixHl, iFixHl) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+            rig.ImplementReceiver.PushSimulatedFix(iFixHl!.Value);
+            PushTractorSimulatedFix(rig, tFixHl);
+        }
 
         Assert.That(rig.LastResult.HydLiftState, Is.EqualTo(2), "Implement in headland must command hydraulic lift UP (2)");
 
@@ -1184,17 +1192,211 @@ public class Phase8LineIntegrationTests
         Assert.That(rig.Udp.LastMachinePgn, Is.Not.Null);
         Assert.That(rig.Udp.LastMachinePgn![9], Is.EqualTo(1), "PGN 239 byte 9 GeoStop must be 1 when out of bounds");
 
-        // 3. Real-hardware max steer speed limit kickout (SimulatorEnabled = false, speed = 30 m/s = 108 km/h > MaxSteerSpeed)
-        rig.Pipeline.SetSimulatorEnabled(false);
-        rig.Store.AutoSteer.MaxSteerSpeed = 25.0; // 25 km/h max
-        chain.Reset(0.0, 20.0, 0.0);
-        chain.Step(0.10, 0.0, 10.0, GroundSlope.Flat, GroundSlope.Flat); // 36 km/h > 25 km/h
-        var (tFixFast, iFixFast) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
-        rig.ImplementReceiver.PushSimulatedFix(iFixFast!.Value);
-        PushTractorSimulatedFix(rig, tFixFast);
+        // 3. Real-hardware max steer speed limit kickout (fresh engaged rig so step 2's boundary jump cannot pre-disengage)
+        using var speedRig = new FullPipelineRig(
+            ImplementLinkageType.Trailing,
+            passiveSteerEnabled: true,
+            dedicatedImplementRoll: true,
+            receiverSource: ImplementReceiverSourceMode.Gps2Port,
+            rateHz: 10);
+        SeedHealthyEngagedTrailingRig(speedRig, out var speedChain, out var speedSim);
+        speedRig.Pipeline.SetSimulatorEnabled(false);
+        speedRig.Store.AutoSteer.MaxSteerSpeed = 25.0; // 25 km/h max
+        speedChain.Step(0.10, 0.0, 10.0, GroundSlope.Flat, GroundSlope.Flat); // 36 km/h > 25 km/h
+        var (tFixFast, iFixFast) = speedSim.GenerateFixes(speedChain, FlatTerrainSurface.Instance);
+        speedRig.ImplementReceiver.PushSimulatedFix(iFixFast!.Value);
+        PushTractorSimulatedFix(speedRig, tFixFast);
 
-        Assert.That(rig.LastResult.AutoSteerDisengagedThisCycle, Is.True);
+        Assert.That(speedRig.LastResult.AutoSteerDisengagedThisCycle, Is.True,
+            $"Expected speed-limit disengage; IsEngaged={speedRig.LastResult.IsAutoSteerEngaged}, reason={speedRig.LastResult.DisengageReason}");
+        Assert.That(speedRig.LastResult.IsAutoSteerEngaged, Is.False);
+        Assert.That(speedRig.LastResult.DisengageReason, Does.Contain("maximum steering speed"));
+    }
+
+    [Test]
+    public void SafetyStop_ReverseWhileEngaged_DisengagesImmediatelyWithZeroFallback()
+    {
+        using var rig = new FullPipelineRig(
+            ImplementLinkageType.Trailing,
+            passiveSteerEnabled: true,
+            dedicatedImplementRoll: true,
+            receiverSource: ImplementReceiverSourceMode.Gps2Port,
+            rateHz: 10);
+
+        SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
+
+        // Drive backwards (South: N decreasing while dual-antenna heading stays 0° North)
+        // so GpsHeadingFusionService latches IsReverse = true.
+        bool disengaged = false;
+        for (int step = 0; step < 20; step++)
+        {
+            chain.Step(0.10, 0.0, -1.5, GroundSlope.Flat, GroundSlope.Flat);
+            var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+            rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
+            PushTractorSimulatedFix(rig, tFix);
+
+            if (rig.LastResult.AutoSteerDisengagedThisCycle)
+            {
+                disengaged = true;
+                break;
+            }
+        }
+
+        Assert.That(disengaged, Is.True, "Reversing while engaged must disengage passive implement steering");
+        AssertImmediateSafetyDisengageWithZeroFallback(
+            rig,
+            PassiveImplementSteerService.ReverseNotSupportedReason);
+    }
+
+    [Test]
+    public void SafetyStop_PastEndOfFiniteCurveWithoutYouTurn_DisengagesImmediatelyWithZeroFallback()
+    {
+        using var rig = new FullPipelineRig(
+            ImplementLinkageType.Trailing,
+            passiveSteerEnabled: true,
+            dedicatedImplementRoll: true,
+            receiverSource: ImplementReceiverSourceMode.Gps2Port,
+            rateHz: 10);
+
+        // Build a short open curve (IsClosed = false, IsRow = false) with no U-turn enabled.
+        // Note: PassiveImplementSteerService extends open curves by CurveProcessing.DefaultExtension (200 m),
+        // so we drive straight past the 200 m tangent extension into the end of the line.
+        var (curveTrack, _) = BuildTerraceCurveTrack(straightLeadM: 10.0, radiusM: 50.0, arcAngleDeg: 10.0, straightExitM: 10.0);
+        rig.EngageOnTrack(curveTrack);
+
+        var chain = new SlidingKinematicChain(rig.PassiveSteer.ChainConfig);
+        chain.Reset(0.0, 2.0, 0.0);
+        var sim = new MultiRateReceiverSimulator(rig.PassiveSteer.ChainConfig, updateRateHz: 10);
+
+        double cmdSteer = 0.0;
+        bool disengaged = false;
+        // Total curve length ~29 m + 200 m extension = ~229 m; at 5.36 m/s that's ~43 s (430 steps @ 10 Hz).
+        for (int step = 0; step < 520; step++)
+        {
+            chain.Step(0.10, cmdSteer, Speed12MphMs, GroundSlope.Flat, GroundSlope.Flat);
+            var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+            rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
+            PushTractorSimulatedFix(rig, tFix);
+
+            if (rig.LastResult.AutoSteerDisengagedThisCycle)
+            {
+                disengaged = true;
+                break;
+            }
+            cmdSteer = rig.Pipeline.SimulatorSteerAngle;
+        }
+
+        Assert.That(disengaged, Is.True, "Driving past the end of a finite open curve without a U-turn must disengage");
+        AssertImmediateSafetyDisengageWithZeroFallback(
+            rig,
+            GpsPipelineService.PastEndOfCurveReason);
+    }
+
+    [Test]
+    public void ExistingGuards_InnerBoundaryObstacle_TriggersOutOfBoundsAndGeoStop()
+    {
+        using var rig = new FullPipelineRig(
+            ImplementLinkageType.Trailing,
+            passiveSteerEnabled: true,
+            dedicatedImplementRoll: true,
+            receiverSource: ImplementReceiverSourceMode.Gps2Port,
+            rateHz: 10);
+
+        var boundary = new Boundary
+        {
+            OuterBoundary = new BoundaryPolygon
+            {
+                Points = new List<BoundaryPoint>
+                {
+                    new(-50, -10, 0), new(50, -10, 0), new(50, 90, 0), new(-50, 90, 0)
+                }
+            },
+            InnerBoundaries = new List<BoundaryPolygon>
+            {
+                new()
+                {
+                    IsDriveThrough = false,
+                    Points = new List<BoundaryPoint>
+                    {
+                        new(-10, 15, 0), new(10, 15, 0), new(10, 35, 0), new(-10, 35, 0)
+                    }
+                }
+            }
+        };
+        rig.Pipeline.SetBoundary(boundary);
+        rig.Pipeline.SetHasActiveField(true);
+
+        SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
+        Assert.That(rig.LastResult.IsOutOfBounds, Is.False);
+
+        // Drive smoothly from N ≈ 4 m into the inner obstacle polygon (N = 15..35 m)
+        double cmdSteer = 0.0;
+        bool enteredObstacle = false;
+        for (int step = 0; step < 60; step++)
+        {
+            chain.Step(0.10, cmdSteer, 4.0, GroundSlope.Flat, GroundSlope.Flat);
+            var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+            rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
+            PushTractorSimulatedFix(rig, tFix);
+
+            if (rig.LastResult.IsOutOfBounds)
+            {
+                enteredObstacle = true;
+                break;
+            }
+            cmdSteer = rig.Pipeline.SimulatorSteerAngle;
+        }
+
+        Assert.That(enteredObstacle, Is.True, "Entering a non-drive-through inner boundary obstacle must flag IsOutOfBounds");
+        Assert.That(rig.Udp.LastMachinePgn, Is.Not.Null);
+        Assert.That(rig.Udp.LastMachinePgn![9], Is.EqualTo(1), "PGN 239 byte 9 GeoStop must be 1 inside an inner boundary obstacle");
+        Assert.That(rig.SpyTrackGuidance.CallCount, Is.EqualTo(0),
+            "Passive implement steering must never fall back to tractor-only TrackGuidanceService");
+    }
+
+    [Test]
+    public void ExistingGuards_DeadmanControlLoss_DisengagesCleanlyAndResetsMpc()
+    {
+        using var rig = new FullPipelineRig(
+            ImplementLinkageType.Trailing,
+            passiveSteerEnabled: true,
+            dedicatedImplementRoll: true,
+            receiverSource: ImplementReceiverSourceMode.Gps2Port,
+            rateHz: 10);
+
+        SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
+
+        // Simulate deadman / operator disengage
+        rig.Pipeline.SetAutoSteerEngaged(false);
+        rig.AutoSteerService.Disengage();
+
+        chain.Step(0.10, 0.0, 4.0, GroundSlope.Flat, GroundSlope.Flat);
+        var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+        rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
+        PushTractorSimulatedFix(rig, tFix);
+
         Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.False);
+        Assert.That(rig.AutoSteerService.IsEngaged, Is.False);
+        Assert.That(rig.Udp.LastAutoSteerPgn, Is.Not.Null);
+        Assert.That(rig.Udp.LastAutoSteerPgn![7] & 0x01, Is.EqualTo(0),
+            "PGN 254 engage bit 0 must be 0 after deadman / control-loss disengage");
+        Assert.That(rig.SpyTrackGuidance.CallCount, Is.EqualTo(0));
+
+        // Verify clean MPC reset and re-engagement
+        rig.EngageOnTrack(BuildNorthAbTrack());
+        double cmdSteer = 0.0;
+        for (int i = 0; i < 5; i++)
+        {
+            chain.Step(0.10, cmdSteer, 4.0, GroundSlope.Flat, GroundSlope.Flat);
+            var (tFix2, iFix2) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+            rig.ImplementReceiver.PushSimulatedFix(iFix2!.Value);
+            PushTractorSimulatedFix(rig, tFix2);
+
+            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                $"Expected clean re-engagement after deadman reset (step {i}): {rig.LastResult.DisengageReason}");
+            cmdSteer = rig.Pipeline.SimulatorSteerAngle;
+        }
+        Assert.That(rig.SpyTrackGuidance.CallCount, Is.EqualTo(0));
     }
 
     // =========================================================================
@@ -1390,7 +1592,10 @@ public class Phase8LineIntegrationTests
         {
             var tSlope = terrain.GetSlopeAt(chain.State.TractorE, chain.State.TractorN, chain.State.TractorHeadingRad);
             var iSlope = terrain.GetSlopeAt(chain.State.ImplementAxleE, chain.State.ImplementAxleN, chain.State.ImplementHeadingRad);
-            chain.Step(dt, cmdSteer, speedMs, tSlope, iSlope);
+            GroundSlope? tankSlope = linkage == ImplementLinkageType.TowBetweenTractor
+                ? terrain.GetSlopeAt(chain.State.TankAxleE, chain.State.TankAxleN, chain.State.TankHeadingRad)
+                : null;
+            chain.Step(dt, cmdSteer, speedMs, tSlope, iSlope, tankSlope);
 
             var (tFix, iFix) = sim.GenerateFixes(chain, terrain);
             int todMs = 36_000_000 + step * stepMs;
@@ -1422,7 +1627,7 @@ public class Phase8LineIntegrationTests
             if (!res.IsAutoSteerEngaged || res.AutoSteerDisengagedThisCycle)
             {
                 disengaged = true;
-                disengageReason = res.DisengageReason;
+                disengageReason = $"{res.DisengageReason} [step={step}, wpErr={rig.PassiveSteer.GetTelemetrySnapshot().WorkingPointErrorM:F3}, trErr={rig.PassiveSteer.GetTelemetrySnapshot().TractorCrossTrackM:F3}, hJ={rig.PassiveSteer.GetTelemetrySnapshot().HitchJointAngleDeg:F1}, cmd={cmdSteer:F1}, trueWp=({chain.State.WorkingPointE:F2},{chain.State.WorkingPointN:F2}), trueTr=({chain.State.TractorE:F2},{chain.State.TractorN:F2})]";
                 break;
             }
 
@@ -1472,7 +1677,8 @@ public class Phase8LineIntegrationTests
             var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
             rig.ImplementReceiver.PushSimulatedFix(iFix!.Value);
             PushTractorSimulatedFix(rig, tFix);
-            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True);
+            Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                $"Unexpected disengage at step {i}: {rig.LastResult.DisengageReason}");
         }
         rig.SpyTrackGuidance.ResetCount();
     }
@@ -1516,7 +1722,8 @@ public class Phase8LineIntegrationTests
             DifferentialAge = 0.4,
             ImuRoll = rollValid ? tFix.RollRad * RadToDeg : 0.0,
             ImuPitch = rollValid ? tFix.PitchRad * RadToDeg : 0.0,
-            ImuValid = rollValid,
+            // Match real DecodePaogi: dual-antenna $PAOGI leaves ImuValid = false (ImuHeading/ImuYawRate unused)
+            ImuValid = false,
             HasDualHeading = true,
             RollValid = rollValid,
             SentenceType = GpsSentenceType.Paogi,
@@ -1552,6 +1759,7 @@ public class Phase8LineIntegrationTests
     {
         Name = "AB North",
         Type = TrackType.ABLine,
+        NoPassOffset = true,
         IsActive = true,
         IsVisible = true,
         Points = new List<Vec3>
@@ -1604,6 +1812,7 @@ public class Phase8LineIntegrationTests
         {
             Name = "Terrace Curve R40",
             Type = TrackType.Curve,
+            NoPassOffset = true,
             IsActive = true,
             IsVisible = true,
             IsClosed = false,

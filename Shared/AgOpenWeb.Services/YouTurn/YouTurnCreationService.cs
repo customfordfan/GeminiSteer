@@ -154,6 +154,11 @@ namespace AgOpenWeb.Services.YouTurn
                 return CreateKStyleTurnCurve(input, turnOffset);
             }
 
+            if (input.PreferFenceSafeSTurn && Math.Abs(turnOffset) > 0.1 && Math.Abs(turnOffset) < input.TurnRadius * 2.0 - 0.05)
+            {
+                return CreateCurveFenceSafeSTurn(input, turnOffset);
+            }
+
             // SagittaStyle (default, and the fallback for any retired/unknown style).
             // The sagitta arc itself only spans rows up to 2× the turn radius; wider
             // rows are handled inside CreateCurveSagittaTurn, which delegates to the
@@ -161,6 +166,94 @@ namespace AgOpenWeb.Services.YouTurn
             // Dubins is kept ONLY as that internal wide-turn fallback — it is no longer
             // a selectable style, because its shortest-path solution loops on close rows.
             return CreateCurveSagittaTurn(input, turnOffset, keyhole: input.TurnType == YouTurnType.KeyholeStyle);
+        }
+
+        private bool CreateCurveFenceSafeSTurn(YouTurnCreationInput input, double turnOffset)
+        {
+            if (input.MakeUTurnCounter < 4)
+            {
+                youTurnPhase = 0;
+                return true;
+            }
+
+            if (input.TrackMode == 64 || input.TrackMode == 32)
+            {
+                youTurnPhase = 11;
+                return false;
+            }
+
+            double lateral = Math.Abs(turnOffset);
+            if (lateral <= 0.1 || lateral >= input.TurnRadius * 2.0 - 0.05)
+            {
+                return false;
+            }
+
+            if (!FindCurveTurnPoint(input, false))
+            {
+                FailCreate("no crossing of the turn line ahead");
+                return false;
+            }
+
+            inClosestTurnPt = new TurnClosePoint(closestTurnPt);
+            ytList?.Clear();
+
+            int count = input.IsHeadingSameWay ? -1 : 1;
+            int curveIndex = inClosestTurnPt.CurveIndex;
+            bool isTurningRight = !input.ArcTurnLeft;
+
+            isOutOfBounds = true;
+            int stopIfWayOut = 0;
+            double head = 0;
+
+            while (isOutOfBounds)
+            {
+                stopIfWayOut++;
+                isOutOfBounds = false;
+
+                ytList.Clear();
+                curveIndex += count;
+
+                if (stopIfWayOut == 300 || curveIndex < 1 || curveIndex > (input.GuidancePoints.Count - 2))
+                {
+                    FailCreate("fence-safe S-turn fitted nowhere along the pass");
+                    return false;
+                }
+
+                Vec3 currentPos = input.GuidancePoints[curveIndex];
+                if (!input.IsHeadingSameWay) currentPos.Heading += Math.PI;
+                if (currentPos.Heading >= TWO_PI) currentPos.Heading -= TWO_PI;
+                head = currentPos.Heading;
+
+                ytList = SagittaTurnGeometry.BuildFenceSafeSTurn(currentPos, head, isTurningRight, input.TurnRadius, lateral);
+                if (ytList.Count == 0)
+                {
+                    FailCreate("the fence-safe S-turn has no points");
+                    return false;
+                }
+
+                isOutOfBounds = OutsideTurnLineBy(input, ytList) > 0;
+            }
+            inClosestTurnPt.CurveIndex = curveIndex;
+
+            int cnt = ytList.Count;
+            for (int i = 1; i < cnt - 2; i++)
+            {
+                if (DistanceSquared(ytList[i], ytList[i + 1]) < pointSpacing)
+                {
+                    ytList.RemoveAt(i + 1);
+                    i--;
+                    cnt = ytList.Count;
+                }
+            }
+
+            ytList = MoveTurnInsideTurnLine(input, ytList, head, false, false);
+            if (ytList.Count == 0)
+            {
+                FailCreate("the fence-safe S-turn could not be moved inside the turn line");
+                return false;
+            }
+
+            return CompleteCurveTurn(input);
         }
 
         private bool CreateCurveOmegaTurn(YouTurnCreationInput input, double turnOffset)
@@ -492,7 +585,22 @@ namespace AgOpenWeb.Services.YouTurn
                     isOutOfBounds = false;
                     isOutSameCurve = false;
                     arcStart = null;
-                    return CreateCurveOmegaTurn(input, turnOffset);
+                    if (CreateCurveOmegaTurn(input, turnOffset))
+                        return true;
+
+                    if (!input.AllowFenceSafeSTurnFallback)
+                        return false;
+
+                    // If neither Sagitta/Keyhole nor Omega fits inside the turn line beside a side fence
+                    // (passive implement steering), attempt the zero-outward-kick exit-counter-arc S-turn.
+                    ytList.Clear();
+                    ytList2.Clear();
+                    nextCurve.Clear();
+                    youTurnPhase = 0;
+                    isOutOfBounds = false;
+                    isOutSameCurve = false;
+                    arcStart = null;
+                    return CreateCurveFenceSafeSTurn(input, turnOffset);
                 }
 
                 Vec3 currentPos = input.GuidancePoints[curveIndex];

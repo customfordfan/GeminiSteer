@@ -72,6 +72,9 @@ public sealed record ImplementMpcOptions
 
     /// <summary>Options for the controller's built-in live map check fallback when no external check result is supplied.</summary>
     public LiveMapCheckOptions? InternalMapCheckOptions { get; init; }
+
+    /// <summary>Phase 9a options for implement-aware lead-in reference shaping and pass capture completion.</summary>
+    public PassLeadInOptions LeadInOptions { get; init; } = new();
 }
 
 /// <summary>

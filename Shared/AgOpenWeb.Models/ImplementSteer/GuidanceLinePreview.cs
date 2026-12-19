@@ -337,6 +337,190 @@ public sealed class GuidanceLinePreview
             bestSeg = FindNearestSegmentLocal(easting, northing, hintSegmentIndex, localWindowSegments);
         }
 
+        return FinalizeCurveProjection(bestSeg, easting, northing);
+    }
+
+    /// <summary>
+    /// Projects a world coordinate onto the path while preferring segments whose travel-oriented
+    /// heading is within <paramref name="maxHeadingDiffRad"/> of <paramref name="referenceHeadingRad"/>.
+    /// Prevents initial snapping onto an opposite-heading exit leg on tight Omega, Keyhole, or S-turns.
+    /// Zero heap allocations.
+    /// </summary>
+    public PathProjectionResult ProjectHeadingAware(
+        double easting,
+        double northing,
+        double referenceHeadingRad,
+        double maxHeadingDiffRad = 1.35)
+    {
+        if (_isInfiniteLine)
+        {
+            return Project(easting, northing);
+        }
+
+        int bestSeg = FindNearestSegmentHeadingAware(easting, northing, referenceHeadingRad, maxHeadingDiffRad);
+        return FinalizeCurveProjection(bestSeg, easting, northing);
+    }
+
+    /// <summary>
+    /// Projects a world coordinate within a restricted monotonic window around
+    /// <paramref name="hintSegmentIndex"/> so close or self-crossing U-turn/S-turn legs never
+    /// snap backward or across onto the opposite leg. Zero heap allocations.
+    /// </summary>
+    public PathProjectionResult ProjectMonotonic(
+        double easting,
+        double northing,
+        int hintSegmentIndex,
+        int backWindowSegments = 2,
+        int forwardWindowSegments = 14,
+        double? referenceHeadingRad = null,
+        double maxHeadingDiffRad = 1.65)
+    {
+        if (_isInfiniteLine)
+        {
+            return Project(easting, northing);
+        }
+
+        if (hintSegmentIndex < 0 || hintSegmentIndex >= _segmentCount)
+        {
+            return referenceHeadingRad.HasValue
+                ? ProjectHeadingAware(easting, northing, referenceHeadingRad.Value, maxHeadingDiffRad)
+                : Project(easting, northing);
+        }
+
+        int back = Math.Max(0, backWindowSegments);
+        int fwd = Math.Max(0, forwardWindowSegments);
+        double bestDistSq = double.MaxValue;
+        double bestHeadingDistSq = double.MaxValue;
+        int bestSeg = hintSegmentIndex;
+        int bestHeadingSeg = -1;
+
+        for (int offset = -back; offset <= fwd; offset++)
+        {
+            int seg = hintSegmentIndex + offset;
+            if (_isClosed)
+            {
+                seg = ((seg % _segmentCount) + _segmentCount) % _segmentCount;
+            }
+            else if (seg < 0 || seg >= _segmentCount)
+            {
+                continue;
+            }
+
+            double dSq = ChordDistanceSquared(seg, easting, northing);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                bestSeg = seg;
+            }
+
+            if (referenceHeadingRad.HasValue)
+            {
+                double segHeading = TravelChordHeading(seg);
+                double diff = Math.Abs(ImplementJointGeometry.WrapPi(segHeading - referenceHeadingRad.Value));
+                if (diff <= maxHeadingDiffRad && dSq < bestHeadingDistSq)
+                {
+                    bestHeadingDistSq = dSq;
+                    bestHeadingSeg = seg;
+                }
+            }
+        }
+
+        int chosen = bestHeadingSeg >= 0 ? bestHeadingSeg : bestSeg;
+        return FinalizeCurveProjection(chosen, easting, northing);
+    }
+
+    /// <summary>
+    /// Returns the cumulative arc-length station (m) at the start of <paramref name="segmentIndex"/>.
+    /// </summary>
+    public double GetSegmentStartStationM(int segmentIndex)
+    {
+        if (_isInfiniteLine || _segmentCount == 0)
+        {
+            return 0.0;
+        }
+
+        return _vertStationM[Math.Clamp(segmentIndex, 0, _segmentCount - 1)];
+    }
+
+    /// <summary>
+    /// Projects a world coordinate within a distance-bounded monotonic window around
+    /// <paramref name="hintSegmentIndex"/> so dense or coarse recorded paths, loops with coincident
+    /// start/end, and self-crossing routes never snap onto the wrong branch. Zero heap allocations.
+    /// </summary>
+    public PathProjectionResult ProjectMonotonicByDistance(
+        double easting,
+        double northing,
+        int hintSegmentIndex,
+        double backMeters = 2.5,
+        double forwardMeters = 12.0,
+        double? referenceHeadingRad = null,
+        double maxHeadingDiffRad = 1.65)
+    {
+        if (_isInfiniteLine)
+        {
+            return Project(easting, northing);
+        }
+
+        if (hintSegmentIndex < 0 || hintSegmentIndex >= _segmentCount)
+        {
+            return referenceHeadingRad.HasValue
+                ? ProjectHeadingAware(easting, northing, referenceHeadingRad.Value, maxHeadingDiffRad)
+                : Project(easting, northing);
+        }
+
+        double targetBack = Math.Max(0.5, backMeters);
+        double targetFwd = Math.Max(1.0, forwardMeters);
+
+        int backSegs = 0;
+        double accumBack = 0.0;
+        while (backSegs < 64 && (backSegs < 2 || accumBack < targetBack))
+        {
+            int nextSeg = hintSegmentIndex - (backSegs + 1);
+            if (!_isClosed && nextSeg < 0)
+            {
+                break;
+            }
+
+            if (_isClosed)
+            {
+                nextSeg = ((nextSeg % _segmentCount) + _segmentCount) % _segmentCount;
+            }
+
+            backSegs++;
+            accumBack += _segLengthM[nextSeg];
+        }
+
+        int fwdSegs = 0;
+        double accumFwd = 0.0;
+        while (fwdSegs < 128 && (fwdSegs < 12 || accumFwd < targetFwd))
+        {
+            int nextSeg = hintSegmentIndex + (fwdSegs + 1);
+            if (!_isClosed && nextSeg >= _segmentCount)
+            {
+                break;
+            }
+
+            if (_isClosed)
+            {
+                nextSeg = ((nextSeg % _segmentCount) + _segmentCount) % _segmentCount;
+            }
+
+            fwdSegs++;
+            accumFwd += _segLengthM[nextSeg];
+        }
+
+        return ProjectMonotonic(
+            easting,
+            northing,
+            hintSegmentIndex,
+            backSegs,
+            fwdSegs,
+            referenceHeadingRad,
+            maxHeadingDiffRad);
+    }
+
+    private PathProjectionResult FinalizeCurveProjection(int bestSeg, double easting, double northing)
+    {
         // Check open curve extension beyond start or end
         if (!_isClosed)
         {
@@ -653,6 +837,45 @@ public sealed class GuidanceLinePreview
         }
 
         return bestSeg;
+    }
+
+    private int FindNearestSegmentHeadingAware(double e, double n, double referenceHeadingRad, double maxHeadingDiffRad)
+    {
+        double bestDistSq = double.MaxValue;
+        double bestHeadingDistSq = double.MaxValue;
+        int bestSeg = 0;
+        int bestHeadingSeg = -1;
+
+        for (int i = 0; i < _segmentCount; i++)
+        {
+            double dSq = ChordDistanceSquared(i, e, n);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                bestSeg = i;
+            }
+
+            double segHeading = TravelChordHeading(i);
+            double diff = Math.Abs(ImplementJointGeometry.WrapPi(segHeading - referenceHeadingRad));
+            if (diff <= maxHeadingDiffRad && dSq < bestHeadingDistSq)
+            {
+                bestHeadingDistSq = dSq;
+                bestHeadingSeg = i;
+            }
+        }
+
+        return bestHeadingSeg >= 0 ? bestHeadingSeg : bestSeg;
+    }
+
+    private double TravelChordHeading(int segIdx)
+    {
+        int next = (segIdx + 1) % _pointCount;
+        double dx = _vertE[next] - _vertE[segIdx];
+        double dy = _vertN[next] - _vertN[segIdx];
+        double h = (dx * dx + dy * dy > 1e-10) ? Math.Atan2(dx, dy) : _vertHeadingRad[segIdx];
+        return _travelForward
+            ? ImplementJointGeometry.NormalizeAngle(h)
+            : ImplementJointGeometry.NormalizeAngle(h + Math.PI);
     }
 
     private int FindNearestSegmentLocal(double e, double n, int centerSeg, int window)

@@ -50,7 +50,7 @@ public partial class GeoJsonFieldService
     private static readonly HashSet<string> TrackKeys = new()
     {
         FieldPropertyKeys.Role, FieldPropertyKeys.Name, FieldPropertyKeys.TrackType, FieldPropertyKeys.IsClosed,
-        FieldPropertyKeys.NoPassOffset, FieldPropertyKeys.NudgeDistance, FieldPropertyKeys.IsVisible,
+        FieldPropertyKeys.NoPassOffset, FieldPropertyKeys.NudgeDistance, FieldPropertyKeys.PassWidth, FieldPropertyKeys.Nudge, FieldPropertyKeys.IsVisible,
         FieldPropertyKeys.RowSetId, FieldPropertyKeys.RowSetName, FieldPropertyKeys.RowSpacing,
         FieldPropertyKeys.SourcePassIndex, FieldPropertyKeys.RowIndexInPass,
     };
@@ -476,6 +476,12 @@ public partial class GeoJsonFieldService
             [FieldPropertyKeys.NudgeDistance] = track.IsRow ? 0.0 : track.NudgeDistance,
             [FieldPropertyKeys.IsVisible] = track.IsVisible,
         };
+        if (!track.IsRow && TrackPassPosition.IsKeptWidth(track.PassWidth))
+        {
+            props[FieldPropertyKeys.PassWidth] = track.PassWidth;
+            if (track.Nudge is double keptNudge && TrackPassPosition.IsKeptNudge(keptNudge))
+                props[FieldPropertyKeys.Nudge] = keptNudge;
+        }
         if (track.RowMeta is { } rm)
         {
             props[FieldPropertyKeys.RowSetId] = rm.RowSetId;
@@ -652,6 +658,22 @@ public partial class GeoJsonFieldService
                 GetIntProp(feature, FieldPropertyKeys.SourcePassIndex),
                 GetIntProp(feature, FieldPropertyKeys.RowIndexInPass));
         }
+        double passWidth = 0.0;
+        double? keptNudge = null;
+        if (!isRow)
+        {
+            double rawPassWidth = GetDoubleProp(feature, FieldPropertyKeys.PassWidth);
+            if (TrackPassPosition.IsKeptWidth(rawPassWidth))
+            {
+                passWidth = rawPassWidth;
+                if (HasProp(feature, FieldPropertyKeys.Nudge))
+                {
+                    double rawNudge = GetDoubleProp(feature, FieldPropertyKeys.Nudge);
+                    if (TrackPassPosition.IsKeptNudge(rawNudge))
+                        keptNudge = rawNudge;
+                }
+            }
+        }
         return new Models.Track.Track
         {
             Name = GetStringProp(feature, FieldPropertyKeys.Name) ?? string.Empty,
@@ -660,6 +682,8 @@ public partial class GeoJsonFieldService
             IsClosed = !isRow && GetBoolProp(feature, FieldPropertyKeys.IsClosed),
             NoPassOffset = isRow || GetBoolProp(feature, FieldPropertyKeys.NoPassOffset),
             NudgeDistance = isRow ? 0.0 : GetDoubleProp(feature, FieldPropertyKeys.NudgeDistance),
+            PassWidth = passWidth,
+            Nudge = keptNudge,
             IsVisible = GetBoolPropDefault(feature, FieldPropertyKeys.IsVisible, true),
             RowMeta = rowMeta,
             UnknownProperties = Unknown(feature, TrackKeys),

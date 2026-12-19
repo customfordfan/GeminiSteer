@@ -30,7 +30,9 @@ public readonly record struct ImplementMpcSolveResult(
     double SolveTimeMs,
     bool UsedTerrainMapPreview = false,
     double MapPreviewTrustWeight = 0.0,
-    MapHealthStatus MapHealth = MapHealthStatus.Unavailable);
+    MapHealthStatus MapHealth = MapHealthStatus.Unavailable,
+    PassAcquisitionPhase AcquisitionPhase = PassAcquisitionPhase.OnPass,
+    double LeadInReferenceOffsetM = 0.0);
 
 /// <summary>
 /// Phase 5–6 ("MPC on lines" &amp; "Map preview &amp; healing") Nonlinear Move-Blocked Model Predictive Controller
@@ -105,6 +107,10 @@ public sealed class ImplementLineMpcController
     private readonly double[] _nomSinPathW;
     private readonly double[] _nomCosPathW;
     private readonly double[] _nomKappaW;
+    private readonly double[] _nomRefOffsetW;
+    private readonly double[] _nomRefSlopeW;
+    private readonly double[] _nomRefOffsetT;
+    private readonly double[] _nomRefSlopeT;
     private readonly double[] _nomTractorDzDe;
     private readonly double[] _nomTractorDzDn;
     private readonly double[] _nomTankDzDe;
@@ -126,6 +132,8 @@ public sealed class ImplementLineMpcController
     private readonly double[] _upperDelta;
     private readonly double[] _deltaZ;
 
+    private readonly PassLeadInPlanner _leadInPlanner;
+    private bool _leadInInitializedForSession;
     private int _lastTractorSegHint = -1;
     private int _lastWorkingSegHint = -1;
     private Track.Track? _cachedTrackRef;
@@ -165,6 +173,11 @@ public sealed class ImplementLineMpcController
         _nomSinPathW = new double[_nSteps];
         _nomCosPathW = new double[_nSteps];
         _nomKappaW = new double[_nSteps];
+        _nomRefOffsetW = new double[_nSteps];
+        _nomRefSlopeW = new double[_nSteps];
+        _nomRefOffsetT = new double[_nSteps];
+        _nomRefSlopeT = new double[_nSteps];
+        _leadInPlanner = new PassLeadInPlanner(_config, _options.LeadInOptions);
 
         int totalSubSteps = _nSteps * SubSteps;
         _nomTractorDzDe = new double[totalSubSteps];
@@ -201,6 +214,160 @@ public sealed class ImplementLineMpcController
     public SlipCoefficients ActiveTractorSlip => _activeTractorSlip;
     public SlipCoefficients ActiveTankSlip => _activeTankSlip;
     public SlipCoefficients ActiveImplementSlip => _activeImplementSlip;
+    public PassAcquisitionPhase AcquisitionPhase => _leadInPlanner.Phase;
+    public PassLeadInPlanner LeadInPlanner => _leadInPlanner;
+    public int LastTractorSegmentHint => _lastTractorSegHint;
+
+    /// <summary>
+    /// Resets warm-start state and initializes an implement-aware lead-in reference trajectory onto
+    /// <paramref name="path"/> from the current rig pose. Returns <see langword="true"/> when lead-in
+    /// acquisition activates (off-line, angled, or articulated), or <see langword="false"/> if already on-pass.
+    /// </summary>
+    public bool BeginPassAcquisition(
+        ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview path,
+        double? maxArticulationDeg = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        Reset();
+        path.AcquireDirectionFromHeading(
+            snapshot.TractorAxleE,
+            snapshot.TractorAxleN,
+            snapshot.TractorHeadingRad);
+
+        var tractorProj0 = path.Project(snapshot.TractorAxleE, snapshot.TractorAxleN, hintSegmentIndex: -1);
+        var wpProj0 = path.Project(snapshot.WorkingPointE, snapshot.WorkingPointN, hintSegmentIndex: -1);
+        _lastTractorSegHint = tractorProj0.SegmentIndex;
+        _lastWorkingSegHint = wpProj0.SegmentIndex;
+
+        bool activated = _leadInPlanner.BeginAcquisition(
+            in snapshot,
+            tractorProj0,
+            wpProj0,
+            maxArticulationDeg ?? _options.MaxHitchArticulationDeg);
+        _leadInInitializedForSession = true;
+        return activated;
+    }
+
+    /// <summary>
+    /// Resets warm-start state and initializes monotonic heading-aware turn tracking along
+    /// <paramref name="turnPath"/> without activating <see cref="PassLeadInPlanner"/>.
+    /// </summary>
+    public void BeginTurnTracking(
+        ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview turnPath)
+    {
+        ArgumentNullException.ThrowIfNull(turnPath);
+        Reset();
+        turnPath.SetTravelDirection(forward: true, lockDirection: true);
+        _lastTractorSegHint = turnPath.ProjectHeadingAware(
+            snapshot.TractorAxleE,
+            snapshot.TractorAxleN,
+            snapshot.TractorHeadingRad).SegmentIndex;
+        _lastWorkingSegHint = turnPath.ProjectHeadingAware(
+            snapshot.WorkingPointE,
+            snapshot.WorkingPointN,
+            snapshot.WorkingPointHeadingRad).SegmentIndex;
+        _leadInInitializedForSession = true;
+    }
+
+    /// <summary>
+    /// Resets warm-start state and initializes monotonic heading-aware lead-in acquisition along a
+    /// recorded route (with optional stitched Dubins approach).
+    /// </summary>
+    public bool BeginRecordedRouteAcquisition(
+        ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview routePreview,
+        int seedSegmentIndex = 0,
+        double? maxArticulationDeg = null)
+    {
+        ArgumentNullException.ThrowIfNull(routePreview);
+        Reset();
+        routePreview.SetTravelDirection(forward: true, lockDirection: true);
+
+        int maxSeg = Math.Max(0, routePreview.SegmentCount - 1);
+        int clampedSeed = Math.Clamp(seedSegmentIndex, 0, maxSeg);
+
+        var tractorProj0 = routePreview.ProjectMonotonicByDistance(
+            snapshot.TractorAxleE,
+            snapshot.TractorAxleN,
+            clampedSeed,
+            backMeters: 15.0,
+            forwardMeters: 40.0,
+            referenceHeadingRad: snapshot.TractorHeadingRad,
+            maxHeadingDiffRad: 1.55);
+
+        if (Math.Abs(tractorProj0.SignedCrossTrackM) > 12.0)
+        {
+            tractorProj0 = routePreview.ProjectHeadingAware(
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                snapshot.TractorHeadingRad,
+                maxHeadingDiffRad: 1.55);
+        }
+
+        double rigTrailM = _config.LinkageType switch
+        {
+            ImplementLinkageType.Trailing =>
+                _config.TractorHitchLength + _config.ImplementHitchLength + Math.Abs(_config.ToolToPivot),
+            ImplementLinkageType.TowBetweenTractor =>
+                _config.TractorHitchLength + _config.TankHitchLength + _config.TankRearHitch +
+                _config.ImplementHitchLength + Math.Abs(_config.ToolToPivot),
+            ImplementLinkageType.RearMounted =>
+                _config.TractorHitchLength,
+            _ => 0.0
+        };
+
+        var wpProj0 = routePreview.ProjectMonotonicByDistance(
+            snapshot.WorkingPointE,
+            snapshot.WorkingPointN,
+            tractorProj0.SegmentIndex,
+            backMeters: Math.Max(8.0, rigTrailM + 8.0),
+            forwardMeters: Math.Max(6.0, _config.FrontHitchLength + 6.0),
+            referenceHeadingRad: snapshot.WorkingPointHeadingRad,
+            maxHeadingDiffRad: 1.55);
+
+        _lastTractorSegHint = tractorProj0.SegmentIndex;
+        _lastWorkingSegHint = wpProj0.SegmentIndex;
+
+        bool activated = _leadInPlanner.BeginAcquisition(
+            in snapshot,
+            tractorProj0,
+            wpProj0,
+            maxArticulationDeg ?? _options.MaxHitchArticulationDeg);
+        _leadInInitializedForSession = true;
+        return activated;
+    }
+
+    /// <summary>
+    /// Re-anchors cached path segment hints and active lead-in station origin when a sliding-window
+    /// contour path is rebuilt along the same pass, preserving MPC warm-start, disturbance observer,
+    /// and lead-in continuity. Zero heap allocations.
+    /// </summary>
+    public void RebaseSlidingPath(
+        in ImplementEstimatorSnapshot snapshot,
+        GuidanceLinePreview previousPath,
+        GuidanceLinePreview newPath)
+    {
+        ArgumentNullException.ThrowIfNull(previousPath);
+        ArgumentNullException.ThrowIfNull(newPath);
+
+        if (_leadInPlanner.IsAcquiring)
+        {
+            double oldS = previousPath.Project(
+                snapshot.WorkingPointE,
+                snapshot.WorkingPointN,
+                _lastWorkingSegHint).StationM;
+            double newS = newPath.Project(
+                snapshot.WorkingPointE,
+                snapshot.WorkingPointN,
+                hintSegmentIndex: -1).StationM;
+            _leadInPlanner.ShiftStationOrigin(newS - oldS);
+        }
+
+        _lastTractorSegHint = -1;
+        _lastWorkingSegHint = -1;
+    }
 
     public void SetActiveSlipCoefficients(
         in SlipCoefficients tractorSlip,
@@ -246,6 +413,8 @@ public sealed class ImplementLineMpcController
         _regionalDzDn = 0.0;
         _hasRegionalSlope = false;
         _internalMapCheck.Reset();
+        _leadInPlanner.Reset();
+        _leadInInitializedForSession = false;
 
         _lastTractorSegHint = -1;
         _lastWorkingSegHint = -1;
@@ -293,7 +462,9 @@ public sealed class ImplementLineMpcController
         double dtCycleSec,
         ITractorTrackMemory? trackMemory = null,
         ITerrainSurface? terrainMap = null,
-        LiveMapCheckResult? mapCheckResult = null)
+        LiveMapCheckResult? mapCheckResult = null,
+        bool isTurnPath = false,
+        bool useMonotonicProjection = false)
     {
         ArgumentNullException.ThrowIfNull(path);
         long startTicks = Stopwatch.GetTimestamp();
@@ -324,21 +495,77 @@ public sealed class ImplementLineMpcController
                 SolveTimeMs: ElapsedMillisecondsSince(startTicks));
         }
 
-        path.AcquireDirectionFromHeading(
-            snapshot.TractorAxleE,
-            snapshot.TractorAxleN,
-            snapshot.TractorHeadingRad);
+        PathProjectionResult tractorProj0;
+        PathProjectionResult wpProj0;
+        if (isTurnPath)
+        {
+            if (!path.IsDirectionLocked)
+            {
+                path.SetTravelDirection(forward: true, lockDirection: true);
+            }
+            tractorProj0 = path.ProjectMonotonic(
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                _lastTractorSegHint,
+                backWindowSegments: 2,
+                forwardWindowSegments: 14,
+                referenceHeadingRad: snapshot.TractorHeadingRad);
+            wpProj0 = path.ProjectMonotonic(
+                snapshot.WorkingPointE,
+                snapshot.WorkingPointN,
+                _lastWorkingSegHint,
+                backWindowSegments: 2,
+                forwardWindowSegments: 14,
+                referenceHeadingRad: snapshot.WorkingPointHeadingRad);
+        }
+        else if (useMonotonicProjection)
+        {
+            if (!path.IsDirectionLocked)
+            {
+                path.SetTravelDirection(forward: true, lockDirection: true);
+            }
+            tractorProj0 = path.ProjectMonotonicByDistance(
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                _lastTractorSegHint,
+                backMeters: 2.5,
+                forwardMeters: 12.0,
+                referenceHeadingRad: snapshot.TractorHeadingRad);
+            wpProj0 = path.ProjectMonotonicByDistance(
+                snapshot.WorkingPointE,
+                snapshot.WorkingPointN,
+                _lastWorkingSegHint,
+                backMeters: 2.5,
+                forwardMeters: 12.0,
+                referenceHeadingRad: snapshot.WorkingPointHeadingRad);
+        }
+        else
+        {
+            path.AcquireDirectionFromHeading(
+                snapshot.TractorAxleE,
+                snapshot.TractorAxleN,
+                snapshot.TractorHeadingRad);
+            tractorProj0 = path.Project(snapshot.TractorAxleE, snapshot.TractorAxleN, _lastTractorSegHint);
+            wpProj0 = path.Project(snapshot.WorkingPointE, snapshot.WorkingPointN, _lastWorkingSegHint);
+        }
 
-        var tractorProj0 = path.Project(snapshot.TractorAxleE, snapshot.TractorAxleN, _lastTractorSegHint);
-        var wpProj0 = path.Project(snapshot.WorkingPointE, snapshot.WorkingPointN, _lastWorkingSegHint);
         _lastTractorSegHint = tractorProj0.SegmentIndex;
         _lastWorkingSegHint = wpProj0.SegmentIndex;
 
         double currentWpErrM = wpProj0.SignedCrossTrackM;
         double currentTractorErrM = tractorProj0.SignedCrossTrackM;
 
+        if (!isTurnPath && !_hasWarmStart && !_leadInInitializedForSession)
+        {
+            _leadInPlanner.BeginAcquisition(in snapshot, tractorProj0, wpProj0, _options.MaxHitchArticulationDeg);
+            _leadInInitializedForSession = true;
+        }
+
         if (snapshot.GroundSpeedMs < _options.MinOperatingSpeedMs)
         {
+            var holdLeadIn = isTurnPath
+                ? new PassLeadInSample(false, 0.0, 0.0, 0.0)
+                : _leadInPlanner.Evaluate(wpProj0.StationM);
             double holdDeg = Math.Clamp(
                 snapshot.EstimatedWheelAngleDeg,
                 -_config.MaxSteerAngleDeg,
@@ -350,8 +577,8 @@ public sealed class ImplementLineMpcController
                 CommandedSteerAngleDeg: holdDeg,
                 CurrentWorkingPointErrorM: currentWpErrM,
                 CurrentTractorCrossTrackM: currentTractorErrM,
-                PredictedWorkingPointError1sM: currentWpErrM,
-                PredictedTerminalWorkingPointErrorM: currentWpErrM,
+                PredictedWorkingPointError1sM: currentWpErrM - holdLeadIn.OffsetM,
+                PredictedTerminalWorkingPointErrorM: currentWpErrM - holdLeadIn.OffsetM,
                 MaxPredictedTractorOffsetM: Math.Abs(currentTractorErrM),
                 OffsetIntegratorBiasM: _offsetDisturbanceM,
                 PreviewCurvatureNowInvM: tractorProj0.CurvatureInvM,
@@ -360,26 +587,50 @@ public sealed class ImplementLineMpcController
                 IsAtEndOfTrack: tractorProj0.IsPastOpenEnd,
                 SqpIterations: 0,
                 CostValue: 0.0,
-                SolveTimeMs: ElapsedMillisecondsSince(startTicks));
+                SolveTimeMs: ElapsedMillisecondsSince(startTicks),
+                AcquisitionPhase: holdLeadIn.IsAcquiring ? PassAcquisitionPhase.Acquiring : PassAcquisitionPhase.OnPass,
+                LeadInReferenceOffsetM: holdLeadIn.OffsetM);
         }
 
         double dtCycle = Math.Clamp(dtCycleSec > 1e-4 ? dtCycleSec : 0.10, 0.005, 0.50);
 
-        // Track measured tractor cross-track velocity (captures unmodeled initial sand crabbing before EKF settles)
-        UpdateTractorLateralVelocity(currentTractorErrM, snapshot, tractorProj0, dtCycle);
+        PassLeadInSample leadInNow;
+        PassLeadInSample leadInT0;
+        if (isTurnPath)
+        {
+            leadInNow = new PassLeadInSample(false, 0.0, 0.0, 0.0);
+            leadInT0 = new PassLeadInSample(false, 0.0, 0.0, 0.0);
+        }
+        else
+        {
+            double tractorHeadingErrRad = ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad - tractorProj0.PathHeadingRad);
+            double implHeadingErrRad = ImplementJointGeometry.WrapPi(snapshot.WorkingPointHeadingRad - wpProj0.PathHeadingRad);
+            leadInNow = _leadInPlanner.UpdateCompletion(
+                wpProj0.StationM,
+                currentWpErrM,
+                tractorHeadingErrRad,
+                implHeadingErrRad);
+            leadInT0 = _leadInPlanner.Evaluate(tractorProj0.StationM);
+        }
+        double currentWpTrackErrM = currentWpErrM - leadInNow.OffsetM;
 
-        // Update anti-windup offset-free disturbance observer
-        UpdateOffsetFreeIntegrator(currentWpErrM, dtCycle);
+        // Track measured tractor cross-track velocity (captures unmodeled initial sand crabbing before EKF settles)
+        UpdateTractorLateralVelocity(currentTractorErrM, snapshot, tractorProj0, dtCycle, isTurnPath);
+
+        // Update anti-windup offset-free disturbance observer (decay while acquiring, turning, or on tight recorded approach arcs)
+        bool holdIntegrator = leadInNow.IsAcquiring || isTurnPath || (useMonotonicProjection && Math.Abs(tractorProj0.CurvatureInvM) > 0.04);
+        UpdateOffsetFreeIntegrator(currentWpErrM, dtCycle, holdIntegrator);
 
         // Select physical horizon step size based on speed and kinematic chain trailing length
-        double horizonSec = ComputeAdaptiveHorizonSec(snapshot.GroundSpeedMs);
+        double horizonSec = ComputeAdaptiveHorizonSec(snapshot.GroundSpeedMs, isTurnPath);
         double stepDt = horizonSec / _nSteps;
 
         double maxSteerRad = Math.Max(2.0, _config.MaxSteerAngleDeg) * DegToRad;
         double eta = Math.Clamp(snapshot.SteeringEfficiencyEta, 0.25, 1.35);
         double wheelbase = Math.Max(0.20, _config.Wheelbase);
+        double effKappaNow = tractorProj0.CurvatureInvM + leadInT0.CurvatureInvM;
         double ffNowRad = Math.Clamp(
-            Math.Atan((wheelbase * tractorProj0.CurvatureInvM) / eta),
+            Math.Atan((wheelbase * effKappaNow) / eta),
             -maxSteerRad,
             maxSteerRad);
 
@@ -443,7 +694,13 @@ public sealed class ImplementLineMpcController
         int baseIters = _hasWarmStart
             ? Math.Clamp(_options.WarmSqpIterations, 1, 4)
             : Math.Clamp(_options.ColdSqpIterations, 1, 5);
-        int maxAllowedIters = _hasWarmStart ? Math.Max(baseIters, 2) : baseIters;
+        int maxAllowedIters = _hasWarmStart
+            ? Math.Max(baseIters, 2)
+            : ((leadInNow.IsAcquiring || isTurnPath) ? Math.Max(baseIters, 3) : baseIters);
+        if (isTurnPath && baseIters < 2)
+        {
+            baseIters = 2;
+        }
 
         bool usedTrackPreview = false;
         bool usedMapPreview = false;
@@ -473,6 +730,8 @@ public sealed class ImplementLineMpcController
                 implDzDe0,
                 implDzDn0,
                 isNominal: true,
+                isTurnPath,
+                useMonotonicProjection,
                 _nomWpErr,
                 _nomTractorErr,
                 _nomHitchExcess,
@@ -489,9 +748,10 @@ public sealed class ImplementLineMpcController
                 _nomWpErr,
                 _nomTractorErr,
                 _nomHitchExcess,
-                currentWpErrM,
+                currentWpTrackErrM,
                 stepDt,
-                dtCycle);
+                dtCycle,
+                isTurnPath);
 
             // 2. Sensitivity Jacobian rollouts across M move-blocked knots
             for (int j = 0; j < KnotCount; j++)
@@ -518,6 +778,8 @@ public sealed class ImplementLineMpcController
                     implDzDe0,
                     implDzDn0,
                     isNominal: false,
+                    isTurnPath,
+                    useMonotonicProjection,
                     _pertWpErr,
                     _pertTractorErr,
                     _pertHitchExcess,
@@ -538,7 +800,7 @@ public sealed class ImplementLineMpcController
             ExpandKnotsToSchedule(_zKnotsRad, _uScheduleRad);
 
             // 3. Assemble Gauss-Newton Hessian and gradient
-            AssembleGaussNewtonSystem(currentWpErrM, snapshot.GroundSpeedMs, stepDt, dtCycle);
+            AssembleGaussNewtonSystem(currentWpTrackErrM, snapshot.GroundSpeedMs, stepDt, dtCycle, isTurnPath);
 
             // 4. Box bounds on deltaZ (max steering angle + physical command slew rate)
             double maxImmediateDelta = _hasWarmStart
@@ -600,6 +862,8 @@ public sealed class ImplementLineMpcController
                 implDzDe0,
                 implDzDn0,
                 isNominal: false,
+                isTurnPath,
+                useMonotonicProjection,
                 _pertWpErr,
                 _pertTractorErr,
                 _pertHitchExcess,
@@ -612,9 +876,10 @@ public sealed class ImplementLineMpcController
                 _pertWpErr,
                 _pertTractorErr,
                 _pertHitchExcess,
-                currentWpErrM,
+                currentWpTrackErrM,
                 stepDt,
-                dtCycle);
+                dtCycle,
+                isTurnPath);
 
             if (candMerit <= currentMeritCost + 1e-4)
             {
@@ -661,6 +926,8 @@ public sealed class ImplementLineMpcController
                 implDzDe0,
                 implDzDn0,
                 isNominal: false,
+                isTurnPath,
+                useMonotonicProjection,
                 _nomWpErr,
                 _nomTractorErr,
                 _nomHitchExcess,
@@ -707,10 +974,12 @@ public sealed class ImplementLineMpcController
             SolveTimeMs: solveMs,
             UsedTerrainMapPreview: usedMapPreview,
             MapPreviewTrustWeight: mapPreviewCtx.EffectiveMapTrust,
-            MapHealth: activeMapHealth);
+            MapHealth: activeMapHealth,
+            AcquisitionPhase: leadInNow.IsAcquiring ? PassAcquisitionPhase.Acquiring : PassAcquisitionPhase.OnPass,
+            LeadInReferenceOffsetM: leadInNow.OffsetM);
     }
 
-    private double ComputeAdaptiveHorizonSec(double speedMs)
+    private double ComputeAdaptiveHorizonSec(double speedMs, bool isTurnPath)
     {
         double v = Math.Max(0.8, speedMs);
         double minH = Math.Max(1.6, _options.MinHorizonSec);
@@ -728,7 +997,13 @@ public sealed class ImplementLineMpcController
             {
                 double rigLen = _config.TractorHitchLength + _config.ImplementHitchLength + _config.ToolToPivot;
                 double spatialTarget = rigLen + 2.2 * _config.ImplementHitchLength + 4.5;
-                return Math.Clamp(Math.Max(minH, spatialTarget / v), minH, maxH);
+                double h = Math.Clamp(Math.Max(minH, spatialTarget / v), minH, maxH);
+                if (isTurnPath)
+                {
+                    double trailLen = _config.TractorHitchLength + _config.ImplementHitchLength;
+                    h = Math.Max(h, Math.Clamp(1.8 * trailLen / v, 2.5, 6.5));
+                }
+                return h;
             }
 
             case ImplementLinkageType.TowBetweenTractor:
@@ -737,7 +1012,14 @@ public sealed class ImplementLineMpcController
                 double rigLen = _config.TractorHitchLength + _config.TankHitchLength +
                                 _config.TankRearHitch + _config.ImplementHitchLength + _config.ToolToPivot;
                 double spatialTarget = rigLen + 1.65 * (_config.TankHitchLength + _config.ImplementHitchLength) + 2.0;
-                return Math.Clamp(Math.Max(minH + 0.5, spatialTarget / v), minH + 0.4, maxH);
+                double h = Math.Clamp(Math.Max(minH + 0.5, spatialTarget / v), minH + 0.4, maxH);
+                if (isTurnPath)
+                {
+                    double trailLen = _config.TractorHitchLength + _config.TankHitchLength +
+                                      _config.TankRearHitch + _config.ImplementHitchLength;
+                    h = Math.Max(h, Math.Clamp(1.8 * trailLen / v, 2.5, 6.5));
+                }
+                return h;
             }
         }
     }
@@ -746,8 +1028,16 @@ public sealed class ImplementLineMpcController
         double currentTractorErrM,
         ImplementEstimatorSnapshot snapshot,
         PathProjectionResult tractorProj0,
-        double dtSec)
+        double dtSec,
+        bool isTurnPath)
     {
+        if (isTurnPath || Math.Abs(tractorProj0.CurvatureInvM) > 0.04)
+        {
+            _prevTractorEyM = currentTractorErrM;
+            _observedTractorSlipDeltaRad *= Math.Exp(-2.0 * dtSec);
+            return;
+        }
+
         double chiKin = ImplementJointGeometry.WrapPi(
             snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - tractorProj0.PathHeadingRad);
         double kinVelMs = snapshot.GroundSpeedMs * Math.Sin(chiKin);
@@ -771,13 +1061,21 @@ public sealed class ImplementLineMpcController
 
             if (snapshot.GroundSpeedMs > 1.0)
             {
-                double chiObs = Math.Asin(Math.Clamp(_filteredTractorLatVelMs / snapshot.GroundSpeedMs, -0.75, 0.75));
-                double slipGap = ImplementJointGeometry.WrapPi(chiObs - chiKin);
-                double alphaSlip = 1.0 - Math.Exp(-dtSec / 0.16);
-                _observedTractorSlipDeltaRad = Math.Clamp(
-                    _observedTractorSlipDeltaRad + alphaSlip * (slipGap - _observedTractorSlipDeltaRad),
-                    -0.08,
-                    0.08);
+                if (Math.Abs(chiKin) < 0.45)
+                {
+                    double chiObs = Math.Asin(Math.Clamp(_filteredTractorLatVelMs / snapshot.GroundSpeedMs, -0.75, 0.75));
+                    double slipGap = ImplementJointGeometry.WrapPi(chiObs - chiKin);
+                    double alphaSlip = 1.0 - Math.Exp(-dtSec / 0.16);
+                    _observedTractorSlipDeltaRad = Math.Clamp(
+                        _observedTractorSlipDeltaRad + alphaSlip * (slipGap - _observedTractorSlipDeltaRad),
+                        -0.08,
+                        0.08);
+                }
+                else
+                {
+                    // Avoid corrupting slip delta when kinematics saturate arcsin at steep capture angles
+                    _observedTractorSlipDeltaRad *= Math.Exp(-dtSec / 0.40);
+                }
             }
         }
         else
@@ -804,7 +1102,8 @@ public sealed class ImplementLineMpcController
 
     private void UpdateOffsetFreeIntegrator(
         double currentWpErrM,
-        double dtSec)
+        double dtSec,
+        bool isAcquiring)
     {
         if (!_options.EnableOffsetFreeIntegrator)
         {
@@ -819,6 +1118,13 @@ public sealed class ImplementLineMpcController
             : 0.0;
         _prevWorkingErrorM = currentWpErrM;
         _hasPrevWorkingError = true;
+
+        if (isAcquiring)
+        {
+            // Decay instead of integrating during lead-in acquisition so capture transients never wind up bias
+            _offsetDisturbanceM *= Math.Exp(-2.0 * dtSec);
+            return;
+        }
 
         if (Math.Abs(currentWpErrM) < 0.30)
         {
@@ -903,6 +1209,8 @@ public sealed class ImplementLineMpcController
         double implDzDe0,
         double implDzDn0,
         bool isNominal,
+        bool isTurnPath,
+        bool useMonotonicProjection,
         Span<double> outWpErr,
         Span<double> outTractorErr,
         Span<double> outHitchExcess,
@@ -942,7 +1250,8 @@ public sealed class ImplementLineMpcController
         double maxSteerRad = Math.Max(2.0, _config.MaxSteerAngleDeg) * DegToRad;
         double lagTau = Math.Max(0.005, _config.SteerLagSeconds);
         double maxWheelRateRadS = _config.SteerRateLimitDegS * DegToRad;
-        double maxHitchRad = Math.Max(15.0, _options.MaxHitchArticulationDeg) * DegToRad;
+        double hardHitchDeg = Math.Max(15.0, _options.MaxHitchArticulationDeg);
+        double softHitchRad = Math.Min(hardHitchDeg - 10.0, hardHitchDeg * 0.78) * DegToRad;
 
         double subDt = stepDt / SubSteps;
         double maxSubWheelStep = maxWheelRateRadS * subDt;
@@ -1179,8 +1488,35 @@ public sealed class ImplementLineMpcController
 
             if (isNominal)
             {
-                var tProj = path.Project(tractorE, tractorN, segHintT, localWindowSegments: 6);
-                var wProj = path.Project(wpE, wpN, segHintW, localWindowSegments: 6);
+                PathProjectionResult tProj;
+                PathProjectionResult wProj;
+                if (isTurnPath)
+                {
+                    tProj = path.ProjectMonotonic(
+                        tractorE, tractorN, segHintT,
+                        backWindowSegments: 2, forwardWindowSegments: 14,
+                        referenceHeadingRad: tractorHeading);
+                    wProj = path.ProjectMonotonic(
+                        wpE, wpN, segHintW,
+                        backWindowSegments: 2, forwardWindowSegments: 14,
+                        referenceHeadingRad: psiImpl);
+                }
+                else if (useMonotonicProjection)
+                {
+                    tProj = path.ProjectMonotonicByDistance(
+                        tractorE, tractorN, segHintT,
+                        backMeters: 2.0, forwardMeters: 10.0,
+                        referenceHeadingRad: tractorHeading);
+                    wProj = path.ProjectMonotonicByDistance(
+                        wpE, wpN, segHintW,
+                        backMeters: 2.0, forwardMeters: 10.0,
+                        referenceHeadingRad: psiImpl);
+                }
+                else
+                {
+                    tProj = path.Project(tractorE, tractorN, segHintT, localWindowSegments: 6);
+                    wProj = path.Project(wpE, wpN, segHintW, localWindowSegments: 6);
+                }
 
                 segHintT = tProj.SegmentIndex;
                 segHintW = wProj.SegmentIndex;
@@ -1202,13 +1538,34 @@ public sealed class ImplementLineMpcController
                 double absK = Math.Abs(tProj.CurvatureInvM);
                 if (absK > maxAbsCurvature) maxAbsCurvature = absK;
 
+                double refOffT = 0.0;
+                double refSlopeT = 0.0;
+                double refKappaT = 0.0;
+                double refOffW = 0.0;
+                double refSlopeW = 0.0;
+                if (!isTurnPath)
+                {
+                    var leadT = _leadInPlanner.Evaluate(tProj.StationM);
+                    var leadW = _leadInPlanner.Evaluate(wProj.StationM);
+                    refOffT = leadT.OffsetM;
+                    refSlopeT = leadT.Slope;
+                    refKappaT = leadT.CurvatureInvM;
+                    refOffW = leadW.OffsetM;
+                    refSlopeW = leadW.Slope;
+                }
+                _nomRefOffsetT[k] = refOffT;
+                _nomRefSlopeT[k] = refSlopeT;
+                _nomRefOffsetW[k] = refOffW;
+                _nomRefSlopeW[k] = refSlopeW;
+
+                double effKappaT = tProj.CurvatureInvM + refKappaT;
                 _nomCurveFfRad[k] = Math.Clamp(
-                    Math.Atan((wheelbase * tProj.CurvatureInvM) / eta),
+                    Math.Atan((wheelbase * effKappaT) / eta),
                     -maxSteerRad,
                     maxSteerRad);
 
-                tSignedErr = tProj.SignedCrossTrackM;
-                wSignedErr = wProj.SignedCrossTrackM;
+                tSignedErr = tProj.SignedCrossTrackM - refOffT;
+                wSignedErr = wProj.SignedCrossTrackM - refOffW;
             }
             else
             {
@@ -1218,31 +1575,34 @@ public sealed class ImplementLineMpcController
                 double dnT = dte * _nomCosPathT[k] - dtn * _nomSinPathT[k];
                 double dsT = dte * _nomSinPathT[k] + dtn * _nomCosPathT[k];
                 double kapT = _nomKappaT[k];
-                tSignedErr = dnT - (0.5 * kapT * dsT * dsT) / Math.Max(0.25, 1.0 - kapT * dnT);
+                tSignedErr = (dnT - (0.5 * kapT * dsT * dsT) / Math.Max(0.25, 1.0 - kapT * dnT))
+                             - (_nomRefOffsetT[k] + _nomRefSlopeT[k] * dsT);
 
                 double dwe = wpE - _nomCloseWE[k];
                 double dwn = wpN - _nomCloseWN[k];
                 double dnW = dwe * _nomCosPathW[k] - dwn * _nomSinPathW[k];
                 double dsW = dwe * _nomSinPathW[k] + dwn * _nomCosPathW[k];
                 double kapW = _nomKappaW[k];
-                wSignedErr = dnW - (0.5 * kapW * dsW * dsW) / Math.Max(0.25, 1.0 - kapW * dnW);
+                wSignedErr = (dnW - (0.5 * kapW * dsW * dsW) / Math.Max(0.25, 1.0 - kapW * dnW))
+                             - (_nomRefOffsetW[k] + _nomRefSlopeW[k] * dsW);
             }
 
             outWpErr[k] = wSignedErr + _offsetDisturbanceM;
             outTractorErr[k] = tSignedErr;
 
-            double hitchAngleAbs = 0.0;
+            double hitchExcess = 0.0;
             if (_config.LinkageType == ImplementLinkageType.Trailing)
             {
-                hitchAngleAbs = Math.Abs(ImplementJointGeometry.WrapPi(tractorHeading - psiImpl));
+                double j1 = Math.Abs(ImplementJointGeometry.WrapPi(tractorHeading - psiImpl));
+                hitchExcess = Math.Max(0.0, j1 - softHitchRad);
             }
             else if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor)
             {
                 double j1 = Math.Abs(ImplementJointGeometry.WrapPi(tractorHeading - psiTank));
                 double j2 = Math.Abs(ImplementJointGeometry.WrapPi(psiTank - psiImpl));
-                hitchAngleAbs = Math.Max(j1, j2);
+                hitchExcess = Math.Max(0.0, j1 - softHitchRad) + Math.Max(0.0, j2 - softHitchRad);
             }
-            outHitchExcess[k] = Math.Max(0.0, hitchAngleAbs - maxHitchRad);
+            outHitchExcess[k] = hitchExcess;
         }
     }
 
@@ -1250,7 +1610,8 @@ public sealed class ImplementLineMpcController
         double currentWpErrM,
         double speedMs,
         double stepDt,
-        double dtCycle)
+        double dtCycle,
+        bool isTurnPath)
     {
         Array.Clear(_hessian, 0, _hessian.Length);
         Array.Clear(_gradient, 0, _gradient.Length);
@@ -1258,10 +1619,10 @@ public sealed class ImplementLineMpcController
         double invDt = 1.0 / stepDt;
         double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
         double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
-        double wTractorNom = Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
-        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt;
-        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt;
-        const double wHitchJackknife = 500.0;
+        double wTractorNom = isTurnPath ? 0.0 : Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt * (isTurnPath ? 0.35 : 1.0);
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt * (isTurnPath ? 0.5 : 1.0);
+        const double wHitchJackknife = 2500.0;
 
         Span<double> rowJ = stackalloc double[KnotCount];
 
@@ -1368,14 +1729,15 @@ public sealed class ImplementLineMpcController
         ReadOnlySpan<double> hitchExcess,
         double currentWpErrM,
         double stepDt,
-        double dtCycle)
+        double dtCycle,
+        bool isTurnPath)
     {
         double invDt = 1.0 / stepDt;
         double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
         double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
-        double wTractorNom = Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
-        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt;
-        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt;
+        double wTractorNom = isTurnPath ? 0.0 : Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt * (isTurnPath ? 0.35 : 1.0);
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt * (isTurnPath ? 0.5 : 1.0);
 
         double cost = 0.0;
         for (int k = 0; k < _nSteps; k++)
@@ -1396,7 +1758,7 @@ public sealed class ImplementLineMpcController
 
             if (hitchExcess[k] > 0.0)
             {
-                cost += 0.5 * 500.0 * hitchExcess[k] * hitchExcess[k];
+                cost += 0.5 * 2500.0 * hitchExcess[k] * hitchExcess[k];
             }
 
             double rFf = uScheduleRad[k] - _nomCurveFfRad[k];

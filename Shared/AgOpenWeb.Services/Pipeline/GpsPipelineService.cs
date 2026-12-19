@@ -320,6 +320,7 @@ public sealed class GpsPipelineService : IGpsPipelineService
     // Recorded route playback (P7): the line AutoSteer follows while a route plays, set from
     // the UI thread, followed by the cycle.
     private PathPlanning.RecordedRouteGuide? _recordedPath;
+    internal PathPlanning.RecordedRouteGuide? ActiveRecordedPath => Volatile.Read(ref _recordedPath);
 
     public void SetRecordedPathGuidance(IReadOnlyList<Vec3>? approach, IReadOnlyList<Vec3>? route, int routeStartIndex) =>
         Volatile.Write(ref _recordedPath, route is { Count: >= 2 } ? new PathPlanning.RecordedRouteGuide(approach, route, routeStartIndex) : null);
@@ -697,7 +698,8 @@ public sealed class GpsPipelineService : IGpsPipelineService
             driftE,
             driftN,
             _poseStep.IsReverse,
-            autoSteerEngaged);
+            autoSteerEngaged,
+            isInYouTurn: isYouTurnTriggered && youTurnPath is { Count: > 0 });
         PublishPose(data, pos, driftedEasting, driftedNorthing, headingRad);
 
         // ── Step 7: the U-turn (UTurnStep), before the guidance: completing a turn moves the pass ──
@@ -770,9 +772,25 @@ public sealed class GpsPipelineService : IGpsPipelineService
         // ── Step 10: the contour (#110, AgOpenGPS AddContourPoints + DistanceFromContourLine) ─
         ContourSteer? contourSteer = null;
         Models.Track.Track? contourDisplay = null;
+        bool passiveContourEnabled = config.Tool.IsPassiveSteerEnabled && _passiveImplementSteerService != null;
+        Vec3? passiveContourWp = null;
+        if (passiveContourEnabled &&
+            _passiveImplementSteerService!.CurrentEstimatorSnapshot is { IsValid: true } contourSnap)
+        {
+            double wpSlipRad = _passiveImplementSteerService.ChainConfig.LinkageType is ImplementLinkageType.FrontMounted or ImplementLinkageType.RearMounted
+                ? contourSnap.TractorRearSlipRad
+                : contourSnap.ImplementSlipRad;
+            passiveContourWp = new Vec3(
+                contourSnap.WorkingPointE,
+                contourSnap.WorkingPointN,
+                ImplementJointGeometry.NormalizeAngle(contourSnap.WorkingPointHeadingRad + wpSlipRad));
+        }
         if (hasActiveField || contourOn)
             contourSteer = _contourStep.ProcessContour(contourOn, hasActiveField, driftedEasting, driftedNorthing,
-                headingRad, antennaE, antennaN, pos.Speed * 3.6, autoSteerEngaged, _poseStep.IsReverse, _poseStep.Roll, out contourDisplay);
+                headingRad, antennaE, antennaN, pos.Speed * 3.6, autoSteerEngaged, _poseStep.IsReverse, _poseStep.Roll, out contourDisplay,
+                passiveSteerEnabled: passiveContourEnabled,
+                passiveWorkingPoint: passiveContourWp,
+                gpsTimeSeconds: data.UtcEpochMs > 0 ? data.UtcEpochMs * 0.001 : null);
 
         // ── Step 11: the guidance (GuidanceStep): the line shown, the steering, free drive ──
         bool engagedBeforeGuidance = autoSteerEngaged;
@@ -787,7 +805,10 @@ public sealed class GpsPipelineService : IGpsPipelineService
             out bool hasGuidance, out bool hasGoal, out bool youTurnCompleted, out string? statusMessage,
             out Models.Track.Track? displayTrack, out Models.Track.Track? baseTrack,
             out IReadOnlyList<IReadOnlyList<Vec3>>? guideLines, out IReadOnlyList<Vec3>? toolPass, out int? shownLandingPass,
-            out int diagPathAnchorA, out int diagPathAnchorB, out int diagTurnPathCount, out bool diagAntiTangentGuardFired);
+            out int diagPathAnchorA, out int diagPathAnchorB, out int diagTurnPathCount, out bool diagAntiTangentGuardFired,
+            contourLineVersion: _contourStep.LineVersion,
+            contourStripNum: _contourStep.StripNum,
+            contourLineSameWay: _contourStep.LineSameWay);
         // The guidance switched AutoSteer off (past the end of an open curve or a recorded path):
         // the host loop's flag too, as the rules above do. Only then: written again otherwise, an
         // engage on the host loop since the rules' write would be lost.
@@ -1198,6 +1219,7 @@ public sealed class GpsPipelineService : IGpsPipelineService
     /// <summary>Why AutoSteer went off at the end of an open curve (AgOpenGPS gsGuidanceStopped, gsPastEndOfCurve).</summary>
     public const string PastEndOfCurveReason = "AutoSteer disengaged - past end of curve";
     public const string RecordedPathEndReason = "AutoSteer disengaged - end of the recorded path";
+    public const string ContourEndReason = "AutoSteer disengaged - end of contour line";
     public const string RowEndReason = "AutoSteer disengaged - end of row";
     public const string RowCaptureLostReason = "AutoSteer disengaged - lost row capture";
     public const string RowReverseReason = "AutoSteer disengaged - reversing on row";

@@ -90,6 +90,8 @@ public static class FieldPropertyKeys
     public const string IsClosed = "isClosed";
     public const string NoPassOffset = "noPassOffset";
     public const string NudgeDistance = "nudgeDistance";
+    public const string PassWidth = "passWidth";
+    public const string Nudge = "nudge";
     public const string IsVisible = "isVisible";
     public const string IsDriveThrough = "isDriveThrough";
     public const string IsHard = "isHard";

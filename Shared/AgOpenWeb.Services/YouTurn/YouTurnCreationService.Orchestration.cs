@@ -10,6 +10,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Guidance;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
 using AgOpenWeb.Models.Tool;
@@ -111,11 +112,30 @@ public partial class YouTurnCreationService
         // edge. When set, we shift the turn inward and regenerate until the
         // implement clears, or give up and refuse to auto-engage.
         bool hardOuter = boundary?.OuterBoundary?.IsHard == true && boundary.OuterBoundary.IsValid;
+        bool passiveSteer = config.Tool.IsPassiveSteerEnabled;
         var outerPolygon = hardOuter
             ? boundary!.OuterBoundary!.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList()
             : null;
-        ToolGeometry toolGeom = hardOuter ? BuildToolGeometry(config) : default;
+        List<IReadOnlyList<Vec2>>? innerObstacles = null;
+        if (boundary != null && boundary.InnerBoundaries.Count > 0 && (hardOuter || passiveSteer))
+        {
+            for (int i = 0; i < boundary.InnerBoundaries.Count; i++)
+            {
+                var inner = boundary.InnerBoundaries[i];
+                if (!inner.IsDriveThrough && inner.IsValid && inner.Points.Count >= 3)
+                {
+                    innerObstacles ??= new List<IReadOnlyList<Vec2>>();
+                    innerObstacles.Add(inner.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList());
+                }
+            }
+        }
+        bool checkClearance = hardOuter || innerObstacles is { Count: > 0 };
+        ToolGeometry toolGeom = checkClearance ? BuildToolGeometry(config) : default;
         double clearanceMargin = Math.Max(0.0, config.Guidance.UTurnDistanceFromBoundary);
+        double trackWidthM = config.Vehicle.TrackWidth;
+        double wheelbaseM = config.Vehicle.Wheelbase;
+        bool triedFenceSafeSTurn = false;
+        bool useFenceSafeSTurn = false;
 
         // Diagnostic: one line per turn build to see whether the clearance path is
         // armed at runtime and with what geometry (note actualWidth vs storedWidth).
@@ -181,6 +201,7 @@ public partial class YouTurnCreationService
                 return new TurnPathResult(null, false);
             }
             if (extraSetback > 0) input.TurnLineEndIndex = turnLineEnd;
+            input.PreferFenceSafeSTurn = useFenceSafeSTurn;
             turnAreaAsItIs ??= input.IsPointInsideTurnArea;
 
             var output = CreateTurn(input);
@@ -204,47 +225,9 @@ public partial class YouTurnCreationService
                 if (input.TurnType != YouTurnType.KStyle)
                     TurnPathSmoothing.SmoothYouTurn(path, 6);
 
-                // Measure turning from SEGMENT DIRECTIONS (positions), not the stored per-point
-                // headings — smoothing only moves positions (it preserves the stale headings),
-                // and the generator's recomputed headings are exactly what's noisy.
-                //   - Primary check: net start→end direction change should be ~π (180°).
-                //   - Secondary safety: cumulative |Δdir| capped at 4π (720°) to still catch
-                //     actual infinite-loop spirals, without rejecting loopy-but-valid paths.
-                var dirs = new List<double>(path.Count);
-                for (int i = 1; i < path.Count; i++)
+                if (!ValidateTurnPathShape(path, input.TurnType, out double netHeadingChange, out double totalHeadingChange))
                 {
-                    double de = path[i].Easting - path[i - 1].Easting;
-                    double dn = path[i].Northing - path[i - 1].Northing;
-                    if ((de * de + dn * dn) < 1e-4) continue; // skip near-duplicate points
-                    dirs.Add(Math.Atan2(de, dn));
-                }
-
-                double netHeadingChange = 0, totalHeadingChange = 0;
-                if (dirs.Count >= 2)
-                {
-                    netHeadingChange = dirs[^1] - dirs[0];
-                    while (netHeadingChange > Math.PI) netHeadingChange -= 2 * Math.PI;
-                    while (netHeadingChange < -Math.PI) netHeadingChange += 2 * Math.PI;
-
-                    for (int i = 1; i < dirs.Count; i++)
-                    {
-                        double delta = dirs[i] - dirs[i - 1];
-                        while (delta > Math.PI) delta -= 2 * Math.PI;
-                        while (delta < -Math.PI) delta += 2 * Math.PI;
-                        totalHeadingChange += Math.Abs(delta);
-                    }
-                }
-
-                // ~π expected for a U-turn; tolerate ±30° slack to account for approach angle.
-                // A K-turn's path is AgOpenGPS's KStyleTurn: an arc of 2.2 rad and a straight tail,
-                // the rest of the turn made backing up, so its net turn is 2.2 rad (126°), not π.
-                double expectedNet = input.TurnType == YouTurnType.KStyle ? 2.2 : Math.PI;
-                bool netIsUTurnLike = Math.Abs(Math.Abs(netHeadingChange) - expectedNet) < Math.PI / 6.0;
-                bool cumulativeRunaway = totalHeadingChange > Math.PI * 4.0;
-
-                if (!netIsUTurnLike || cumulativeRunaway)
-                {
-                    if (hardOuter)
+                    if (checkClearance)
                     {
                         _logger.LogWarning("[YouTurn] Turn near hard boundary was malformed; not engaging.");
                         return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
@@ -256,53 +239,95 @@ public partial class YouTurnCreationService
                     return new TurnPathResult(fallback.Count > 10 ? fallback : null, UsedFallback: true);
                 }
 
-                // Implement clearance against the hard outer boundary, checked on
-                // the final (smoothed) path that will actually be driven.
-                if (hardOuter)
+                // Implement-and-tractor clearance against hard outer boundary and inner obstacles,
+                // checked on the final (smoothed) path that will actually be driven.
+                if (checkClearance)
                 {
-                    var swept = ImplementSweptPath.Compute(path, toolGeom);
-                    var clearance = TurnClearance.Evaluate(swept, outerPolygon!,
-                        TurnClearance.KeepSide.Inside, clearanceMargin);
+                    var clearance = ImplementTurnClearance.Evaluate(
+                        path, toolGeom, trackWidthM, wheelbaseM, passiveSteer,
+                        hardOuter ? outerPolygon : null, innerObstacles, clearanceMargin);
 
                     if (!clearance.IsClear)
                     {
+                        // Beside a hard side fence, try the zero-outward-kick exit-counter-arc S-turn
+                        // on the same input (no extra BuildCreationInput call) before blocking or giving up.
+                        if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
+                        {
+                            triedFenceSafeSTurn = true;
+                            if (TryFenceSafeSTurnRescue(
+                                    input, currentPosition, headingRadians,
+                                    toolGeom, trackWidthM, wheelbaseM, passiveSteer,
+                                    hardOuter ? outerPolygon : null, innerObstacles,
+                                    clearanceMargin, MinArcStartAhead,
+                                    out var sTurnPath, out var sTurnArcStart, out double sTurnIntrusion))
+                            {
+                                if (sTurnPath != null)
+                                {
+                                    _logger.LogDebug("[YouTurn][HardBoundary] Fence-safe S-turn cleared (setback {S:F2}m)", extraSetback);
+                                    return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
+                                }
+
+                                // If the S-turn genuinely reduced intrusion (e.g. eliminated side-fence outward kick),
+                                // carry PreferFenceSafeSTurn into the longitudinal setback loop.
+                                if (sTurnIntrusion < clearance.MaxIntrusionM - 0.05)
+                                {
+                                    useFenceSafeSTurn = true;
+                                    extraSetback += Math.Max(SetbackStep, sTurnIntrusion);
+                                    if (extraSetback <= MaxExtraSetback)
+                                        continue;
+                                }
+                            }
+                        }
+
                         // Seated back along the pass, a fence beside the pass stays as near the
                         // implement: when a try further back brought it no nearer to clear, none
                         // will, and each try is a turn built.
-                        if (alongPass && clearance.MaxIntrusion > wallIntrusion - 0.01)
+                        if (alongPass && clearance.MaxIntrusionM > wallIntrusion - 0.01)
                         {
                             _logger.LogWarning("[YouTurn] Seated back {S:F1} m along the pass the implement is still {I:F2} m inside the hard boundary's margin (a fence beside the pass); not engaging.",
-                                extraSetback, clearance.MaxIntrusion);
+                                extraSetback, clearance.MaxIntrusionM);
                             return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
                         }
-                        if (alongPass) wallIntrusion = clearance.MaxIntrusion;
-                        extraSetback += Math.Max(SetbackStep, clearance.MaxIntrusion);
+                        if (alongPass) wallIntrusion = clearance.MaxIntrusionM;
+                        extraSetback += Math.Max(SetbackStep, clearance.MaxIntrusionM);
                         if (extraSetback <= MaxExtraSetback)
                         {
                             _logger.LogDebug("[YouTurn] Implement intrudes hard boundary by {I:F2}m; shifting turn inward (setback {S:F2}m) and retrying",
-                                clearance.MaxIntrusion, extraSetback);
+                                clearance.MaxIntrusionM, extraSetback);
                             continue;
                         }
 
                         _logger.LogWarning("[YouTurn] No forward turn keeps the implement clear of the hard boundary (intrusion {I:F2}m); not engaging.",
-                            clearance.MaxIntrusion);
+                            clearance.MaxIntrusionM);
                         return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
                     }
 
-                    // Cleared. MaxIntrusion <= 0; the worst implement point sits
-                    // (margin - MaxIntrusion) m inside the fence — log the achieved gap.
-                    _logger.LogDebug("[YouTurn][HardBoundary] CLEARED: nearest implement point {C:F2}m inside fence (margin {M:F2}m, setback {S:F2}m)",
-                        clearanceMargin - clearance.MaxIntrusion, clearanceMargin, extraSetback);
+                    // Cleared. MaxIntrusionM <= 0; log the achieved gap.
+                    _logger.LogDebug("[YouTurn][HardBoundary] CLEARED: nearest implement point {C:F2}m inside margin (margin {M:F2}m, setback {S:F2}m)",
+                        clearanceMargin - clearance.MaxIntrusionM, clearanceMargin, extraSetback);
 
                     // Seated back under or behind the tractor, the turn would start at once, not
-                    // at the headland (built from a crossing behind the tractor at a field's
-                    // entry, it turned the tractor round there and out of the field): not engaging.
+                    // at the headland: not engaging.
                     if (output.ArcStart is { } arcStart)
                     {
                         double arcAhead = (arcStart.Easting - currentPosition.Easting) * Math.Sin(headingRadians)
                                         + (arcStart.Northing - currentPosition.Northing) * Math.Cos(headingRadians);
                         if (arcAhead < MinArcStartAhead)
                         {
+                            if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
+                            {
+                                triedFenceSafeSTurn = true;
+                                if (TryFenceSafeSTurnRescue(
+                                        input, currentPosition, headingRadians,
+                                        toolGeom, trackWidthM, wheelbaseM, passiveSteer,
+                                        hardOuter ? outerPolygon : null, innerObstacles,
+                                        clearanceMargin, MinArcStartAhead,
+                                        out var sTurnPath, out var sTurnArcStart, out _)
+                                    && sTurnPath != null)
+                                {
+                                    return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
+                                }
+                            }
                             _logger.LogWarning("[YouTurn] The turn seated back {S:F1}m to clear the hard boundary would start {D:F1}m behind the tractor; not engaging.",
                                 extraSetback, MinArcStartAhead - arcAhead);
                             return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
@@ -326,8 +351,22 @@ public partial class YouTurnCreationService
                 alongPass = true;
                 continue;
             }
-            if (hardOuter)
+            if (checkClearance)
             {
+                if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
+                {
+                    triedFenceSafeSTurn = true;
+                    if (TryFenceSafeSTurnRescue(
+                            input, currentPosition, headingRadians,
+                            toolGeom, trackWidthM, wheelbaseM, passiveSteer,
+                            hardOuter ? outerPolygon : null, innerObstacles,
+                            clearanceMargin, MinArcStartAhead,
+                            out var sTurnPath, out var sTurnArcStart, out _)
+                        && sTurnPath != null)
+                    {
+                        return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
+                    }
+                }
                 _logger.LogWarning("[YouTurn] Turn creation failed near a hard boundary ({Reason}); not engaging.",
                     output.FailureReason ?? "unknown");
                 return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
@@ -353,25 +392,142 @@ public partial class YouTurnCreationService
     private static ToolGeometry BuildToolGeometry(ConfigurationStore config) =>
         RigGeometry.Geometry(config.Vehicle, config.Tool, config.ActualToolWidth);
 
+    private static bool ValidateTurnPathShape(
+        IReadOnlyList<Vec3> path,
+        YouTurnType turnType,
+        out double netHeadingChange,
+        out double totalHeadingChange)
+    {
+        var dirs = new List<double>(path.Count);
+        for (int i = 1; i < path.Count; i++)
+        {
+            double de = path[i].Easting - path[i - 1].Easting;
+            double dn = path[i].Northing - path[i - 1].Northing;
+            if ((de * de + dn * dn) < 1e-4) continue;
+            dirs.Add(Math.Atan2(de, dn));
+        }
+
+        netHeadingChange = 0;
+        totalHeadingChange = 0;
+        if (dirs.Count >= 2)
+        {
+            netHeadingChange = dirs[^1] - dirs[0];
+            while (netHeadingChange > Math.PI) netHeadingChange -= 2 * Math.PI;
+            while (netHeadingChange < -Math.PI) netHeadingChange += 2 * Math.PI;
+
+            for (int i = 1; i < dirs.Count; i++)
+            {
+                double delta = dirs[i] - dirs[i - 1];
+                while (delta > Math.PI) delta -= 2 * Math.PI;
+                while (delta < -Math.PI) delta += 2 * Math.PI;
+                totalHeadingChange += Math.Abs(delta);
+            }
+        }
+
+        double expectedNet = turnType == YouTurnType.KStyle ? 2.2 : Math.PI;
+        bool netIsUTurnLike = Math.Abs(Math.Abs(netHeadingChange) - expectedNet) < Math.PI / 6.0;
+        bool cumulativeRunaway = totalHeadingChange > Math.PI * 4.0;
+        return netIsUTurnLike && !cumulativeRunaway;
+    }
+
+    private bool TryFenceSafeSTurnRescue(
+        YouTurnCreationInput input,
+        Position currentPosition,
+        double headingRadians,
+        ToolGeometry toolGeom,
+        double trackWidthM,
+        double wheelbaseM,
+        bool passiveSteer,
+        IReadOnlyList<Vec2>? outerPolygon,
+        IReadOnlyList<IReadOnlyList<Vec2>>? innerObstacles,
+        double clearanceMargin,
+        double minArcStartAhead,
+        out List<Vec3>? clearedPath,
+        out Vec3? arcStart,
+        out double intrusionM)
+    {
+        clearedPath = null;
+        arcStart = null;
+        intrusionM = double.PositiveInfinity;
+
+        bool prevPrefer = input.PreferFenceSafeSTurn;
+        input.PreferFenceSafeSTurn = true;
+        var sOut = CreateTurn(input);
+        input.PreferFenceSafeSTurn = prevPrefer;
+
+        if (!sOut.Success || sOut.TurnPath == null || sOut.TurnPath.Count <= 10)
+            return false;
+
+        var sPath = sOut.TurnPath;
+        TurnPathSmoothing.SmoothYouTurn(sPath, 6);
+        if (!ValidateTurnPathShape(sPath, input.TurnType, out _, out _))
+            return false;
+
+        var sClear = ImplementTurnClearance.Evaluate(
+            sPath, toolGeom, trackWidthM, wheelbaseM, passiveSteer,
+            outerPolygon, innerObstacles, clearanceMargin);
+        intrusionM = sClear.MaxIntrusionM;
+
+        if (!sClear.IsClear)
+            return true;
+
+        if (sOut.ArcStart is { } sStart)
+        {
+            double arcAhead = (sStart.Easting - currentPosition.Easting) * Math.Sin(headingRadians)
+                            + (sStart.Northing - currentPosition.Northing) * Math.Cos(headingRadians);
+            if (arcAhead < minArcStartAhead)
+                return false;
+        }
+
+        clearedPath = sPath;
+        arcStart = sOut.ArcStart;
+        return true;
+    }
+
     /// <summary>
-    /// True when the implement swept along <paramref name="path"/> stays clear of a
-    /// hard outer boundary by the configured margin — or when there is no hard
-    /// boundary (in which case it is always "clear"). <paramref name="intrusion"/>
-    /// is how far the worst implement point pushes past the margin (&gt; 0 = violated).
+    /// True when the implement (and tractor outward swing when passive implement steering is active)
+    /// swept along <paramref name="path"/> stays clear of a hard outer boundary and any
+    /// non-drive-through inner obstacles by the configured margin.
     /// </summary>
     private static bool ImplementClearsHardBoundary(
         IReadOnlyList<Vec3> path, Boundary? boundary, ConfigurationStore config, out double intrusion)
     {
         intrusion = 0.0;
-        if (boundary?.OuterBoundary == null || !boundary.OuterBoundary.IsValid
-            || !boundary.OuterBoundary.IsHard || path == null || path.Count < 2)
+        if (boundary == null || path == null || path.Count < 2)
             return true;
 
-        var outerPolygon = boundary.OuterBoundary.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList();
-        var swept = ImplementSweptPath.Compute(path, BuildToolGeometry(config));
+        bool hardOuter = boundary.OuterBoundary?.IsValid == true && boundary.OuterBoundary.IsHard;
+        bool passiveSteer = config.Tool.IsPassiveSteerEnabled;
+        var outerPolygon = hardOuter
+            ? boundary.OuterBoundary!.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList()
+            : null;
+        List<IReadOnlyList<Vec2>>? innerObstacles = null;
+        if (boundary.InnerBoundaries.Count > 0 && (hardOuter || passiveSteer))
+        {
+            for (int i = 0; i < boundary.InnerBoundaries.Count; i++)
+            {
+                var inner = boundary.InnerBoundaries[i];
+                if (!inner.IsDriveThrough && inner.IsValid && inner.Points.Count >= 3)
+                {
+                    innerObstacles ??= new List<IReadOnlyList<Vec2>>();
+                    innerObstacles.Add(inner.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList());
+                }
+            }
+        }
+        if (!hardOuter && innerObstacles == null)
+            return true;
+
         double margin = Math.Max(0.0, config.Guidance.UTurnDistanceFromBoundary);
-        var clearance = TurnClearance.Evaluate(swept, outerPolygon, TurnClearance.KeepSide.Inside, margin);
-        intrusion = clearance.MaxIntrusion;
+        var clearance = ImplementTurnClearance.Evaluate(
+            path,
+            BuildToolGeometry(config),
+            config.Vehicle.TrackWidth,
+            config.Vehicle.Wheelbase,
+            passiveSteer,
+            outerPolygon,
+            innerObstacles,
+            margin);
+        intrusion = clearance.MaxIntrusionM;
         return clearance.IsClear;
     }
 
@@ -462,9 +618,11 @@ public partial class YouTurnCreationService
 
         var pivotPosition = new Vec3(currentPosition.Easting, currentPosition.Northing, headingRadians);
 
+        bool onToolLine = config.Tool.IsPassiveSteerEnabled;
+        double toolOffset = onToolLine ? 0.0 : config.Tool.Offset;
         double widthMinusOverlap = toolWidth - config.Tool.Overlap;
         double offsetDistance = Models.Track.PassGeometry.Offset(track, guidance.HowManyPathsAway, widthMinusOverlap, guidance.NudgeOffset,
-            Models.Track.PassGeometry.ToolShift(config.Tool.Offset, guidance.IsHeadingSameWay));
+            Models.Track.PassGeometry.ToolShift(toolOffset, guidance.IsHeadingSameWay));
         var (basePoints, currentCurvePoints) = PassForTurn(track, outerPoints, offsetDistance);
         if (currentCurvePoints.Count < 2)
         {
@@ -484,7 +642,7 @@ public partial class YouTurnCreationService
         // is the tractor's line, walked the way it is driven; the next pass is walked from abreast
         // of the tractor towards this end, against the way it will be driven, so its sides change
         // places.
-        var rig = PassEnds.RigSides(config, onToolLine: false);
+        var rig = PassEnds.RigSides(config, onToolLine: onToolLine);
         var rigFits = PassEnds.RigFits(boundary.OuterBoundary, rig);
         var passEnd = PassEnds.Find(currentCurvePoints, currentLocationIndex, guidance.IsHeadingSameWay,
             p => isPointInsideTurnArea(p) == 0, turnBoundaryVec3,
@@ -525,11 +683,15 @@ public partial class YouTurnCreationService
             PivotPosition = pivotPosition,
             ToolWidth = toolWidth,
             ToolOverlap = config.Tool.Overlap,
-            ToolOffset = config.Tool.Offset,
+            ToolOffset = toolOffset,
             TurnRadius = config.Guidance.UTurnRadius,
 
-            // Matches the cyan next-track line exactly.
-            TurnOffset = turn.NextTrackTurnOffset,
+            // Matches the cyan next-track line exactly (or pure tool-pass spacing when passive steer owns Tool.Offset).
+            TurnOffset = onToolLine && Math.Abs(config.Tool.Offset) > 1e-6 && turn.NextTrackTurnOffset != 0
+                ? Math.Sign(turn.NextTrackTurnOffset) * (turn.PlannedNextPath is { } nextPass
+                    ? Math.Max(0.1, Math.Abs(nextPass - guidance.HowManyPathsAway) * widthMinusOverlap)
+                    : Math.Max(0.1, widthMinusOverlap * (uTurnSkipRows + 1)))
+                : turn.NextTrackTurnOffset,
             RowSkipsWidth = uTurnSkipRows,
             TurnStartOffset = 0,
             HowManyPathsAway = guidance.HowManyPathsAway,
@@ -545,6 +707,7 @@ public partial class YouTurnCreationService
             LegLength = config.Guidance.UTurnExtension,
             YouTurnLegExtensionMultiplier = 2.5,
             HeadlandWidth = headlandWidthForTurn,
+            AllowFenceSafeSTurnFallback = onToolLine,
         };
 
         _logger.LogDebug("[YouTurn] Input built: toolWidth={W:F1}m, totalHeadland={TH:F1}m, headlandWidthForTurn={HWT:F1}m, turnBoundaryPts={TB}, headlandPts={HP}",

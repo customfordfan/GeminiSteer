@@ -881,6 +881,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         {
             _rollDisengage = true;
             _rollReason = "Tractor roll/pitch attitude lost or exceeds safety bounds";
+            if (_tractorRtkHealthy)
+            {
+                _lastTractorEpochMs = Math.Max(_lastTractorEpochMs, tractorFix.UtcEpochMs);
+            }
             _lastFilterEpochMs = Math.Max(_lastFilterEpochMs, tractorFix.UtcEpochMs);
             return;
         }

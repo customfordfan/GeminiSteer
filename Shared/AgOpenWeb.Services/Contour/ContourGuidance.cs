@@ -60,6 +60,8 @@ public sealed class ContourGuidance
     public double LastCrossTrackError => _lastXte;
     /// <summary>Bumped whenever <see cref="Line"/> is rebuilt or cleared, so callers can cache.</summary>
     public int LineVersion { get; private set; }
+    /// <summary>The line's travel direction while the strip is held (true = increasing index); null when unlocked.</summary>
+    public bool? LineSameWay => _lineSameWay;
 
     /// <summary>Lock button: toggles the lock once there's a line to lock to.</summary>
     public bool SetLockToLine()
@@ -89,6 +91,7 @@ public sealed class ContourGuidance
         StripNum = -1;
         _lastLockPt = int.MaxValue;
         _hasHeld = false;
+        _lastSecond = double.NegativeInfinity;
     }
 
     // ── Recording ────────────────────────────────────────────────────────

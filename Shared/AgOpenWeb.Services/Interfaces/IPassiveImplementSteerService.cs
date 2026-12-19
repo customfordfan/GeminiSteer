@@ -5,6 +5,7 @@
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.ImplementSteer;
+using AgOpenWeb.Services.PathPlanning;
 using TrackModel = AgOpenWeb.Models.Track.Track;
 
 namespace AgOpenWeb.Services.Interfaces;
@@ -59,7 +60,9 @@ public readonly record struct PassiveImplementSteerTelemetry(
     double TractorLearnedTrust,
     double LearnedSteeringEta,
     string ActivePairingKey,
-    string LastDisengageReason);
+    string LastDisengageReason,
+    PassAcquisitionPhase AcquisitionPhase = PassAcquisitionPhase.OnPass,
+    double LeadInReferenceOffsetM = 0.0);
 
 /// <summary>
 /// Supervisor service managing passive implement steering lifecycle (estimator, SQP MPC,
@@ -105,7 +108,8 @@ public interface IPassiveImplementSteerService
         double driftE,
         double driftN,
         bool isReverse,
-        bool autoSteerEngaged);
+        bool autoSteerEngaged,
+        bool isInYouTurn = false);
 
     /// <summary>
     /// Evaluates safety stops when AutoSteer is engaged without an active line branch (e.g., before track selection),
@@ -127,6 +131,46 @@ public interface IPassiveImplementSteerService
         bool youTurnArmedWithPath);
 
     /// <summary>
+    /// Solves passive implement MPC steering along an active U-turn or S-turn path.
+    /// Enforces every hardware, RTK, roll, geometry, articulation, and runaway XTE safety guard
+    /// and never falls back to tractor-only Pure Pursuit or Stanley. Zero steady-state heap allocations.
+    /// </summary>
+    PassiveImplementGuidanceOutcome SolveTurnGuidance(
+        System.Collections.Generic.IReadOnlyList<Vec3> turnPath,
+        bool isReverse,
+        out bool turnCompleted);
+
+    /// <summary>
+    /// Solves passive implement MPC steering along an active recorded route (and optional Dubins approach).
+    /// Enforces every hardware, RTK, roll, geometry, articulation, and runaway XTE safety guard
+    /// and never falls back to tractor-only Pure Pursuit. Zero steady-state heap allocations.
+    /// </summary>
+    PassiveImplementGuidanceOutcome SolveRecordedPathGuidance(
+        RecordedRouteGuide recordedPath,
+        bool isReverse);
+
+    /// <summary>
+    /// Updates free-drive working-point cross-track error telemetry along an active recorded route
+    /// when AutoSteer is disengaged. Zero steady-state heap allocations.
+    /// </summary>
+    bool UpdateRecordedPathFreeDrivePreview(
+        RecordedRouteGuide recordedPath,
+        out double workingPointCrossTrackM);
+
+    /// <summary>
+    /// Solves passive implement MPC steering along the active contour guidance line built from
+    /// previous-pass strips. Enforces every hardware, RTK, roll, geometry, articulation, end-of-line,
+    /// and runaway XTE safety guard and never falls back to tractor-only Pure Pursuit or Stanley.
+    /// Zero steady-state heap allocations between sliding-window line rebuilds.
+    /// </summary>
+    PassiveImplementGuidanceOutcome SolveContourGuidance(
+        System.Collections.Generic.IReadOnlyList<Vec3>? contourLine,
+        int contourLineVersion,
+        int contourStripNum,
+        bool? contourLineSameWay,
+        bool isReverse);
+
+    /// <summary>
     /// Updates free-drive working-point cross-track error telemetry when AutoSteer is disengaged.
     /// Zero steady-state heap allocations.
     /// </summary>
@@ -134,6 +178,17 @@ public interface IPassiveImplementSteerService
         TrackModel track,
         int passNumber,
         double nudgeOffset,
+        out double workingPointCrossTrackM);
+
+    /// <summary>
+    /// Updates free-drive working-point cross-track error telemetry along the active contour line
+    /// when AutoSteer is disengaged. Zero steady-state heap allocations between line rebuilds.
+    /// </summary>
+    bool UpdateContourFreeDrivePreview(
+        System.Collections.Generic.IReadOnlyList<Vec3>? contourLine,
+        int contourLineVersion,
+        int contourStripNum,
+        bool? contourLineSameWay,
         out double workingPointCrossTrackM);
 
     /// <summary>

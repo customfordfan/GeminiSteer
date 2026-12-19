@@ -15,6 +15,7 @@ using AgOpenWeb.Models.Guidance;
 using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Services.Geometry;
 using AgOpenWeb.Services.Interfaces;
+using AgOpenWeb.Services.PathPlanning;
 using AgOpenWeb.Services.Pipeline;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -109,6 +110,16 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private bool _tractorRollValidThisCycle;
     private bool _isReverseThisCycle;
     private bool _wasAutoSteerEngagedLastCycle;
+    private bool _wasInYouTurnLastCycle;
+    private bool _pendingFreshAcquisition = true;
+    private TrackModel? _lastSolvedTrack;
+    private int _lastSolvedPassNumber = int.MinValue;
+    private double _lastSolvedNudgeOffset = double.NaN;
+    private bool _lastSolvedHeadingSameWay = true;
+    private double _configuredMaxArticulationDeg;
+    private PassAcquisitionPhase _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+    private double _latestLeadInRefOffsetM;
+    private bool _hasFedTractorFix;
 
     // Zero-allocation GuidanceLinePreview cache for steady-state pass tracking
     private GuidanceLinePreview? _cachedLinePreview;
@@ -120,6 +131,40 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private bool _cachedExtendCurve;
     private bool _cachedIsClosed;
     private bool _cachedHasLine;
+
+    private enum ActiveGuidanceMode
+    {
+        None = 0,
+        TrackLine = 1,
+        UTurn = 2,
+        RecordedPath = 3
+    }
+
+    private ActiveGuidanceMode _lastGuidanceMode;
+
+    // Zero-allocation GuidanceLinePreview cache for active U-turn / S-turn tracking
+    private IReadOnlyList<Vec3>? _cachedTurnPathRef;
+    private int _cachedTurnPathCount;
+    private double _cachedTurnPathFirstE;
+    private double _cachedTurnPathFirstN;
+    private double _cachedTurnPathLastE;
+    private double _cachedTurnPathLastN;
+    private GuidanceLinePreview? _cachedTurnPreview;
+    private bool _turnTrackingInitialized;
+
+    // Zero-allocation RecordedRoutePreviewAdapter cache for active recorded path playback
+    private RecordedRouteGuide? _cachedRecordedGuideRef;
+    private RecordedRoutePreviewAdapter? _cachedRecordedAdapter;
+    private RecordedRouteGuide? _lastSolvedRecordedGuide;
+    private int _recordedProgressSegHint;
+
+    // Zero-allocation GuidanceLinePreview cache for active contour guidance
+    private GuidanceLinePreview? _cachedContourPreview;
+    private int _cachedContourLineVersion = int.MinValue;
+    private int _cachedContourStripNum = -1;
+    private int _cachedContourPointCount;
+    private int _lastSolvedContourStripNum = -1;
+    private bool _wasContourModeLastSolve;
 
     // Curve-tightness warning throttle
     private DateTime _lastCurveLimitWarning = DateTime.MinValue;
@@ -171,7 +216,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _estimatorOptions = BuildEstimatorOptions(_configStore, _chainConfig.LinkageType, _implementReceiverService.ActiveSourceMode);
         _estimator = new ImplementStateEstimator(_chainConfig, _estimatorOptions);
         _learner = new RigSlipLearner(_chainConfig);
-        _mpcController = new ImplementLineMpcController(_chainConfig);
+        _configuredMaxArticulationDeg = _configStore.Tool.MaxArticulationAngleDeg;
+        _mpcController = new ImplementLineMpcController(_chainConfig, BuildMpcOptions(_configStore));
 
         LoadActivePairingLocked();
         if (_fieldService.ActiveField is { } initialField)
@@ -286,8 +332,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             if (_pairingDirty && _learner.AcceptedWindows > 0)
             {
                 profileToSave = _learner.SaveToProfile(
-                    _configStore.ActiveVehicleProfileName,
-                    _configStore.ActiveToolProfileName,
+                    _activeVehicleProfile,
+                    _activeToolProfile,
                     _configStore.ActiveImplementPairingProfile);
                 _configStore.ActiveImplementPairingProfile = profileToSave;
                 _lastPersistedAcceptedWindows = _learner.AcceptedWindows;
@@ -334,7 +380,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         double driftE,
         double driftN,
         bool isReverse,
-        bool autoSteerEngaged)
+        bool autoSteerEngaged,
+        bool isInYouTurn = false)
     {
         if (!_configStore.Tool.IsPassiveSteerEnabled)
         {
@@ -350,16 +397,45 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             if (_wasAutoSteerEngagedLastCycle && !autoSteerEngaged)
             {
                 _mpcController.Reset();
+                _cachedLinePreview?.UnlockTravelDirection();
                 _lastCommandedSteerDeg = 0.0;
                 _lastMpcSolveEpochMs = 0;
                 _borrowedRollWarnedThisSession = false;
+                _pendingFreshAcquisition = true;
+                _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+                _latestLeadInRefOffsetM = 0.0;
+                _cachedTurnPathRef = null;
+                _cachedTurnPreview = null;
+                _turnTrackingInitialized = false;
+                _cachedContourPreview?.UnlockTravelDirection();
+                _wasContourModeLastSolve = false;
+                _lastSolvedContourStripNum = -1;
+                _lastSolvedRecordedGuide = null;
+                _lastGuidanceMode = ActiveGuidanceMode.None;
                 shouldFlushAfterDisengage = _pairingDirty;
             }
             if (autoSteerEngaged && !_wasAutoSteerEngagedLastCycle)
             {
                 _lastDisengageReason = string.Empty;
+                _pendingFreshAcquisition = true;
+                _cachedLinePreview?.UnlockTravelDirection();
             }
             _wasAutoSteerEngagedLastCycle = autoSteerEngaged;
+
+            if (isInYouTurn)
+            {
+                if (!_wasInYouTurnLastCycle)
+                {
+                    _mpcController.Reset();
+                    _lastMpcSolveEpochMs = 0;
+                    _turnTrackingInitialized = false;
+                }
+                _pendingFreshAcquisition = true;
+                _cachedLinePreview?.UnlockTravelDirection();
+                _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+                _latestLeadInRefOffsetM = 0.0;
+            }
+            _wasInYouTurnLastCycle = isInYouTurn;
 
             _isReverseThisCycle = isReverse;
             _tractorRtkValidThisCycle = tractorData.IsValid && tractorData.FixQuality == 4;
@@ -407,12 +483,18 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 ? _implementReceiverService.DrainNewPackets(ref _lastConsumedImplSequence, implPackets)
                 : 0;
 
-            // Feed all implement fixes that arrived at or before tractorEpochMs in chronological order
+            // On cold start (before the first tractor fix anchors the estimator), feed tractor first
+            // so synchronous/pre-queued implement fixes are not dropped by UpdateImplementFix.
             int idx = 0;
-            while (idx < implCount && implPackets[idx].UtcEpochMs <= tractorEpochMs)
+            if (_hasFedTractorFix)
             {
-                FeedImplementPacketLocked(in implPackets[idx], activePlane, driftE, driftN);
-                idx++;
+                // Feed strictly earlier implement fixes before the tractor fix so same-timestamp (==)
+                // fixes run tractor-first then implement, matching ImplementStateEstimator.Update.
+                while (idx < implCount && implPackets[idx].UtcEpochMs < tractorEpochMs)
+                {
+                    FeedImplementPacketLocked(in implPackets[idx], activePlane, driftE, driftN);
+                    idx++;
+                }
             }
 
             _estimator.UpdateTractorFix(
@@ -421,8 +503,9 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 wheelAngleSensorDeg: wasAngleDeg,
                 tractorImuYawRateRadS: tractorYawRadS,
                 terrainMap: _terrainSurface);
+            _hasFedTractorFix = true;
 
-            // Feed any implement fixes stamped slightly ahead of tractorEpochMs
+            // Feed any implement fixes waiting from cold start or stamped ahead of tractorEpochMs
             while (idx < implCount)
             {
                 FeedImplementPacketLocked(in implPackets[idx], activePlane, driftE, driftN);
@@ -430,7 +513,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
 
             var snap = _estimator.Current;
-            if (!isReverse)
+            if (!isReverse && !isInYouTurn)
             {
                 _learner.Observe(in snap, _estimator, _mpcController);
                 if (_learner.AcceptedWindows != _lastObservedAcceptedWindows)
@@ -523,14 +606,41 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                     StatusMessage: curveWarningMessage);
             }
 
+            bool solveGap = _lastMpcSolveEpochMs > 0 && (_lastTractorEpochMs - _lastMpcSolveEpochMs) > 600;
+            bool targetChanged = !ReferenceEquals(_lastSolvedTrack, track) ||
+                                 _lastSolvedPassNumber != passNumber ||
+                                 Math.Abs(_lastSolvedNudgeOffset - nudgeOffset) > 1e-4 ||
+                                 _lastSolvedHeadingSameWay != isHeadingSameWay ||
+                                 _lastGuidanceMode != ActiveGuidanceMode.TrackLine ||
+                                 _lastMpcSolveEpochMs == 0;
+            bool needsFreshAcquisition = _pendingFreshAcquisition || solveGap || targetChanged;
+
             double dtSec = _lastTractorDtSec;
-            if (_lastMpcSolveEpochMs > 0 && _lastTractorEpochMs > _lastMpcSolveEpochMs)
+            if (!needsFreshAcquisition && _lastMpcSolveEpochMs > 0 && _lastTractorEpochMs > _lastMpcSolveEpochMs)
             {
                 dtSec = Math.Clamp((_lastTractorEpochMs - _lastMpcSolveEpochMs) * 0.001, 0.005, 0.50);
             }
             _lastMpcSolveEpochMs = _lastTractorEpochMs;
 
             var snap = _estimator.Current;
+            if (needsFreshAcquisition)
+            {
+                preview.SetTravelDirection(isHeadingSameWay, lockDirection: true);
+                _mpcController.BeginPassAcquisition(snap, preview, _configStore.Tool.MaxArticulationAngleDeg);
+                _learner.ResetWindow();
+                _pendingFreshAcquisition = false;
+                _lastSolvedTrack = track;
+                _lastSolvedPassNumber = passNumber;
+                _lastSolvedNudgeOffset = nudgeOffset;
+                _lastSolvedHeadingSameWay = isHeadingSameWay;
+                _lastGuidanceMode = ActiveGuidanceMode.TrackLine;
+                _wasContourModeLastSolve = false;
+            }
+            else
+            {
+                _wasContourModeLastSolve = false;
+            }
+
             var mpcResult = _mpcController.Solve(
                 snap,
                 preview,
@@ -542,6 +652,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             _lastMpcResult = mpcResult;
             _latestWorkingPointErrorM = mpcResult.CurrentWorkingPointErrorM;
             _latestTractorCrossTrackM = mpcResult.CurrentTractorCrossTrackM;
+            _latestAcquisitionPhase = mpcResult.AcquisitionPhase;
+            _latestLeadInRefOffsetM = mpcResult.LeadInReferenceOffsetM;
 
             if (!mpcResult.IsValid || mpcResult.ShouldDisengageAutoSteer)
             {
@@ -581,9 +693,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                     StatusMessage: curveWarningMessage);
             }
 
-            // Runaway working-point cross-track error safety bound
-            double maxWpErrM = Math.Max(0.10, _configStore.Tool.MaxWorkingPointErrorM);
-            if (Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxWpErrM)
+            // Acquisition-aware runaway working-point cross-track error safety bound
+            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, needsFreshAcquisition))
             {
                 RecordSafetyDisengageLocked(RunawayWorkingPointErrorReason);
                 PublishLocked();
@@ -599,18 +710,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                     StatusMessage: curveWarningMessage);
             }
 
-            bool isJointed = _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
-            bool usingBorrowedRoll = isJointed &&
-                                     snap.ActiveRollSource != ImplementRollSource.Sensor &&
-                                     (snap.ActiveRollSource == ImplementRollSource.BorrowedFromTractor ||
-                                      snap.OperatorWarningRequired ||
-                                      !_configStore.Tool.HasDedicatedImplementRoll);
-            if (usingBorrowedRoll && !_borrowedRollWarnedThisSession)
-            {
-                _borrowedRollWarnedThisSession = true;
-                _logger.LogWarning("[PassiveImplementSteer] {Warning}", BorrowedRollWarningMessage);
-                curveWarningMessage ??= BorrowedRollWarningMessage;
-            }
+            ApplyBorrowedRollWarningLocked(in snap, ref curveWarningMessage);
 
             _lastCommandedSteerDeg = mpcResult.CommandedSteerAngleDeg;
             PublishLocked();
@@ -624,6 +724,783 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
                 DisengageReason: null,
                 StatusMessage: curveWarningMessage);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public PassiveImplementGuidanceOutcome SolveTurnGuidance(
+        IReadOnlyList<Vec3> turnPath,
+        bool isReverse,
+        out bool turnCompleted)
+    {
+        turnCompleted = false;
+        lock (_syncLock)
+        {
+            EnsureRigConfiguredLocked();
+            _isReverseThisCycle = isReverse;
+
+            if (TryEvaluatePreSolveSafetyFaultLocked(out string safetyFault))
+            {
+                RecordSafetyDisengageLocked(safetyFault);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: safetyFault,
+                    StatusMessage: null);
+            }
+
+            if (turnPath == null || turnPath.Count < 2)
+            {
+                _lastCommandedSteerDeg = 0.0;
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: false,
+                    ShouldDisengage: false,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: null,
+                    StatusMessage: null);
+            }
+
+            var preview = GetOrBuildTurnPreviewLocked(turnPath);
+
+            bool solveGap = _lastMpcSolveEpochMs > 0 && (_lastTractorEpochMs - _lastMpcSolveEpochMs) > 600;
+            bool needsInit = !_turnTrackingInitialized ||
+                             solveGap ||
+                             _lastGuidanceMode != ActiveGuidanceMode.UTurn ||
+                             _lastMpcSolveEpochMs == 0;
+
+            double dtSec = _lastTractorDtSec;
+            if (!needsInit && _lastMpcSolveEpochMs > 0 && _lastTractorEpochMs > _lastMpcSolveEpochMs)
+            {
+                dtSec = Math.Clamp((_lastTractorEpochMs - _lastMpcSolveEpochMs) * 0.001, 0.005, 0.50);
+            }
+            _lastMpcSolveEpochMs = _lastTractorEpochMs;
+
+            var snap = _estimator.Current;
+            if (needsInit)
+            {
+                _mpcController.BeginTurnTracking(snap, preview);
+                _learner.ResetWindow();
+                _turnTrackingInitialized = true;
+                _lastGuidanceMode = ActiveGuidanceMode.UTurn;
+            }
+            _wasContourModeLastSolve = false;
+
+            var mpcResult = _mpcController.Solve(
+                snap,
+                preview,
+                dtSec,
+                trackMemory: _estimator.TrackMemory,
+                terrainMap: _terrainSurface,
+                mapCheckResult: _estimator.MapCheckService.LastResult,
+                isTurnPath: true);
+
+            _lastMpcResult = mpcResult;
+            _latestWorkingPointErrorM = mpcResult.CurrentWorkingPointErrorM;
+            _latestTractorCrossTrackM = mpcResult.CurrentTractorCrossTrackM;
+            _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+            _latestLeadInRefOffsetM = 0.0;
+
+            if (!mpcResult.IsValid || mpcResult.ShouldDisengageAutoSteer)
+            {
+                string reason = !string.IsNullOrEmpty(mpcResult.SafetyReason)
+                    ? mpcResult.SafetyReason
+                    : "AutoSteer disengaged - implement steering solver fault";
+                RecordSafetyDisengageLocked(reason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: reason,
+                    StatusMessage: null);
+            }
+
+            double maxWpErrM = Math.Max(0.10, _configStore.Tool.MaxWorkingPointErrorM);
+            if (Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxWpErrM)
+            {
+                RecordSafetyDisengageLocked(RunawayWorkingPointErrorReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: RunawayWorkingPointErrorReason,
+                    StatusMessage: null);
+            }
+
+            turnCompleted = mpcResult.IsAtEndOfTrack;
+            _lastCommandedSteerDeg = turnCompleted ? 0.0 : mpcResult.CommandedSteerAngleDeg;
+            PublishLocked();
+
+            return new PassiveImplementGuidanceOutcome(
+                HasGuidance: !turnCompleted,
+                HasLine: true,
+                ShouldDisengage: false,
+                IsAtEndOfTrack: turnCompleted,
+                SteerAngleDeg: turnCompleted ? 0.0 : mpcResult.CommandedSteerAngleDeg,
+                WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                DisengageReason: null,
+                StatusMessage: null);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public PassiveImplementGuidanceOutcome SolveContourGuidance(
+        IReadOnlyList<Vec3>? contourLine,
+        int contourLineVersion,
+        int contourStripNum,
+        bool? contourLineSameWay,
+        bool isReverse)
+    {
+        lock (_syncLock)
+        {
+            EnsureRigConfiguredLocked();
+            _isReverseThisCycle = isReverse;
+
+            if (TryEvaluatePreSolveSafetyFaultLocked(out string safetyFault))
+            {
+                RecordSafetyDisengageLocked(safetyFault);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: safetyFault,
+                    StatusMessage: null);
+            }
+
+            var preview = GetOrBuildContourPreviewLocked(
+                contourLine,
+                contourLineVersion,
+                contourStripNum,
+                out GuidanceLinePreview? previousPreview,
+                out bool rebuilt);
+
+            if (preview == null)
+            {
+                _lastCommandedSteerDeg = 0.0;
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: false,
+                    ShouldDisengage: false,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: null,
+                    StatusMessage: null);
+            }
+
+            var snap = _estimator.Current;
+            bool resolvedForward;
+            if (contourLineSameWay.HasValue)
+            {
+                resolvedForward = contourLineSameWay.Value;
+                preview.SetTravelDirection(resolvedForward, lockDirection: true);
+            }
+            else if (rebuilt || !preview.IsDirectionLocked)
+            {
+                resolvedForward = preview.AcquireDirectionFromHeading(
+                    snap.TractorAxleE,
+                    snap.TractorAxleN,
+                    snap.TractorHeadingRad,
+                    lockDirection: true);
+            }
+            else
+            {
+                resolvedForward = preview.IsTravelingForward;
+            }
+
+            bool solveGap = _lastMpcSolveEpochMs > 0 && (_lastTractorEpochMs - _lastMpcSolveEpochMs) > 600;
+            bool freshEngageOrModeSwitch = _pendingFreshAcquisition ||
+                                           !_wasContourModeLastSolve ||
+                                           solveGap ||
+                                           _lastMpcSolveEpochMs == 0;
+            bool directionFlipped = !freshEngageOrModeSwitch &&
+                                    rebuilt &&
+                                    previousPreview != null &&
+                                    (resolvedForward != previousPreview.IsTravelingForward);
+            bool stripJumped = !freshEngageOrModeSwitch &&
+                               _lastSolvedContourStripNum >= 0 &&
+                               contourStripNum >= 0 &&
+                               contourStripNum != _lastSolvedContourStripNum &&
+                               Math.Abs(preview.Project(snap.WorkingPointE, snap.WorkingPointN, hintSegmentIndex: -1).SignedCrossTrackM) >= 0.35;
+            bool needsFreshAcquisition = freshEngageOrModeSwitch || directionFlipped || stripJumped;
+
+            double dtSec = _lastTractorDtSec;
+            if (!needsFreshAcquisition && _lastMpcSolveEpochMs > 0 && _lastTractorEpochMs > _lastMpcSolveEpochMs)
+            {
+                dtSec = Math.Clamp((_lastTractorEpochMs - _lastMpcSolveEpochMs) * 0.001, 0.005, 0.50);
+            }
+            _lastMpcSolveEpochMs = _lastTractorEpochMs;
+
+            if (needsFreshAcquisition)
+            {
+                _mpcController.BeginPassAcquisition(snap, preview, _configStore.Tool.MaxArticulationAngleDeg);
+                _learner.ResetWindow();
+                _pendingFreshAcquisition = false;
+                _lastSolvedTrack = null;
+            }
+            else if (rebuilt && previousPreview != null)
+            {
+                _mpcController.RebaseSlidingPath(in snap, previousPreview, preview);
+            }
+
+            _wasContourModeLastSolve = true;
+            _lastSolvedContourStripNum = contourStripNum;
+
+            var mpcResult = _mpcController.Solve(
+                snap,
+                preview,
+                dtSec,
+                trackMemory: _estimator.TrackMemory,
+                terrainMap: _terrainSurface,
+                mapCheckResult: _estimator.MapCheckService.LastResult);
+
+            _lastMpcResult = mpcResult;
+            _latestWorkingPointErrorM = mpcResult.CurrentWorkingPointErrorM;
+            _latestTractorCrossTrackM = mpcResult.CurrentTractorCrossTrackM;
+            _latestAcquisitionPhase = mpcResult.AcquisitionPhase;
+            _latestLeadInRefOffsetM = mpcResult.LeadInReferenceOffsetM;
+
+            if (!mpcResult.IsValid || mpcResult.ShouldDisengageAutoSteer)
+            {
+                string reason = !string.IsNullOrEmpty(mpcResult.SafetyReason)
+                    ? mpcResult.SafetyReason
+                    : "AutoSteer disengaged - implement steering solver fault";
+                RecordSafetyDisengageLocked(reason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: reason,
+                    StatusMessage: null);
+            }
+
+            if (mpcResult.IsAtEndOfTrack)
+            {
+                string endReason = Pipeline.GpsPipelineService.ContourEndReason;
+                RecordSafetyDisengageLocked(endReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: true,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: endReason,
+                    StatusMessage: null);
+            }
+
+            // Acquisition-aware runaway working-point cross-track error safety bound
+            double maxWpErrM = Math.Max(0.10, _configStore.Tool.MaxWorkingPointErrorM);
+            double maxCaptureM = _mpcController.LeadInPlanner.ComputeEffectiveMaxCaptureOffsetM(maxWpErrM);
+            double activeTrackingErrM;
+            if (mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring)
+            {
+                double corridorLo = Math.Min(0.0, mpcResult.LeadInReferenceOffsetM);
+                double corridorHi = Math.Max(0.0, mpcResult.LeadInReferenceOffsetM);
+                activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM < corridorLo
+                    ? (mpcResult.CurrentWorkingPointErrorM - corridorLo)
+                    : (mpcResult.CurrentWorkingPointErrorM > corridorHi
+                        ? (mpcResult.CurrentWorkingPointErrorM - corridorHi)
+                        : 0.0);
+            }
+            else
+            {
+                activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM;
+            }
+
+            bool exceededTrackingBound = Math.Abs(activeTrackingErrM) > maxWpErrM;
+            bool exceededInitialCaptureEnvelope = needsFreshAcquisition &&
+                                                  Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM;
+            bool exceededOuterCorridor = mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring &&
+                                         Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM + maxWpErrM;
+
+            if (exceededTrackingBound || exceededInitialCaptureEnvelope || exceededOuterCorridor)
+            {
+                RecordSafetyDisengageLocked(RunawayWorkingPointErrorReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: RunawayWorkingPointErrorReason,
+                    StatusMessage: null);
+            }
+
+            string? statusMessage = null;
+            bool isJointed = _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
+            bool usingBorrowedRoll = isJointed &&
+                                     snap.ActiveRollSource != ImplementRollSource.Sensor &&
+                                     (snap.ActiveRollSource == ImplementRollSource.BorrowedFromTractor ||
+                                      snap.OperatorWarningRequired ||
+                                      !_configStore.Tool.HasDedicatedImplementRoll);
+            if (usingBorrowedRoll && !_borrowedRollWarnedThisSession)
+            {
+                _borrowedRollWarnedThisSession = true;
+                _logger.LogWarning("[PassiveImplementSteer] {Warning}", BorrowedRollWarningMessage);
+                statusMessage = BorrowedRollWarningMessage;
+            }
+
+            _lastCommandedSteerDeg = mpcResult.CommandedSteerAngleDeg;
+            PublishLocked();
+            return new PassiveImplementGuidanceOutcome(
+                HasGuidance: true,
+                HasLine: true,
+                ShouldDisengage: false,
+                IsAtEndOfTrack: mpcResult.IsAtEndOfTrack,
+                SteerAngleDeg: mpcResult.CommandedSteerAngleDeg,
+                WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                DisengageReason: null,
+                StatusMessage: statusMessage);
+        }
+    }
+
+    public bool UpdateContourFreeDrivePreview(
+        IReadOnlyList<Vec3>? contourLine,
+        int contourLineVersion,
+        int contourStripNum,
+        bool? contourLineSameWay,
+        out double workingPointCrossTrackM)
+    {
+        workingPointCrossTrackM = 0.0;
+        if (!_configStore.Tool.IsPassiveSteerEnabled)
+        {
+            return false;
+        }
+
+        lock (_syncLock)
+        {
+            EnsureRigConfiguredLocked();
+            var snap = _estimator.Current;
+            if (!snap.IsValid)
+            {
+                return false;
+            }
+
+            var preview = GetOrBuildContourPreviewLocked(
+                contourLine,
+                contourLineVersion,
+                contourStripNum,
+                out _,
+                out bool rebuilt);
+            if (preview == null)
+            {
+                return false;
+            }
+
+            if (contourLineSameWay.HasValue)
+            {
+                preview.SetTravelDirection(contourLineSameWay.Value, lockDirection: true);
+            }
+            else if (rebuilt || !preview.IsDirectionLocked)
+            {
+                preview.AcquireDirectionFromHeading(
+                    snap.TractorAxleE,
+                    snap.TractorAxleN,
+                    snap.TractorHeadingRad,
+                    lockDirection: true);
+            }
+
+            var wpProj = preview.Project(snap.WorkingPointE, snap.WorkingPointN);
+            var trProj = preview.Project(snap.TractorAxleE, snap.TractorAxleN);
+            _latestWorkingPointErrorM = wpProj.SignedCrossTrackM;
+            _latestTractorCrossTrackM = trProj.SignedCrossTrackM;
+            workingPointCrossTrackM = _latestWorkingPointErrorM;
+            PublishLocked();
+            return true;
+        }
+    }
+
+    private GuidanceLinePreview? GetOrBuildContourPreviewLocked(
+        IReadOnlyList<Vec3>? contourLine,
+        int contourLineVersion,
+        int contourStripNum,
+        out GuidanceLinePreview? previousPreview,
+        out bool rebuilt)
+    {
+        previousPreview = _cachedContourPreview;
+        rebuilt = false;
+
+        if (contourLine == null || contourLine.Count < 2)
+        {
+            return null;
+        }
+
+        if (_cachedContourPreview != null &&
+            _cachedContourLineVersion == contourLineVersion &&
+            _cachedContourStripNum == contourStripNum &&
+            _cachedContourPointCount == contourLine.Count)
+        {
+            return _cachedContourPreview;
+        }
+
+        try
+        {
+            var preview = GuidanceLinePreview.FromCurve(contourLine, isClosed: false);
+            _cachedContourPreview = preview;
+            _cachedContourLineVersion = contourLineVersion;
+            _cachedContourStripNum = contourStripNum;
+            _cachedContourPointCount = contourLine.Count;
+            rebuilt = true;
+            return preview;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private GuidanceLinePreview GetOrBuildTurnPreviewLocked(IReadOnlyList<Vec3> turnPath)
+    {
+        int count = turnPath.Count;
+        var first = turnPath[0];
+        var last = turnPath[count - 1];
+
+        if (_cachedTurnPreview != null &&
+            ReferenceEquals(_cachedTurnPathRef, turnPath) &&
+            _cachedTurnPathCount == count &&
+            _cachedTurnPathFirstE == first.Easting &&
+            _cachedTurnPathFirstN == first.Northing &&
+            _cachedTurnPathLastE == last.Easting &&
+            _cachedTurnPathLastN == last.Northing)
+        {
+            return _cachedTurnPreview;
+        }
+
+        var preview = GuidanceLinePreview.FromCurve(turnPath, isClosed: false);
+        preview.SetTravelDirection(forward: true, lockDirection: true);
+
+        _cachedTurnPathRef = turnPath;
+        _cachedTurnPathCount = count;
+        _cachedTurnPathFirstE = first.Easting;
+        _cachedTurnPathFirstN = first.Northing;
+        _cachedTurnPathLastE = last.Easting;
+        _cachedTurnPathLastN = last.Northing;
+        _cachedTurnPreview = preview;
+        _turnTrackingInitialized = false;
+        return preview;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    public PassiveImplementGuidanceOutcome SolveRecordedPathGuidance(
+        RecordedRouteGuide recordedPath,
+        bool isReverse)
+    {
+        lock (_syncLock)
+        {
+            EnsureRigConfiguredLocked();
+            _isReverseThisCycle = isReverse;
+
+            if (TryEvaluatePreSolveSafetyFaultLocked(out string safetyFault))
+            {
+                RecordSafetyDisengageLocked(safetyFault);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: safetyFault,
+                    StatusMessage: null);
+            }
+
+            var adapter = recordedPath != null ? GetOrBuildRecordedAdapterLocked(recordedPath) : null;
+            if (adapter == null)
+            {
+                string endReason = Pipeline.GpsPipelineService.RecordedPathEndReason;
+                RecordSafetyDisengageLocked(endReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: false,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: true,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: 0.0,
+                    TractorCrossTrackM: 0.0,
+                    DisengageReason: endReason,
+                    StatusMessage: null);
+            }
+
+            bool solveGap = _lastMpcSolveEpochMs > 0 && (_lastTractorEpochMs - _lastMpcSolveEpochMs) > 600;
+            bool targetChanged = !ReferenceEquals(_lastSolvedRecordedGuide, recordedPath) ||
+                                 _lastGuidanceMode != ActiveGuidanceMode.RecordedPath ||
+                                 _wasContourModeLastSolve ||
+                                 _lastMpcSolveEpochMs == 0;
+            bool needsFreshAcquisition = _pendingFreshAcquisition || solveGap || targetChanged;
+
+            double dtSec = _lastTractorDtSec;
+            if (!needsFreshAcquisition && _lastMpcSolveEpochMs > 0 && _lastTractorEpochMs > _lastMpcSolveEpochMs)
+            {
+                dtSec = Math.Clamp((_lastTractorEpochMs - _lastMpcSolveEpochMs) * 0.001, 0.005, 0.50);
+            }
+            _lastMpcSolveEpochMs = _lastTractorEpochMs;
+
+            var snap = _estimator.Current;
+            if (needsFreshAcquisition)
+            {
+                _mpcController.BeginRecordedRouteAcquisition(
+                    snap,
+                    adapter.Preview,
+                    _recordedProgressSegHint,
+                    _configStore.Tool.MaxArticulationAngleDeg);
+                _learner.ResetWindow();
+                _pendingFreshAcquisition = false;
+                _lastSolvedRecordedGuide = recordedPath;
+                _lastGuidanceMode = ActiveGuidanceMode.RecordedPath;
+                _wasContourModeLastSolve = false;
+            }
+
+            var mpcResult = _mpcController.Solve(
+                snap,
+                adapter.Preview,
+                dtSec,
+                trackMemory: _estimator.TrackMemory,
+                terrainMap: _terrainSurface,
+                mapCheckResult: _estimator.MapCheckService.LastResult,
+                isTurnPath: false,
+                useMonotonicProjection: true);
+
+            _recordedProgressSegHint = Math.Max(0, _mpcController.LastTractorSegmentHint);
+            _lastMpcResult = mpcResult;
+            _latestWorkingPointErrorM = mpcResult.CurrentWorkingPointErrorM;
+            _latestTractorCrossTrackM = mpcResult.CurrentTractorCrossTrackM;
+            _latestAcquisitionPhase = mpcResult.AcquisitionPhase;
+            _latestLeadInRefOffsetM = mpcResult.LeadInReferenceOffsetM;
+
+            if (!mpcResult.IsValid || mpcResult.ShouldDisengageAutoSteer)
+            {
+                string reason = !string.IsNullOrEmpty(mpcResult.SafetyReason)
+                    ? mpcResult.SafetyReason
+                    : "AutoSteer disengaged - implement steering solver fault";
+                RecordSafetyDisengageLocked(reason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: reason,
+                    StatusMessage: null);
+            }
+
+            if (mpcResult.IsAtEndOfTrack)
+            {
+                string endReason = Pipeline.GpsPipelineService.RecordedPathEndReason;
+                RecordSafetyDisengageLocked(endReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: true,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: endReason,
+                    StatusMessage: null);
+            }
+
+            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, needsFreshAcquisition))
+            {
+                RecordSafetyDisengageLocked(RunawayWorkingPointErrorReason);
+                PublishLocked();
+                return new PassiveImplementGuidanceOutcome(
+                    HasGuidance: false,
+                    HasLine: true,
+                    ShouldDisengage: true,
+                    IsAtEndOfTrack: false,
+                    SteerAngleDeg: 0.0,
+                    WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                    TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                    DisengageReason: RunawayWorkingPointErrorReason,
+                    StatusMessage: null);
+            }
+
+            string? statusMsg = null;
+            ApplyBorrowedRollWarningLocked(in snap, ref statusMsg);
+
+            _lastCommandedSteerDeg = mpcResult.CommandedSteerAngleDeg;
+            PublishLocked();
+            return new PassiveImplementGuidanceOutcome(
+                HasGuidance: true,
+                HasLine: true,
+                ShouldDisengage: false,
+                IsAtEndOfTrack: false,
+                SteerAngleDeg: mpcResult.CommandedSteerAngleDeg,
+                WorkingPointCrossTrackM: mpcResult.CurrentWorkingPointErrorM,
+                TractorCrossTrackM: mpcResult.CurrentTractorCrossTrackM,
+                DisengageReason: null,
+                StatusMessage: statusMsg);
+        }
+    }
+
+    public bool UpdateRecordedPathFreeDrivePreview(
+        RecordedRouteGuide recordedPath,
+        out double workingPointCrossTrackM)
+    {
+        workingPointCrossTrackM = 0.0;
+        if (!_configStore.Tool.IsPassiveSteerEnabled || recordedPath == null)
+        {
+            return false;
+        }
+
+        lock (_syncLock)
+        {
+            EnsureRigConfiguredLocked();
+            var snap = _estimator.Current;
+            if (!snap.IsValid)
+            {
+                return false;
+            }
+
+            var adapter = GetOrBuildRecordedAdapterLocked(recordedPath);
+            if (adapter == null)
+            {
+                return false;
+            }
+
+            var trProj = adapter.Preview.ProjectMonotonicByDistance(
+                snap.TractorAxleE,
+                snap.TractorAxleN,
+                _recordedProgressSegHint,
+                backMeters: 4.0,
+                forwardMeters: 16.0,
+                referenceHeadingRad: snap.TractorHeadingRad,
+                maxHeadingDiffRad: 1.55);
+
+            if (Math.Abs(trProj.SignedCrossTrackM) > 12.0)
+            {
+                trProj = adapter.Preview.ProjectHeadingAware(
+                    snap.TractorAxleE,
+                    snap.TractorAxleN,
+                    snap.TractorHeadingRad,
+                    maxHeadingDiffRad: 1.55);
+            }
+
+            _recordedProgressSegHint = trProj.SegmentIndex;
+
+            var wpProj = adapter.Preview.ProjectMonotonicByDistance(
+                snap.WorkingPointE,
+                snap.WorkingPointN,
+                trProj.SegmentIndex,
+                backMeters: 16.0,
+                forwardMeters: 8.0,
+                referenceHeadingRad: snap.WorkingPointHeadingRad,
+                maxHeadingDiffRad: 1.55);
+
+            _latestWorkingPointErrorM = wpProj.SignedCrossTrackM;
+            _latestTractorCrossTrackM = trProj.SignedCrossTrackM;
+            workingPointCrossTrackM = _latestWorkingPointErrorM;
+            PublishLocked();
+            return true;
+        }
+    }
+
+    private RecordedRoutePreviewAdapter? GetOrBuildRecordedAdapterLocked(RecordedRouteGuide recordedPath)
+    {
+        if (ReferenceEquals(_cachedRecordedGuideRef, recordedPath))
+        {
+            return _cachedRecordedAdapter;
+        }
+
+        var adapter = recordedPath.GetPreviewAdapter();
+        _cachedRecordedGuideRef = recordedPath;
+        _cachedRecordedAdapter = adapter;
+        _recordedProgressSegHint = adapter?.StartSegmentIndex ?? 0;
+        _lastSolvedRecordedGuide = null;
+        return adapter;
+    }
+
+    private bool HasExceededWorkingPointErrorBoundLocked(
+        in ImplementMpcSolveResult mpcResult,
+        bool needsFreshAcquisition)
+    {
+        double maxWpErrM = Math.Max(0.10, _configStore.Tool.MaxWorkingPointErrorM);
+        double maxCaptureM = _mpcController.LeadInPlanner.ComputeEffectiveMaxCaptureOffsetM(maxWpErrM);
+        double activeTrackingErrM;
+        if (mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring)
+        {
+            double corridorLo = Math.Min(0.0, mpcResult.LeadInReferenceOffsetM);
+            double corridorHi = Math.Max(0.0, mpcResult.LeadInReferenceOffsetM);
+            activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM < corridorLo
+                ? (mpcResult.CurrentWorkingPointErrorM - corridorLo)
+                : (mpcResult.CurrentWorkingPointErrorM > corridorHi
+                    ? (mpcResult.CurrentWorkingPointErrorM - corridorHi)
+                    : 0.0);
+        }
+        else
+        {
+            activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM;
+        }
+
+        bool exceededTrackingBound = Math.Abs(activeTrackingErrM) > maxWpErrM;
+        bool exceededInitialCaptureEnvelope = needsFreshAcquisition &&
+                                              Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM;
+        bool exceededOuterCorridor = mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring &&
+                                     Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM + maxWpErrM;
+
+        return exceededTrackingBound || exceededInitialCaptureEnvelope || exceededOuterCorridor;
+    }
+
+    private void ApplyBorrowedRollWarningLocked(in ImplementEstimatorSnapshot snap, ref string? statusMessage)
+    {
+        bool isJointed = _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
+        bool usingBorrowedRoll = isJointed &&
+                                 snap.ActiveRollSource != ImplementRollSource.Sensor &&
+                                 (snap.ActiveRollSource == ImplementRollSource.BorrowedFromTractor ||
+                                  snap.OperatorWarningRequired ||
+                                  !_configStore.Tool.HasDedicatedImplementRoll);
+        if (usingBorrowedRoll && !_borrowedRollWarnedThisSession)
+        {
+            _borrowedRollWarnedThisSession = true;
+            _logger.LogWarning("[PassiveImplementSteer] {Warning}", BorrowedRollWarningMessage);
+            statusMessage ??= BorrowedRollWarningMessage;
         }
     }
 
@@ -765,12 +1642,6 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         bool isJointed = linkage is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
         bool receiverConfigured = _implementReceiverService.ActiveSourceMode != ImplementReceiverSourceMode.Disabled;
 
-        if (_isReverseThisCycle)
-        {
-            reason = ReverseNotSupportedReason;
-            return true;
-        }
-
         // 1. Jointed implements require an active implement receiver
         if (isJointed && !receiverConfigured)
         {
@@ -778,27 +1649,43 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             return true;
         }
 
-        var snap = _estimator.Current;
-
-        // 2. Tractor RTK Fixed is mandatory for passive implement steering
-        if (!_tractorRtkValidThisCycle || snap.HealthStatus == EstimatorHealthStatus.TractorFixOrRtkLost)
+        // 2. Live tractor RTK Fixed is mandatory for passive implement steering
+        //    (checked before reverse so a FixQuality=0 fix at (0,0) does not trigger false IsReverse)
+        if (!_tractorRtkValidThisCycle)
         {
             reason = MissingTractorRtkReason;
             return true;
         }
 
-        // 3. Tractor roll correction (and dedicated implement roll when configured) must be valid
+        // 3. Live tractor roll correction must be valid
         if (!_tractorRollValidThisCycle)
         {
             reason = LostTractorRollReason;
             return true;
         }
 
+        // 4. Reverse is not supported under passive implement steering
+        if (_isReverseThisCycle)
+        {
+            reason = ReverseNotSupportedReason;
+            return true;
+        }
+
+        var snap = _estimator.Current;
+
+        // 5. Estimator roll / attitude fault (dedicated implement roll or tractor roll)
         if (snap.HealthStatus == EstimatorHealthStatus.RollSensorFault)
         {
             reason = snap.SafetyReason.StartsWith("Tractor", StringComparison.OrdinalIgnoreCase)
                 ? LostTractorRollReason
                 : LostDedicatedImplementRollReason;
+            return true;
+        }
+
+        // 6. Estimator tractor RTK loss
+        if (snap.HealthStatus == EstimatorHealthStatus.TractorFixOrRtkLost)
+        {
+            reason = MissingTractorRtkReason;
             return true;
         }
 
@@ -853,7 +1740,19 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastDisengageReason = reason;
         _lastCommandedSteerDeg = 0.0;
         _lastMpcSolveEpochMs = 0;
+        _pendingFreshAcquisition = true;
+        _lastSolvedTrack = null;
+        _lastSolvedPassNumber = int.MinValue;
+        _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+        _latestLeadInRefOffsetM = 0.0;
         _mpcController.Reset();
+        _cachedLinePreview?.UnlockTravelDirection();
+        _cachedContourPreview?.UnlockTravelDirection();
+        _wasContourModeLastSolve = false;
+        _lastSolvedContourStripNum = -1;
+        _turnTrackingInitialized = false;
+        _lastSolvedRecordedGuide = null;
+        _lastGuidanceMode = ActiveGuidanceMode.None;
         _autoSteerService.Disengage();
     }
 
@@ -1000,7 +1899,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         bool configChanged = desiredConfig != _chainConfig ||
                              desiredOptions.HasDedicatedImplementRoll != _estimatorOptions.HasDedicatedImplementRoll ||
                              desiredOptions.ImplementHasDualHeading != _estimatorOptions.ImplementHasDualHeading ||
-                             desiredOptions.ExpectImplementReceiver != _estimatorOptions.ExpectImplementReceiver;
+                             desiredOptions.ExpectImplementReceiver != _estimatorOptions.ExpectImplementReceiver ||
+                             Math.Abs(_configStore.Tool.MaxArticulationAngleDeg - _configuredMaxArticulationDeg) > 1e-6;
 
         if (!configChanged && !profilePairChanged)
         {
@@ -1009,13 +1909,34 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
         _chainConfig = desiredConfig;
         _estimatorOptions = desiredOptions;
+        _configuredMaxArticulationDeg = _configStore.Tool.MaxArticulationAngleDeg;
         _estimator = new ImplementStateEstimator(_chainConfig, _estimatorOptions);
+        _hasFedTractorFix = false;
         _learner = new RigSlipLearner(_chainConfig);
-        _mpcController = new ImplementLineMpcController(_chainConfig);
+        _mpcController = new ImplementLineMpcController(_chainConfig, BuildMpcOptions(_configStore));
         _cachedLinePreview = null;
         _cachedSourceTrack = null;
+        _cachedTurnPathRef = null;
+        _cachedTurnPreview = null;
+        _turnTrackingInitialized = false;
+        _cachedContourPreview = null;
+        _cachedContourLineVersion = int.MinValue;
+        _cachedContourStripNum = -1;
+        _cachedContourPointCount = 0;
+        _lastSolvedContourStripNum = -1;
+        _wasContourModeLastSolve = false;
+        _cachedRecordedGuideRef = null;
+        _cachedRecordedAdapter = null;
+        _lastSolvedRecordedGuide = null;
+        _recordedProgressSegHint = 0;
+        _lastGuidanceMode = ActiveGuidanceMode.None;
         _lastMpcSolveEpochMs = 0;
         _lastCommandedSteerDeg = 0.0;
+        _pendingFreshAcquisition = true;
+        _lastSolvedTrack = null;
+        _lastSolvedPassNumber = int.MinValue;
+        _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+        _latestLeadInRefOffsetM = 0.0;
         _borrowedRollWarnedThisSession = false;
 
         LoadActivePairingLocked();
@@ -1116,6 +2037,12 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         };
     }
 
+    private static ImplementMpcOptions BuildMpcOptions(ConfigurationStore store) =>
+        new()
+        {
+            MaxHitchArticulationDeg = store.Tool.MaxArticulationAngleDeg
+        };
+
     private PassiveImplementSteerTelemetry BuildTelemetryLocked()
     {
         bool enabled = _configStore.Tool.IsPassiveSteerEnabled;
@@ -1175,7 +2102,9 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             TractorLearnedTrust: learn.TractorRearModel.TrustWeight,
             LearnedSteeringEta: learn.LearnedSteeringEta,
             ActivePairingKey: _activePairingDisplay,
-            LastDisengageReason: _lastDisengageReason);
+            LastDisengageReason: _lastDisengageReason,
+            AcquisitionPhase: _latestAcquisitionPhase,
+            LeadInReferenceOffsetM: _latestLeadInRefOffsetM);
     }
 
     private void OnStoreProfileLoadedOrSaved(object? sender, EventArgs e)
@@ -1230,6 +2159,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private void ApplyFieldChangeLocked(Field? field)
     {
         _estimator.Reset(clearLearnedModel: false);
+        _hasFedTractorFix = false;
         _learner.ResetWindow();
         _mpcController.Reset();
         _implementReceiverService.Reset();
@@ -1240,6 +2170,23 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastTractorEpochMs = 0;
         _latestWorkingPointErrorM = 0.0;
         _latestTractorCrossTrackM = 0.0;
+        _pendingFreshAcquisition = true;
+        _lastSolvedTrack = null;
+        _lastSolvedPassNumber = int.MinValue;
+        _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
+        _latestLeadInRefOffsetM = 0.0;
+        _wasInYouTurnLastCycle = false;
+        _cachedContourPreview = null;
+        _cachedContourLineVersion = int.MinValue;
+        _cachedContourStripNum = -1;
+        _cachedContourPointCount = 0;
+        _lastSolvedContourStripNum = -1;
+        _wasContourModeLastSolve = false;
+        _cachedRecordedGuideRef = null;
+        _cachedRecordedAdapter = null;
+        _lastSolvedRecordedGuide = null;
+        _recordedProgressSegHint = 0;
+        _lastGuidanceMode = ActiveGuidanceMode.None;
         _borrowedRollWarnedThisSession = false;
         _lastDisengageReason = string.Empty;
 
@@ -1303,8 +2250,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             if (_pairingDirty && _learner.AcceptedWindows > 0)
             {
                 profileToSave = _learner.SaveToProfile(
-                    _configStore.ActiveVehicleProfileName,
-                    _configStore.ActiveToolProfileName,
+                    _activeVehicleProfile,
+                    _activeToolProfile,
                     _configStore.ActiveImplementPairingProfile);
                 _configStore.ActiveImplementPairingProfile = profileToSave;
                 _lastPersistedAcceptedWindows = _learner.AcceptedWindows;

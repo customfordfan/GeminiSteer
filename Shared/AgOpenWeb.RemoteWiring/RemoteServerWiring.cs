@@ -137,6 +137,7 @@ public static partial class RemoteServerWiring
                                     services.GetRequiredService<AgOpenWeb.Services.Interfaces.IIsobusTaskControllerService>()
                                         .ToggleSectionControl();
                                     return;
+                                case "passiveSteer.resetLearned":
                                 case "implsteer.resetLearned": // Tier-2 (gated); reset active (Vehicle, Tool) learned slip model
                                     services.GetService<AgOpenWeb.Services.Interfaces.IPassiveImplementSteerService>()
                                         ?.ResetLearnedModel();

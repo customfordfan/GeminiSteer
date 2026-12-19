@@ -121,6 +121,18 @@ public class Track : INotifyPropertyChanged
     public double NudgeDistance { get; set; }
 
     /// <summary>
+    /// Pass width (implement width minus overlap, in meters) that <see cref="NudgeDistance"/>
+    /// was counted in. Zero when not kept (legacy/imported track).
+    /// </summary>
+    public double PassWidth { get; set; }
+
+    /// <summary>
+    /// Operator nudge offset (in meters) kept alongside <see cref="NudgeDistance"/> so nudges
+    /// of half a pass or more remain unambiguous when reopening with another implement.
+    /// </summary>
+    public double? Nudge { get; set; }
+
+    /// <summary>
     /// Optional AutoPath source-pass metadata for <see cref="TrackType.Row"/> tracks
     /// generated during a planting or strip-till source pass.
     /// </summary>
