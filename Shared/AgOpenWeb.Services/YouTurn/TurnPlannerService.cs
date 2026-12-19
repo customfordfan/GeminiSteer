@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Channels;
@@ -18,8 +20,14 @@ namespace AgOpenWeb.Services.YouTurn;
 /// <see cref="PlannerInputsFromApp"/>) and searches for turns on a worker of its own, so that no
 /// search runs in the GPS cycle. It keeps nothing of a drive: what is worked is asked with each
 /// question.
+/// <para><b>The turns are kept</b> (<see cref="TurnTable"/>, the planner's): a turn asked for is looked up first
+/// and answered at once, on the asker's thread, when the table has it; else it is searched on the worker and
+/// kept. While nothing is asked the worker fills the table ahead for the mode and the pass it is told
+/// (<see cref="FillAround"/>), one search at a time; a question put meanwhile stops the search under way, which is
+/// made again later.</para>
 /// <para><b>Thread.</b> Its worker (one thread, made when the first work is posted) makes the
-/// planners and runs every search, one at a time, in the order asked. <see cref="Use"/>,
+/// planners and runs every search, one at a time, in the order asked; a help question
+/// (<see cref="AskHelp(TurnRequest)"/>) after every turn asked, as the filling is. <see cref="Use"/>,
 /// <see cref="AskTurn"/>, <see cref="AskManualTurn"/>, <see cref="Planner"/> and
 /// <see cref="Failure"/> may be called from any thread (in the app, the GPS cycle's worker). A
 /// question crosses to the worker as a post to its queue; an answer comes back on the question
@@ -33,6 +41,11 @@ public sealed class TurnPlannerService : IDisposable
     private readonly ILogger _logger;
     private readonly Channel<Action> _queue =
         Channel.CreateUnbounded<Action>(new UnboundedChannelOptions { SingleReader = true });
+    // The help questions: advice for the operator, searched when no turn is asked. Each says whether it is done
+    // (false: stopped for a question, to be searched again). Put from any thread, taken by the worker.
+    private readonly ConcurrentQueue<Func<CancellationToken, bool>> _later = new();
+    // The help question's search under way, for a question to stop.
+    private CancellationTokenSource? _laterStop;
     private readonly object _gate = new();
     private Task? _worker;
     private Generation _current = new(0, null);
@@ -45,6 +58,10 @@ public sealed class TurnPlannerService : IDisposable
     // The worker's: the last planner made, so that a new one keeps what the field's shape alone decides.
     private TurnPlanner? _lastMade;
 
+    /// <summary>The planner made last, which the next is made from (the field's distances are kept where its shape
+    /// has not changed): none once the planner is let go.</summary>
+    internal TurnPlanner? KeptForTheNext => Volatile.Read(ref _lastMade);
+
     public TurnPlannerService(ILogger<TurnPlannerService> logger) => _logger = logger;
 
     /// <summary>Tests that walk a field through the pipeline: every piece of work is done on the
@@ -52,6 +69,65 @@ public sealed class TurnPlannerService : IDisposable
     internal TurnPlannerService(ILogger<TurnPlannerService> logger, bool inline) : this(logger) => _inline = inline;
 
     private readonly bool _inline;
+
+    /// <summary>Tests that walk a field inline: how many fixes an answer takes to come, as on the hardware it would
+    /// be searched on (from its pose count). Null: on the fix it was asked, as before.
+    /// <para>The questions are then answered as the one worker answers them: in the order asked, each search begun
+    /// when the one before is done, and one called off before its turn costs nothing.</para></summary>
+    internal Func<object, int>? FixesToAnswer { get; set; }
+
+    // Inline with FixesToAnswer: the questions asked and not yet answered, in order (the asker's thread).
+    private sealed class Held(long asked, Func<int?> search, Action give, Func<bool> calledOff, Action drop, bool later)
+    {
+        public long Asked { get; } = asked;
+        /// <summary>A help question: after every turn asked.</summary>
+        public bool Later { get; } = later;
+        /// <summary>Searches; the fixes the answer takes, or null when the question was dropped.</summary>
+        public Func<int?> Search { get; } = search;
+        public Action Give { get; } = give;
+        public Func<bool> CalledOff { get; } = calledOff;
+        public Action Drop { get; } = drop;
+        /// <summary>The fix the answer is given at; -1 before the search has begun.</summary>
+        public long At = -1;
+    }
+    private readonly List<Held> _held = new();
+    private long _fix, _free;
+
+    /// <summary>Tests that walk a field inline: a fix has come; the answers due are given.</summary>
+    internal void NextFix()
+    {
+        _fix++;
+        while (_held.Count > 0)
+        {
+            var h = _held[0];
+            // A help question waits for the turns asked, and one being searched gives way to them: it is searched
+            // again when they are answered (the worker was free for the turn from when it was asked).
+            if (h.Later && _held.FindIndex(static q => !q.Later) is var turn and > 0 && (h.At < 0 || _held[turn].Asked < h.At))
+            {
+                h.At = -1;
+                h = _held[turn];
+                _held.RemoveAt(turn);
+                _held.Insert(0, h);
+            }
+            if (h.At < 0)
+            {
+                // Its turn: called off while it waited, it is not searched.
+                if (h.CalledOff()) { h.Drop(); _held.RemoveAt(0); continue; }
+                if (h.Search() is not { } fixes) { _held.RemoveAt(0); continue; }
+                h.At = Math.Max(_free, h.Asked) + Math.Max(1, fixes);
+            }
+            // Called off while it was searched: the worker is free from now.
+            if (h.CalledOff()) { h.Drop(); _free = Math.Max(_free, _fix); _held.RemoveAt(0); continue; }
+            if (h.At > _fix) break;
+            h.Give();
+            _free = h.At;
+            _held.RemoveAt(0);
+        }
+        // The worker with nothing asked of it fills the table of turns, as many poses as a fix has time for.
+        if (FillPosesPerFix <= 0 || _held.Count > 0 || _free > _fix) return;
+        _fillPoses = Math.Min(_fillPoses + FillPosesPerFix, FillPosesPerFix);
+        while (_fillPoses > 0 && FillOne(out int poses)) _fillPoses -= Math.Max(1, poses);
+    }
 
     /// <summary>What the planner is made, or being made, for; null when there is nothing to plan in.</summary>
     public PlannerInputs? Inputs => Volatile.Read(ref _current).Inputs;
@@ -80,11 +156,85 @@ public sealed class TurnPlannerService : IDisposable
             Volatile.Write(ref _current, next);
         }
         if (inputs != null) Post(() => Make(next));
+        // Let go (the field closed, no track): the planner kept to make the next from goes too, on the worker
+        // whose it is, unless a field came meanwhile.
+        else Post(() => { if (IsCurrent(next)) _lastMade = null; });
     }
 
-    /// <summary>A turn from one stretch onto another, searched on the worker.</summary>
-    public PlannerQuestion AskTurn(TurnRequest request) =>
-        Ask((planner, cancel) => planner.Turn(request, cancel));
+    /// <summary>A turn from one stretch onto another: answered at once when the planner's table of turns has it,
+    /// else searched on the worker (and kept there).</summary>
+    public PlannerQuestion AskTurn(TurnRequest request)
+    {
+        var generation = Volatile.Read(ref _current);
+        if (generation.Planner is { } made && made.Turns.Lookup(request) is { } known)
+        {
+            var question = new PlannerQuestion(generation.Number, generation.Cancel.Token);
+            question.Give(known);
+            return question;
+        }
+        return Ask((planner, cancel) => planner.Turns.Search(request, cancel));
+    }
+
+    /// <summary>For an end with no turn: which of the operator's settings would give it one, when the planner's table
+    /// has worked that out (<see cref="TurnTable.HelpFor"/>). From any thread.</summary>
+    public TurnHelp? HelpFor(StretchId from, Along way, StretchId to, Along landWay) =>
+        Volatile.Read(ref _current).Planner?.Turns.HelpFor(from, way, to, landWay);
+
+    /// <summary>For one turn asked and refused: which of the operator's settings would give it, searched on the
+    /// worker (<see cref="TurnTable.HelpFor(TurnRequest, CancellationToken)"/>).
+    /// <para>Advice, and three searches long: it waits for every turn asked, and a turn asked while it is searched
+    /// stops it, to be searched again after (#1085: asked as a turn to a pass further on is chosen, it was searched
+    /// before the questions for the end that turn leads to, and the tractor could be past that end unanswered).</para></summary>
+    public PlannerQuestion<TurnHelpFound> AskHelp(TurnRequest request) =>
+        AskHelp((planner, cancel) => planner.Turns.HelpFor(request, cancel));
+
+    /// <summary>Tests: a help question with a search of the test's own.</summary>
+    internal PlannerQuestion<TurnHelpFound> AskHelp(Func<TurnPlanner, CancellationToken, TurnHelpFound> search) =>
+        Ask((n, c) => new PlannerQuestion<TurnHelpFound>(n, c), search, later: true);
+
+    private FillHint? _fill;
+    // The fill's search under way, for a question to stop.
+    private CancellationTokenSource? _fillStop;
+
+    /// <summary>What the table of turns is filled for from now: the mode driven and the pass the tractor is on.
+    /// From any thread (in the app the GPS cycle's worker, each fix: nothing is made while neither changes).</summary>
+    public void FillAround(TurnMode mode, int pass)
+    {
+        var had = Volatile.Read(ref _fill);
+        if (had != null && had.Pass == pass && had.Mode == mode) return;
+        Volatile.Write(ref _fill, new FillHint(mode, pass));
+        // Another mode has other ends to fill: a worker with nothing left to do is woken.
+        if (!_inline && (had == null || had.Mode != mode)) Post(static () => { }, wake: true);
+    }
+
+    /// <summary>One search of the fill, when there is a planner, something to fill for and nothing asked. The
+    /// worker's (inline: the asker's, from <see cref="NextFix"/>).</summary>
+    private bool FillOne(out int poses)
+    {
+        poses = 0;
+        var generation = Volatile.Read(ref _current);
+        if (generation.Planner is not { } planner || Volatile.Read(ref _fill) is not { } hint) return false;
+        if (planner.Turns.Filled && ReferenceEquals(hint.Mode, _filledFor)) return false;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(generation.Cancel.Token);
+        Volatile.Write(ref _fillStop, stop);
+        try
+        {
+            // A question put before the search could be stopped for it.
+            if (Volatile.Read(ref _pending) > 0) return false;
+            bool searched = planner.Turns.FillStep(hint, stop.Token, out poses);
+            if (!searched && planner.Turns.Filled) _filledFor = hint.Mode;
+            return searched;
+        }
+        finally { Volatile.Write(ref _fillStop, null); }
+    }
+
+    // The worker's: the mode the table was last found filled for (the same hint object's mode is not looked at again).
+    private TurnMode? _filledFor;
+
+    /// <summary>Tests that walk a field inline: how many poses of the fill a fix has time for, when nothing is asked
+    /// (as the worker's speed on the hardware walked for). 0: the table is not filled ahead.</summary>
+    internal double FillPosesPerFix { get; set; }
+    private double _fillPoses;
 
     /// <summary>A manual turn from where the tractor is, searched on the worker.</summary>
     public PlannerQuestion AskManualTurn(ManualTurnRequest request) =>
@@ -95,10 +245,10 @@ public sealed class TurnPlannerService : IDisposable
     public PlannerQuestion<FirstSide> AskFirstSide(StretchId on, Along way, TurnMode mode) =>
         Ask((n, c) => new PlannerQuestion<FirstSide>(n, c), (planner, _) => planner.FirstTurnSide(on, way, mode));
 
-    private PlannerQuestion Ask(Func<ITurnPlanner, CancellationToken, TurnAnswer> search) =>
+    private PlannerQuestion Ask(Func<TurnPlanner, CancellationToken, TurnAnswer> search) =>
         Ask((n, c) => new PlannerQuestion(n, c), search);
 
-    private TQuestion Ask<TQuestion, TAnswer>(Func<int, CancellationToken, TQuestion> make, Func<ITurnPlanner, CancellationToken, TAnswer> search)
+    private TQuestion Ask<TQuestion, TAnswer>(Func<int, CancellationToken, TQuestion> make, Func<TurnPlanner, CancellationToken, TAnswer> search, bool later = false)
         where TQuestion : PlannerQuestion<TAnswer> where TAnswer : class
     {
         var generation = Volatile.Read(ref _current);
@@ -108,8 +258,42 @@ public sealed class TurnPlannerService : IDisposable
             question.Drop();
             return question;
         }
+        if (later && !_inline)
+        {
+            // The worker's, when no turn is asked: stopped for one, it says so and is searched again.
+            if (!PostLater(stop =>
+            {
+                if (!IsCurrent(generation) || question.IsCalledOff || generation.Planner is not { } planner)
+                {
+                    question.Drop();
+                    return true;
+                }
+                using var either = CancellationTokenSource.CreateLinkedTokenSource(question.Cancel, stop);
+                var answer = search(planner, either.Token);
+                if (!IsCurrent(generation) || question.IsCalledOff) question.Drop();
+                else if (stop.IsCancellationRequested) return false;
+                else question.Give(answer);
+                return true;
+            })) question.Drop(); // the service is gone
+            return question;
+        }
         bool posted = Post(() =>
         {
+            if (_inline && FixesToAnswer is { } fixes)
+            {
+                // The walk's worker: searched when its turn comes (NextFix), the answer given the fixes it takes.
+                TAnswer? found = null;
+                _held.Add(new Held(_fix,
+                    () =>
+                    {
+                        if (!IsCurrent(generation) || generation.Planner is not { } made) { question.Drop(); return null; }
+                        found = search(made, question.Cancel);
+                        return fixes(found);
+                    },
+                    () => { if (IsCurrent(generation) && found != null) question.Give(found); else question.Drop(); },
+                    () => question.IsCalledOff, question.Drop, later));
+                return;
+            }
             // Made before this question was taken from the queue, or not at all.
             if (!IsCurrent(generation) || question.IsCalledOff || generation.Planner is not { } planner)
             {
@@ -118,8 +302,8 @@ public sealed class TurnPlannerService : IDisposable
             }
             var answer = search(planner, question.Cancel);
             // Asked of a planner that has since been replaced: the answer is for another field, track or setting.
-            if (IsCurrent(generation) && !question.IsCalledOff) question.Give(answer);
-            else question.Drop();
+            if (!IsCurrent(generation) || question.IsCalledOff) question.Drop();
+            else question.Give(answer);
         });
         if (!posted) question.Drop(); // the service is gone
         return question;
@@ -148,7 +332,9 @@ public sealed class TurnPlannerService : IDisposable
         }
     }
 
-    private bool Post(Action work)
+    /// <summary>Work for the worker, in the order posted. <paramref name="wake"/>: nothing asked, the worker is only
+    /// to look again at what it has to do (a help question's search under way is not stopped for it).</summary>
+    private bool Post(Action work, bool wake = false)
     {
         lock (_gate)
         {
@@ -161,16 +347,32 @@ public sealed class TurnPlannerService : IDisposable
             }
             Interlocked.Increment(ref _pending);
             _queue.Writer.TryWrite(work);
+            // What is asked comes before the filling of the table and before a help question: the search under way stops.
+            Volatile.Read(ref _fillStop)?.Cancel();
+            if (!wake) Volatile.Read(ref _laterStop)?.Cancel();
             _worker ??= Task.Factory.StartNew(Run, CancellationToken.None,
                 TaskCreationOptions.LongRunning, TaskScheduler.Default);
             return true;
         }
     }
 
+    /// <summary>A help question for the worker, for when no turn is asked.</summary>
+    private bool PostLater(Func<CancellationToken, bool> work)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return false;
+            Interlocked.Increment(ref _pending);
+            _later.Enqueue(work);
+        }
+        return Post(static () => { }, wake: true);
+    }
+
     private void Run()
     {
         var reader = _queue.Reader;
-        while (reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult())
+        while (true)
+        {
             while (reader.TryRead(out var work))
             {
                 _go.Wait();
@@ -178,6 +380,34 @@ public sealed class TurnPlannerService : IDisposable
                 catch (Exception ex) { _logger.LogError(ex, "[YouTurn] A planner question failed"); }
                 finally { Interlocked.Decrement(ref _pending); }
             }
+            // No turn asked: a help question. One stopped for a question stays first and is searched again after it.
+            if (_later.TryPeek(out var later))
+            {
+                _go.Wait();
+                bool done = true;
+                using (var stop = new CancellationTokenSource())
+                {
+                    Volatile.Write(ref _laterStop, stop);
+                    try
+                    {
+                        // A question put before the search could be stopped for it.
+                        done = !reader.TryPeek(out _) && later(stop.Token);
+                    }
+                    catch (Exception ex) { _logger.LogError(ex, "[YouTurn] A planner help question failed"); }
+                    finally { Volatile.Write(ref _laterStop, null); }
+                }
+                if (done)
+                {
+                    _later.TryDequeue(out _);
+                    Interlocked.Decrement(ref _pending);
+                }
+                continue;
+            }
+            // Nothing asked: the table of turns is filled, a search at a time, until something is.
+            try { if (_go.IsSet && FillOne(out _)) continue; }
+            catch (Exception ex) { _logger.LogError(ex, "[YouTurn] Filling the table of turns failed"); }
+            if (!reader.WaitToReadAsync().AsTask().GetAwaiter().GetResult()) return;
+        }
     }
 
     /// <summary>Tests: the worker waits before its next piece of work until <see cref="ReleaseWorker"/>.</summary>

@@ -401,6 +401,9 @@ public sealed class GpsPipelineService : IGpsPipelineService
     /// <summary>The search planner's link (UTurnStep); null with the planner switched off.</summary>
     internal UTurnPlannerLink? PlannerLink => _uTurnStep.Planner;
 
+    /// <summary>The search planner's drive (UTurnStep); null with the planner switched off.</summary>
+    internal YouTurn.PlannedDrive? PlannerDrive => _uTurnStep.Drive;
+
     /// <summary>The U-turn's working state, for tests that set a turn up (UTurnStep).</summary>
     internal YouTurnWorkingState YouTurnWorking => _uTurnStep.Working;
     /// <summary>The guidance step, for tests that read its working state or steering memory.</summary>

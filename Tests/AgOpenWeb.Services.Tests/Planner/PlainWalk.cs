@@ -133,7 +133,7 @@ public static class PlainWalk
             foreach (var cand in next.Candidates)
             {
                 if (worked.Contains(cand.Stretch) && mode.Order == TurnOrder.Snake) res.Faults.Add($"after {on.Id}: the snake was offered {cand.Stretch}, already worked");
-                var a = planner.Turn(new TurnRequest(pose, on.Id, way, cand.Stretch, cand.Way));
+                var a = planner.Turn(TurnAsk.From(planner, pose, on.Id, way, cand.Stretch, cand.Way));
                 if (a.Path != null) { taken = cand; answer = a; break; }
                 if (a.Refusal == null) { res.Faults.Add($"{on.Id} to {cand.Stretch}: no path and no reason"); continue; }
                 res.Refusals.Add(new WalkedRefusal(on.Id, cand.Stretch, a.Refusal));
@@ -152,6 +152,8 @@ public static class PlainWalk
             res.Turns.Add(new WalkedTurn(on.Id, way, to.Stretch, to.Way, answer, verdict));
             res.Steps.Add(new WalkStep(on.Id, way, to.Stretch, to.Way, false));
             var landed = Find(planner, to.Stretch);
+            // As the drive: in the normal order the work goes on to the side the turn went (PlannedDrive.SideFollows).
+            if (mode.Order == TurnOrder.Normal && to.Stretch.Pass != on.Id.Pass) side = Math.Sign(to.Stretch.Pass - on.Id.Pass);
 
             // What the judge cannot see: the answer against the planner's own table.
             if ((answer.LeavesAt - s) * (int)way < -0.5) res.Faults.Add($"{on.Id} to {to.Stretch}: the turn leaves the pass {Math.Abs(answer.LeavesAt - s):F1} m behind the tractor");

@@ -376,6 +376,7 @@ public sealed partial class YouTurnStateMachine
             {
                 _approachAlarmed = true;
                 effects.ApproachAlarmSound = true;
+                effects.OperatorNotice = TurnSpeed.Notice(currentPosition.Speed, _configStore.Guidance.UTurnRadius)?.Wire;
             }
 
             if (IsOnPath(turn.TurnPath, currentPosition, headingRadians))
@@ -687,7 +688,7 @@ public sealed partial class YouTurnStateMachine
     }
 
     /// <summary>Heading of a curve track at its point nearest <paramref name="position"/>, radians.</summary>
-    private static double LocalCurveHeading(Models.Track.Track track, Position position)
+    internal static double LocalCurveHeading(Models.Track.Track track, Position position)
     {
         double minDistSq = double.MaxValue;
         int nearestIdx = 0;
@@ -836,7 +837,6 @@ public sealed partial class YouTurnStateMachine
         turn.AltSign = 0;
         _coveredPasses.Clear();
         _failedEnd = null;
-        ForgetPlanner();
     }
 
     /// <summary>
@@ -1578,7 +1578,6 @@ public sealed partial class YouTurnStateMachine
     {
         _missedSounded = _creationFailSounded = false;
         _failedEnd = null;
-        _plannedEnd = null; // its refusal is said again when U-turns are switched on
     }
 
     /// <summary>
@@ -1767,15 +1766,7 @@ public sealed partial class YouTurnStateMachine
                 turn.ReturnPassTargetPath.Value, guidance.HowManyPathsAway);
             guidance.HowManyPathsAway = turn.ReturnPassTargetPath.Value;
             turn.ReturnPassTargetPath = null;
-            if (_plannerTurn)
-            {
-                // The search planner's turn: onto the pass it landed on. Its order is read from what is
-                // worked, so there is no pattern to move on.
-                _plannerTurn = false;
-                _plannedEnd = null;
-                _plannerTurnsMade++;
-            }
-            else if (ctx.IsAlternateSkipMode) AdvanceAlternate(turn);
+            if (ctx.IsAlternateSkipMode) AdvanceAlternate(turn);
             else if (ctx.SelectedTrack != null)
             {
                 // On to the pass the turn landed on. A swapped turn (the U-turn arrow) left the
@@ -2017,4 +2008,8 @@ public sealed class YouTurnEffects
     /// screen and a turn that failed only sounded.
     /// </summary>
     public bool TellOperator { get; set; }
+
+    /// <summary>Something the operator is told beside the status (a toast), or null: coming to the turn faster
+    /// than it is comfortable to sit through (<see cref="TurnSpeed.Notice"/>), with the approach alarm.</summary>
+    public string? OperatorNotice { get; set; }
 }

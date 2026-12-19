@@ -24,11 +24,6 @@
        the web client, which plays them (the host has no speaker). See WebClientAudioService. -->
 
   <ItemGroup>
-    <!-- Unmerged upstream UTURN_PLANNER_WIRING_PLAN files not wired on this branch -->
-    <Compile Remove="YouTurn\PlannedDrive.cs;YouTurn\TurnSpeed.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <InternalsVisibleTo Include="AgOpenWeb.Services.Tests" />
   </ItemGroup>
 
