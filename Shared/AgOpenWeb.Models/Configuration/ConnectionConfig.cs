@@ -284,14 +284,14 @@ public class ConnectionConfig : SettingsObject
     }
 
     // Implement GPS receiver stream (0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP port)
-    private int _implementReceiverSource = 1;
+    private int _implementReceiverSource = 3;
     public int ImplementReceiverSource
     {
         get => _implementReceiverSource;
         set => Set(ref _implementReceiverSource, value);
     }
 
-    private int _implementReceiverPort = 2224;
+    private int _implementReceiverPort = 9990;
     public int ImplementReceiverPort
     {
         get => _implementReceiverPort;

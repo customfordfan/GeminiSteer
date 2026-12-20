@@ -44,6 +44,48 @@ public readonly record struct SlipParameterBounds(
         Math.Clamp(c.Kc, MinKc, MaxKc),
         Math.Clamp(c.Kp, MinKp, MaxKp),
         Math.Clamp(c.SoilBias, MinBiasRad, MaxBiasRad));
+
+    /// <summary>
+    /// Computes the exact linear physics safety envelope <c>[minSlipRad, maxSlipRad]</c> of
+    /// <c>theta^T * phi</c> over these parameter box bounds, intersected with <c>[-0.785398, +0.785398]</c>
+    /// (±45°). Zero heap allocations.
+    /// </summary>
+    public void ComputeSlipEnvelope(
+        in SlipBasisFeatures features,
+        out double minSlipRad,
+        out double maxSlipRad)
+    {
+        const double maxPhysicalSlipRad = 0.785398;
+
+        double a0 = MinKg * features.SinCross;
+        double b0 = MaxKg * features.SinCross;
+        double minSum = a0 < b0 ? a0 : b0;
+        double maxSum = a0 > b0 ? a0 : b0;
+
+        double a1 = MinKc * features.NegSpeedSqCurvature;
+        double b1 = MaxKc * features.NegSpeedSqCurvature;
+        minSum += a1 < b1 ? a1 : b1;
+        maxSum += a1 > b1 ? a1 : b1;
+
+        double a2 = MinKp * features.DownhillCrossPush;
+        double b2 = MaxKp * features.DownhillCrossPush;
+        minSum += a2 < b2 ? a2 : b2;
+        maxSum += a2 > b2 ? a2 : b2;
+
+        double a3 = MinBiasRad * features.BiasUnit;
+        double b3 = MaxBiasRad * features.BiasUnit;
+        minSum += a3 < b3 ? a3 : b3;
+        maxSum += a3 > b3 ? a3 : b3;
+
+        minSlipRad = Math.Clamp(minSum, -maxPhysicalSlipRad, maxPhysicalSlipRad);
+        maxSlipRad = Math.Clamp(maxSum, -maxPhysicalSlipRad, maxPhysicalSlipRad);
+        if (minSlipRad > maxSlipRad)
+        {
+            double mid = 0.5 * (minSlipRad + maxSlipRad);
+            minSlipRad = mid;
+            maxSlipRad = mid;
+        }
+    }
 }
 
 /// <summary>

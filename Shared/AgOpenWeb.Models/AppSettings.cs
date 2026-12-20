@@ -113,8 +113,8 @@ namespace AgOpenWeb.Models
         // GPS settings
         public int GpsUpdateRate { get; set; } = 10; // Hz
         public bool UseRtk { get; set; } = true;
-        public int ImplementReceiverSource { get; set; } = 1; // 0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP
-        public int ImplementReceiverPort { get; set; } = 2224;
+        public int ImplementReceiverSource { get; set; } = 3; // 0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP
+        public int ImplementReceiverPort { get; set; } = 9990;
         public int ImplementGpsUpdateRate { get; set; } = 10;
 
         // Module presence — which modules the user expects to be present.

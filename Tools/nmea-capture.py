@@ -76,6 +76,8 @@ def main() -> int:
     ap.add_argument('--port', type=int, action='append',
                     help='UDP port to listen on (repeatable; default 9999, 2211, 2222)')
     ap.add_argument('--seconds', type=float, default=0, help='stop after this long (default: Ctrl-C)')
+    ap.add_argument('--include-dest-port', action='store_true',
+                    help='append ->dstPort to source column so dual-receiver captures from one IP preserve port')
     args = ap.parse_args()
 
     ports = tuple(args.port) if args.port else DEFAULT_PORTS
@@ -108,15 +110,16 @@ def main() -> int:
                     data, (ip, port) = s.recvfrom(2048)
                     if not data:
                         continue
+                    src_col = f'{ip}:{port}->{socks[s]}' if args.include_dest_port else f'{ip}:{port}'
                     if data[0] in TEXT_LEADS or data[0] in (10, 13) or 0x20 <= data[0] < 0x7F:
                         counts['text'] += 1
                         sources.add(f'{ip}:{port}->{socks[s]}')
-                        f.write(f'{now:.4f}\t{ip}:{port}\t{escape(data)}\n')
+                        f.write(f'{now:.4f}\t{src_col}\t{escape(data)}\n')
                     elif len(data) > 1 and data[0] == 0x80 and data[1] == 0x81:
                         counts['pgn'] += 1
                     else:
                         counts['other'] += 1
-                        f.write(f'{now:.4f}\t{ip}:{port}\tother {len(data)} bytes {data[:16].hex(" ")}\n')
+                        f.write(f'{now:.4f}\t{src_col}\tother {len(data)} bytes {data[:16].hex(" ")}\n')
                 if counts['text'] and counts['text'] % 100 == 0:
                     f.flush()
                 if live and now - last_status >= 0.5:

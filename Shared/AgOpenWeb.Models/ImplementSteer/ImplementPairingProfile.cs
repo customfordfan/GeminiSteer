@@ -28,7 +28,7 @@ public sealed class LearnedScalarState
 /// </summary>
 public sealed class ImplementPairingProfile
 {
-    public const int CurrentFormatVersion = 1;
+    public const int CurrentFormatVersion = 2;
 
     public int FormatVersion { get; set; } = CurrentFormatVersion;
     public string VehicleProfileName { get; set; } = "Default";
@@ -41,6 +41,8 @@ public sealed class ImplementPairingProfile
     public LearnedLinearModelState? ImplementSlipModel { get; set; }
     public LearnedLinearModelState? TractorRearSlipModel { get; set; }
     public LearnedScalarState? SteeringEfficiency { get; set; }
+    public LearnedSparseGpState? ImplementSparseGpModel { get; set; }
+    public LearnedSparseGpState? TractorRearSparseGpModel { get; set; }
 
     public static ImplementPairingProfile CreateDefault(
         string vehicleProfileName,

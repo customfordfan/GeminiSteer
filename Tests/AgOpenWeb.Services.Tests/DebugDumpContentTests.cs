@@ -374,4 +374,162 @@ public class DebugDumpJobContentTests
 
         Assert.That(text, Does.Contain("Control loop: not ticking (requested 100 Hz)"));
     }
+
+    [Test]
+    public void Dump_includes_passive_implement_steer_block_and_settings_when_active()
+    {
+        var store = new ConfigurationStore();
+        store.Tool.IsPassiveSteerEnabled = true;
+        store.Tool.TankRearHitchLength = 1.25;
+        store.Tool.ImplementAntennaHeight = 2.4;
+        store.Tool.ImplementAntennaBehindAxle = -0.35;
+        store.Tool.ImplementAntennaOffset = 0.15;
+        store.Tool.HasDedicatedImplementRoll = true;
+        store.Tool.ImplementHasDualHeading = true;
+        store.Tool.MaxWorkingPointErrorM = 1.8;
+        store.Tool.MaxArticulationAngleDeg = 48.0;
+        store.Connections.ImplementReceiverSource = 3;
+        store.Connections.ImplementReceiverPort = 2230;
+        store.Connections.ImplementGpsUpdateRate = 20;
+
+        var svc = Substitute.For<IPassiveImplementSteerService>();
+        svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
+            Telemetry: new PassiveImplementSteerTelemetry(
+                IsEnabled: true,
+                LinkageType: AgOpenWeb.Models.ImplementSteer.ImplementLinkageType.Trailing,
+                ReceiverSourceMode: AgOpenWeb.Models.ImplementSteer.ImplementReceiverSourceMode.CustomUdpPort,
+                ReceiverPort: 2230,
+                ReceiverConnected: true,
+                ImplementFixQuality: 4,
+                ImplementFixRateHz: 20.0,
+                ImplementFixAgeSec: 0.05,
+                HealthStatus: AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy,
+                EstimatorValid: true,
+                ActiveRollSource: AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor,
+                BorrowedRollWarningActive: false,
+                MapHealthStatus: AgOpenWeb.Models.ImplementSteer.MapHealthStatus.Healthy,
+                TerrainCoveredCells: 420,
+                TerrainHealedStamps: 7,
+                WorkingPointErrorM: -0.021,
+                TractorCrossTrackM: 0.145,
+                CommandedSteerAngleDeg: 3.4,
+                HitchJointAngleDeg: -2.1,
+                SecondHitchJointAngleDeg: 0.0,
+                CrabAngleDeg: 2.1,
+                TractorSlipDeg: 1.5,
+                ImplementSlipDeg: 2.2,
+                SteeringEfficiencyEta: 0.96,
+                TongueResidualM: 0.008,
+                TrustGateStatus: AgOpenWeb.Models.ImplementSteer.TrustGateStatus.Accepted,
+                LearnedWindows: 14,
+                LearnedDistanceM: 320.5,
+                ImplementLearnedTrust: 0.62,
+                TractorLearnedTrust: 0.45,
+                LearnedSteeringEta: 0.955,
+                ActivePairingKey: "Tractor8R + Planter16",
+                LastDisengageReason: "AutoSteer disengaged - implement GPS fix lost (> 0.3 s)",
+                AcquisitionPhase: AgOpenWeb.Models.ImplementSteer.PassAcquisitionPhase.OnPass,
+                LeadInReferenceOffsetM: 0.0),
+            HasDedicatedImplementRollConfigured: true,
+            ReceiverRemoteAddress: "192.168.5.126",
+            ActiveMode: PassiveSteerGuidanceMode.TrackLine,
+            UpdateCycleCount: 200,
+            CyclesRollSensor: 195,
+            CyclesRollBorrowed: 3,
+            CyclesRollNone: 2,
+            RollTransitionCount: 2,
+            TotalDisengageCount: 1,
+            SolverTiming: new PassiveSteerSolverTimingStats(180, 150, 10, 12, 8, 0.42, 0.38, 0.35, 0.65, 1.12, 0, 3, 5),
+            AllWorkingPointResiduals: new PassiveSteerResidualStats(180, 0.032, 0.024, 0.020, 0.048, 0.110),
+            OnPassWorkingPointResiduals: new PassiveSteerResidualStats(160, 0.025, 0.019, 0.018, 0.041, 0.068),
+            RecentRollTransitions: new[]
+            {
+                new PassiveSteerRollTransition(1000, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.None, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy, 0.04),
+                new PassiveSteerRollTransition(2500, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.BorrowedFromTractor, AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy, 0.10),
+            },
+            RecentDisengages: new[]
+            {
+                new PassiveSteerDisengageEvent(3000, PassiveSteerGuidanceMode.TrackLine, "AutoSteer disengaged - implement GPS fix lost (> 0.3 s)", AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.ImplementFixLost, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, 0.031, -0.120, 1.8, 0.0, 0.35)
+            }));
+
+        var report = AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(svc);
+        Assert.That(report, Is.Not.Null);
+
+        var snap = DebugDumpService.Capture(
+            Settings(),
+            RuntimeStateCapture.From(new ApplicationState()),
+            store,
+            browsersSummary: "Browser (in control):\n  GPU renderer: TestGPU\n",
+            passiveImplementSteerReport: report);
+        using var a = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: _dir));
+        string sysInfo = new StreamReader(a.GetEntry("system_info.txt")!.Open()).ReadToEnd();
+        using var cfg = JsonDocument.Parse(new StreamReader(a.GetEntry("configuration.json")!.Open()).ReadToEnd());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sysInfo, Does.Contain("Passive implement steer:"));
+            Assert.That(sysInfo, Does.Contain("Status: enabled, linkage Trailing, pairing Tractor8R + Planter16"));
+            Assert.That(sysInfo, Does.Contain("Receiver: source CustomUdpPort, port 2230, connected, fixQ 4, rate 20.0 Hz, fixAge 0.05 s, remote 192.168.5.126"));
+            Assert.That(sysInfo, Does.Contain("Estimator: health Healthy, valid yes, mode TrackLine, phase OnPass"));
+            Assert.That(sysInfo, Does.Contain("Kinematics: wpErr -0.021 m, tractorXte 0.145 m"));
+            Assert.That(sysInfo, Does.Contain("Slip & learning:"));
+            Assert.That(sysInfo, Does.Contain("Terrain & roll:"));
+            Assert.That(sysInfo, Does.Contain("Roll cycles: total 200, sensor 195, borrowed 3, none 2, transitions 2"));
+            Assert.That(sysInfo, Does.Contain("Solver timing: solves 180 (line 150, turn 10, contour 12, rec 8)"));
+            Assert.That(sysInfo, Does.Contain("WP residual (all): n 180"));
+            Assert.That(sysInfo, Does.Contain("WP residual (pass): n 160"));
+            Assert.That(sysInfo, Does.Contain("Disengages: total 1, lastReason AutoSteer disengaged - implement GPS fix lost (> 0.3 s)"));
+            Assert.That(sysInfo, Does.Contain("Roll transitions (oldest first, last 2):"));
+            Assert.That(sysInfo, Does.Contain("Disengage events (oldest first, last 1):"));
+
+            // Display quality and Browsers still appear at the end of system_info.txt
+            int psIdx = sysInfo.IndexOf("Passive implement steer:", StringComparison.Ordinal);
+            int dqIdx = sysInfo.IndexOf("Display quality:", StringComparison.Ordinal);
+            int brIdx = sysInfo.IndexOf("Browsers:", StringComparison.Ordinal);
+            Assert.That(dqIdx, Is.GreaterThan(psIdx));
+            Assert.That(brIdx, Is.GreaterThan(dqIdx));
+
+            // configuration.json carries passive-steer Tool and Gps fields
+            var tool = cfg.RootElement.GetProperty("Tool");
+            Assert.That(tool.GetProperty("IsPassiveSteerEnabled").GetBoolean(), Is.True);
+            Assert.That(tool.GetProperty("TankRearHitchLength").GetDouble(), Is.EqualTo(1.25));
+            Assert.That(tool.GetProperty("ImplementAntennaHeight").GetDouble(), Is.EqualTo(2.4));
+            Assert.That(tool.GetProperty("ImplementAntennaBehindAxle").GetDouble(), Is.EqualTo(-0.35));
+            Assert.That(tool.GetProperty("ImplementAntennaOffset").GetDouble(), Is.EqualTo(0.15));
+            Assert.That(tool.GetProperty("HasDedicatedImplementRoll").GetBoolean(), Is.True);
+            Assert.That(tool.GetProperty("ImplementHasDualHeading").GetBoolean(), Is.True);
+            Assert.That(tool.GetProperty("MaxWorkingPointErrorM").GetDouble(), Is.EqualTo(1.8));
+            Assert.That(tool.GetProperty("MaxArticulationAngleDeg").GetDouble(), Is.EqualTo(48.0));
+
+            var gps = cfg.RootElement.GetProperty("Gps");
+            Assert.That(gps.GetProperty("ImplementReceiverSource").GetInt32(), Is.EqualTo(3));
+            Assert.That(gps.GetProperty("ImplementReceiverPort").GetInt32(), Is.EqualTo(2230));
+            Assert.That(gps.GetProperty("ImplementGpsUpdateRate").GetInt32(), Is.EqualTo(20));
+        });
+    }
+
+    [Test]
+    public void Passive_implement_steer_report_returns_null_when_disabled_and_unused()
+    {
+        var svc = Substitute.For<IPassiveImplementSteerService>();
+        svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
+            Telemetry: default,
+            HasDedicatedImplementRollConfigured: false,
+            ReceiverRemoteAddress: null,
+            ActiveMode: PassiveSteerGuidanceMode.None,
+            UpdateCycleCount: 0,
+            CyclesRollSensor: 0,
+            CyclesRollBorrowed: 0,
+            CyclesRollNone: 0,
+            RollTransitionCount: 0,
+            TotalDisengageCount: 0,
+            SolverTiming: default,
+            AllWorkingPointResiduals: default,
+            OnPassWorkingPointResiduals: default,
+            RecentRollTransitions: Array.Empty<PassiveSteerRollTransition>(),
+            RecentDisengages: Array.Empty<PassiveSteerDisengageEvent>()));
+
+        Assert.That(AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(null), Is.Null);
+        Assert.That(AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(svc), Is.Null);
+    }
 }

@@ -438,6 +438,18 @@ public sealed class ImplementPairingProfileService : IImplementPairingProfileSer
             }
         }
 
+        if (dto.ImplementSparseGpModel is not null &&
+            !SparseGpSlipModel.ValidateState(dto.ImplementSparseGpModel))
+        {
+            return false;
+        }
+
+        if (dto.TractorRearSparseGpModel is not null &&
+            !SparseGpSlipModel.ValidateState(dto.TractorRearSparseGpModel))
+        {
+            return false;
+        }
+
         return true;
     }
 }

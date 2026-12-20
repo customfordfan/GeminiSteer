@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 AgOpenWeb Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Collections.Generic;
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.ImplementSteer;
@@ -9,6 +10,94 @@ using AgOpenWeb.Services.PathPlanning;
 using TrackModel = AgOpenWeb.Models.Track.Track;
 
 namespace AgOpenWeb.Services.Interfaces;
+
+/// <summary>
+/// Active guidance mode executed by <see cref="IPassiveImplementSteerService"/>.
+/// </summary>
+public enum PassiveSteerGuidanceMode
+{
+    None = 0,
+    TrackLine = 1,
+    UTurn = 2,
+    RecordedPath = 3,
+    Contour = 4
+}
+
+/// <summary>
+/// Recorded transition of the active implement roll correction source.
+/// </summary>
+public readonly record struct PassiveSteerRollTransition(
+    long UtcEpochMs,
+    ImplementRollSource FromSource,
+    ImplementRollSource ToSource,
+    EstimatorHealthStatus HealthStatus,
+    double ImplementFixAgeSec);
+
+/// <summary>
+/// Recorded disengage event with full kinematic and sensor health context.
+/// </summary>
+public readonly record struct PassiveSteerDisengageEvent(
+    long UtcEpochMs,
+    PassiveSteerGuidanceMode Mode,
+    string Reason,
+    EstimatorHealthStatus HealthStatus,
+    ImplementRollSource RollSource,
+    double WorkingPointErrorM,
+    double TractorCrossTrackM,
+    double HitchJointAngleDeg,
+    double SecondHitchJointAngleDeg,
+    double ImplementFixAgeSec);
+
+/// <summary>
+/// Aggregated SQP MPC solver timing and iteration statistics.
+/// </summary>
+public readonly record struct PassiveSteerSolverTimingStats(
+    long TotalSolves,
+    long LineSolves,
+    long TurnSolves,
+    long ContourSolves,
+    long RecordedPathSolves,
+    double LastSolveTimeMs,
+    double MeanSolveTimeMs,
+    double P50SolveTimeMs,
+    double P95SolveTimeMs,
+    double MaxSolveTimeMs,
+    long Over2MsCount,
+    int LastSqpIterations,
+    int MaxSqpIterations);
+
+/// <summary>
+/// Aggregated working-point cross-track residual statistics.
+/// </summary>
+public readonly record struct PassiveSteerResidualStats(
+    long SampleCount,
+    double RmsM,
+    double MeanAbsM,
+    double P50AbsM,
+    double P95AbsM,
+    double MaxAbsM);
+
+/// <summary>
+/// Comprehensive off-hot-path diagnostic snapshot for bug reports and field-trial replay audits.
+/// </summary>
+public sealed record PassiveImplementSteerDiagnostics(
+    PassiveImplementSteerTelemetry Telemetry,
+    bool HasDedicatedImplementRollConfigured,
+    string? ReceiverRemoteAddress,
+    PassiveSteerGuidanceMode ActiveMode,
+    long UpdateCycleCount,
+    long CyclesRollSensor,
+    long CyclesRollBorrowed,
+    long CyclesRollNone,
+    long RollTransitionCount,
+    long TotalDisengageCount,
+    PassiveSteerSolverTimingStats SolverTiming,
+    PassiveSteerResidualStats AllWorkingPointResiduals,
+    PassiveSteerResidualStats OnPassWorkingPointResiduals,
+    IReadOnlyList<PassiveSteerRollTransition> RecentRollTransitions,
+    IReadOnlyList<PassiveSteerDisengageEvent> RecentDisengages,
+    SparseGpDiagnostics? ImplementGpDiagnostics = null,
+    SparseGpDiagnostics? TractorGpDiagnostics = null);
 
 /// <summary>
 /// Per-cycle result of solving passive implement line/curve guidance.
@@ -195,4 +284,10 @@ public interface IPassiveImplementSteerService
     /// Pure in-memory telemetry snapshot for HUD and settings UI projection (performs zero disk I/O).
     /// </summary>
     PassiveImplementSteerTelemetry GetTelemetrySnapshot();
+
+    /// <summary>
+    /// Off-hot-path diagnostic snapshot for <c>system_info.txt</c> dumps and replay audits.
+    /// Copies fixed-size history rings and computes percentile summaries from pre-allocated histograms.
+    /// </summary>
+    PassiveImplementSteerDiagnostics GetDiagnosticsSnapshot();
 }

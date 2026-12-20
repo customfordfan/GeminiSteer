@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Runtime.CompilerServices;
 
 namespace AgOpenWeb.Models.ImplementSteer;
 
@@ -215,7 +216,9 @@ public interface IImplementStateEstimator
         in SlipCoefficients implementSlip,
         double? learnedSteeringEta = null,
         double learnedEtaConfidence = 0.0,
-        SlipCoefficients? tankSlip = null);
+        SlipCoefficients? tankSlip = null,
+        SparseGpSlipModel? tractorGp = null,
+        SparseGpSlipModel? implementGp = null);
 
     /// <summary>Flushes any confirmed terrain map healing updates waiting in the end-of-pass lag buffer.</summary>
     int FlushMapHealing(FieldTerrainGrid? grid = null);
@@ -286,6 +289,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
     private SlipCoefficients _activeTractorSlip;
     private SlipCoefficients _activeTankSlip;
     private SlipCoefficients _activeImplementSlip;
+    private SparseGpSlipModel? _activeTractorGp;
+    private SparseGpSlipModel? _activeImplementGp;
+    private double _lastAppliedTractorGpResidualRad;
+    private double _lastAppliedImplGpResidualRad;
 
     // Pre-allocated EKF arrays (zero heap allocations per update)
     private readonly double[] _x = new double[StateDim];
@@ -382,6 +389,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
         _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
         _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+        _activeTractorGp = null;
+        _activeImplementGp = null;
+        _lastAppliedTractorGpResidualRad = 0.0;
+        _lastAppliedImplGpResidualRad = 0.0;
         _x[IdxDKcR] = 0.0;
         _steeringSlipEstimator.SetLearnedBaseline(_steeringSlipEstimator.Options.InitialEta, 0.0);
     }
@@ -391,9 +402,15 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         in SlipCoefficients implementSlip,
         double? learnedSteeringEta = null,
         double learnedEtaConfidence = 0.0,
-        SlipCoefficients? tankSlip = null)
+        SlipCoefficients? tankSlip = null,
+        SparseGpSlipModel? tractorGp = null,
+        SparseGpSlipModel? implementGp = null)
     {
         var newTankSlip = tankSlip ?? _activeTankSlip;
+        double prevTrGpRes = _lastAppliedTractorGpResidualRad;
+        double prevImGpRes = _lastAppliedImplGpResidualRad;
+        _activeTractorGp = tractorGp;
+        _activeImplementGp = implementGp;
 
         if (_hasTractorFix)
         {
@@ -410,11 +427,12 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             var newEff = tractorSlip with { Kc = Math.Clamp(tractorSlip.Kc + newDKc, 0.001, 0.065) };
 
             double oldBetaR = ImplementSlipPhysics.CalculateSlipAngle(
-                in oldEff, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT);
-            double newBetaR = ImplementSlipPhysics.CalculateSlipAngle(
-                in newEff, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT);
+                in oldEff, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT) + prevTrGpRes;
+            double newBetaR = EvaluateTractorSlipModel(
+                in newEff, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT, out double newTrGpRes);
             _x[IdxDBetaR] = Math.Clamp(_x[IdxDBetaR] - (newBetaR - oldBetaR), -maxRes, maxRes);
             _x[IdxDKcR] = newDKc;
+            _lastAppliedTractorGpResidualRad = newTrGpRes;
 
             double sinTh = Math.Sin(_x[IdxThetaT]);
             double cosTh = Math.Cos(_x[IdxThetaT]);
@@ -429,10 +447,11 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             {
                 double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
                 double oldBetaI = ImplementSlipPhysics.CalculateSlipAngle(
-                    _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
-                double newBetaI = ImplementSlipPhysics.CalculateSlipAngle(
-                    implementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
+                    _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa) + prevImGpRes;
+                double newBetaI = EvaluateImplementSlipModel(
+                    implementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa, out double newImGpRes);
                 _x[IdxDBetaImpl] = Math.Clamp(_x[IdxDBetaImpl] - (newBetaI - oldBetaI), -maxRes, maxRes);
+                _lastAppliedImplGpResidualRad = newImGpRes;
 
                 if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor && tankSlip.HasValue)
                 {
@@ -443,6 +462,15 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
                     _x[IdxDBetaTank] = Math.Clamp(_x[IdxDBetaTank] - (newBetaTank - oldBetaTank), -maxRes, maxRes);
                 }
             }
+            else
+            {
+                _lastAppliedImplGpResidualRad = 0.0;
+            }
+        }
+        else
+        {
+            _lastAppliedTractorGpResidualRad = 0.0;
+            _lastAppliedImplGpResidualRad = 0.0;
         }
 
         _activeTractorSlip = tractorSlip;
@@ -455,6 +483,52 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private double EvaluateTractorSlipModel(
+        in SlipCoefficients coeffs,
+        double crossSlopeRad,
+        double gradeRad,
+        double speedMs,
+        double curvature,
+        out double gpResidualRad)
+    {
+        double lin = ImplementSlipPhysics.CalculateSlipAngle(in coeffs, crossSlopeRad, gradeRad, speedMs, curvature);
+        var gp = _activeTractorGp;
+        if (gp is null || !gp.IsGateEligibleFast)
+        {
+            gpResidualRad = 0.0;
+            return lin;
+        }
+        var basis = ImplementSlipPhysics.ComputeBasisFeatures(crossSlopeRad, gradeRad, speedMs, curvature);
+        var feat = GpSlipFeatures.FromBasis(in basis, speedMs);
+        var gated = gp.PredictGated(in feat, in basis, lin);
+        gpResidualRad = gated.GatedResidualRad;
+        return gated.BoundedTotalSlipRad;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private double EvaluateImplementSlipModel(
+        in SlipCoefficients coeffs,
+        double crossSlopeRad,
+        double gradeRad,
+        double speedMs,
+        double curvature,
+        out double gpResidualRad)
+    {
+        double lin = ImplementSlipPhysics.CalculateSlipAngle(in coeffs, crossSlopeRad, gradeRad, speedMs, curvature);
+        var gp = _activeImplementGp;
+        if (gp is null || !gp.IsGateEligibleFast)
+        {
+            gpResidualRad = 0.0;
+            return lin;
+        }
+        var basis = ImplementSlipPhysics.ComputeBasisFeatures(crossSlopeRad, gradeRad, speedMs, curvature);
+        var feat = GpSlipFeatures.FromBasis(in basis, speedMs);
+        var gated = gp.PredictGated(in feat, in basis, lin);
+        gpResidualRad = gated.GatedResidualRad;
+        return gated.BoundedTotalSlipRad;
+    }
+
     public void Reset(bool clearLearnedModel)
     {
         if (clearLearnedModel)
@@ -462,6 +536,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
             _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
             _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+            _activeTractorGp = null;
+            _activeImplementGp = null;
+            _lastAppliedTractorGpResidualRad = 0.0;
+            _lastAppliedImplGpResidualRad = 0.0;
         }
 
         Array.Clear(_x, 0, _x.Length);
@@ -702,6 +780,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         double implAxleE = initImplE;
         double implAxleN = initImplN;
         double implYawRate = _activeImplementYawRateRadS;
+        bool useTrGp = _activeTractorGp is { IsGateEligibleFast: true };
+        bool useImGp = _activeImplementGp is { IsGateEligibleFast: true };
+        double cachedTrGpRes = 0.0;
+        double cachedImGpRes = 0.0;
 
         for (int i = 0; i < steps; i++)
         {
@@ -743,10 +825,15 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
 
             double kappaT = Math.Abs(speed) > 0.05 ? (tractorYawRate / speed) : 0.0;
             var effTractorSlip = _activeTractorSlip with { Kc = Math.Clamp(_activeTractorSlip.Kc + _x[IdxDKcR], 0.001, 0.065) };
-            double betaR = Math.Clamp(
-                ImplementSlipPhysics.CalculateSlipAngle(
-                    in effTractorSlip, tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT) + dBetaR,
-                -0.785398, 0.785398);
+            double betaRLin = ImplementSlipPhysics.CalculateSlipAngle(
+                in effTractorSlip, tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT);
+            if (useTrGp && i % 5 == 0)
+            {
+                var trBasis = ImplementSlipPhysics.ComputeBasisFeatures(tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT);
+                var trFeat = GpSlipFeatures.FromBasis(in trBasis, speed);
+                cachedTrGpRes = _activeTractorGp!.PredictGatedResidual(in trFeat, in trBasis, betaRLin);
+            }
+            double betaR = Math.Clamp(betaRLin + cachedTrGpRes + dBetaR, -0.785398, 0.785398);
 
             double travelDir = tractorHeading + betaR;
             double vE = speed * Math.Sin(travelDir);
@@ -785,10 +872,15 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
                     GroundSlope iSlope = ResolvePreviewSlope(
                         implAxleE, implAxleN, psiImpl, currentImplSlope, terrainMap, trustMap, mapWeight);
                     double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
-                    double betaI = Math.Clamp(
-                        ImplementSlipPhysics.CalculateSlipAngle(
-                            in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa) + dBetaImpl,
-                        -0.785398, 0.785398);
+                    double betaILin = ImplementSlipPhysics.CalculateSlipAngle(
+                        in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa);
+                    if (useImGp && i % 5 == 0)
+                    {
+                        var imBasis = ImplementSlipPhysics.ComputeBasisFeatures(iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa);
+                        var imFeat = GpSlipFeatures.FromBasis(in imBasis, vHitch);
+                        cachedImGpRes = _activeImplementGp!.PredictGatedResidual(in imFeat, in imBasis, betaILin);
+                    }
+                    double betaI = Math.Clamp(betaILin + cachedImGpRes + dBetaImpl, -0.785398, 0.785398);
 
                     double b = Math.Max(0.1, _config.ImplementHitchLength);
                     double dotPsi = (vHitch / b) * Math.Sin(thetaHitch - psiImpl - betaI);
@@ -830,10 +922,15 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
                     GroundSlope iSlope = ResolvePreviewSlope(
                         implAxleE, implAxleN, psiImpl, currentImplSlope, terrainMap, trustMap, mapWeight);
                     double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
-                    double betaI = Math.Clamp(
-                        ImplementSlipPhysics.CalculateSlipAngle(
-                            in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa) + dBetaImpl,
-                        -0.785398, 0.785398);
+                    double betaILin = ImplementSlipPhysics.CalculateSlipAngle(
+                        in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa);
+                    if (useImGp && i % 5 == 0)
+                    {
+                        var imBasis = ImplementSlipPhysics.ComputeBasisFeatures(iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa);
+                        var imFeat = GpSlipFeatures.FromBasis(in imBasis, vHitch2);
+                        cachedImGpRes = _activeImplementGp!.PredictGatedResidual(in imFeat, in imBasis, betaILin);
+                    }
+                    double betaI = Math.Clamp(betaILin + cachedImGpRes + dBetaImpl, -0.785398, 0.785398);
 
                     double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
                     double dotPsiImpl = (vHitch2 / bImpl) * Math.Sin(thetaHitch2 - psiImpl - betaI);
@@ -866,6 +963,10 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         ITerrainSurface? terrainMap)
     {
         _lastCommandedSteerDeg = commandedSteerAngleDeg ?? (wheelAngleSensorDeg.HasValue ? wheelAngleSensorDeg : null);
+        if (_hasTractorFix && tractorFix.UtcEpochMs < _lastTractorEpochMs)
+        {
+            return;
+        }
         _tractorRtkHealthy = tractorFix.IsRtkFixed &&
                              double.IsFinite(tractorFix.Easting) &&
                              double.IsFinite(tractorFix.Northing) &&
@@ -1067,6 +1168,11 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             return;
         }
 
+        if (_hasImplementFix && implementFix.UtcEpochMs <= _lastValidImplementEpochMs)
+        {
+            return;
+        }
+
         bool useDedicatedRoll = _options.HasDedicatedImplementRoll ||
                                 implementFix.RollSource == ImplementRollSource.Sensor;
 
@@ -1207,8 +1313,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         double negV2KappaT = -(speed * speed) * kappaT;
 
         var effTractorSlip = _activeTractorSlip with { Kc = Math.Clamp(_activeTractorSlip.Kc + _x[IdxDKcR], 0.001, 0.065) };
-        double betaRPhys = ImplementSlipPhysics.CalculateSlipAngle(
-            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT);
+        double betaRPhys = EvaluateTractorSlipModel(
+            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT, out _);
         double totalBetaR = Math.Clamp(betaRPhys + _x[IdxDBetaR], -0.785398, 0.785398);
 
         double thetaT0 = _x[IdxThetaT];
@@ -1254,8 +1360,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         if (_config.LinkageType == ImplementLinkageType.Trailing)
         {
             double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
-            double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
+            double betaIPhys = EvaluateImplementSlipModel(
+                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa, out _);
             double totalBetaI = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
 
             double b = Math.Max(0.1, _config.ImplementHitchLength);
@@ -1295,8 +1401,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             double thetaH2 = Math.Atan2(vH2E, vH2N);
 
             double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
-            double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH2, implKappa);
+            double betaIPhys = EvaluateImplementSlipModel(
+                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH2, implKappa, out _);
             double totalBetaI = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
 
             double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
@@ -1379,8 +1485,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         double kappaT = Math.Abs(speed) > 0.05 ? (rT / speed) : 0.0;
 
         var effTractorSlip = _activeTractorSlip with { Kc = Math.Clamp(_activeTractorSlip.Kc + _x[IdxDKcR], 0.001, 0.065) };
-        double betaRPhys = ImplementSlipPhysics.CalculateSlipAngle(
-            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT);
+        double betaRPhys = EvaluateTractorSlipModel(
+            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT, out _);
         double betaR = Math.Clamp(betaRPhys + _x[IdxDBetaR], -0.785398, 0.785398);
 
         double travelDir = _x[IdxThetaT] + betaR;
@@ -1409,8 +1515,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             case ImplementLinkageType.Trailing:
             {
                 double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
-                double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                    in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
+                double betaIPhys = EvaluateImplementSlipModel(
+                    in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa, out _);
                 double betaI = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
 
                 double b = Math.Max(0.1, _config.ImplementHitchLength);
@@ -1438,8 +1544,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
                 double thetaH2 = Math.Atan2(vH2E, vH2N);
 
                 double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
-                double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                    in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH2, implKappa);
+                double betaIPhys = EvaluateImplementSlipModel(
+                    in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH2, implKappa, out _);
                 double betaI = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
 
                 double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
@@ -1841,8 +1947,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
 
         double kappaT = Math.Abs(speed) > 0.05 ? (_activeTractorYawRateRadS / speed) : 0.0;
         var effTractorSlip = _activeTractorSlip with { Kc = Math.Clamp(_activeTractorSlip.Kc + _x[IdxDKcR], 0.001, 0.065) };
-        double betaRPhys = ImplementSlipPhysics.CalculateSlipAngle(
-            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT);
+        double betaRPhys = EvaluateTractorSlipModel(
+            in effTractorSlip, _filteredTractorRollRad, _filteredTractorPitchRad, speed, kappaT, out _);
         double betaR = Math.Clamp(betaRPhys + _x[IdxDBetaR], -0.785398, 0.785398);
 
         double sinTh = Math.Sin(thetaT);
@@ -1862,8 +1968,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
         else if (_config.LinkageType == ImplementLinkageType.Trailing)
         {
             double implKappa = Math.Abs(speed) > 0.05 ? (_activeImplementYawRateRadS / speed) : 0.0;
-            double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
+            double betaIPhys = EvaluateImplementSlipModel(
+                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa, out _);
             betaImpl = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
         }
         else
@@ -1873,8 +1979,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
                 in _activeTankSlip, _filteredTractorRollRad, _filteredTractorPitchRad, vH1, implKappa);
             betaTank = Math.Clamp(betaTankPhys + _x[IdxDBetaTank], -0.785398, 0.785398);
 
-            double betaIPhys = ImplementSlipPhysics.CalculateSlipAngle(
-                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa);
+            double betaIPhys = EvaluateImplementSlipModel(
+                in _activeImplementSlip, _resolvedImplementRollRad, _resolvedImplementPitchRad, vH1, implKappa, out _);
             betaImpl = Math.Clamp(betaIPhys + _x[IdxDBetaImpl], -0.785398, 0.785398);
         }
 

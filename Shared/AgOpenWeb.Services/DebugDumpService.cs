@@ -55,7 +55,8 @@ public class DebugDumpService
         string? ntripSummary = null,
         string? browsersSummary = null,
         string? dataQualityReport = null,
-        ISteerMachineLoopService? controlLoop = null)
+        ISteerMachineLoopService? controlLoop = null,
+        string? passiveImplementSteerReport = null)
     {
         string? profileName = null;
         try { profileName = configStore.ActiveVehicleProfileName; } catch { }
@@ -65,7 +66,7 @@ public class DebugDumpService
         // 1. System info
         double? quality = null;
         try { quality = configStore.Display.DisplayResolutionMultiplier; } catch { }
-        entries.Add(("system_info.txt", BuildSystemInfo(ntripSummary, browsersSummary, quality, dataQualityReport, controlLoop)));
+        entries.Add(("system_info.txt", BuildSystemInfo(ntripSummary, browsersSummary, quality, dataQualityReport, controlLoop, passiveImplementSteerReport)));
 
         // 2. App settings
         try
@@ -172,9 +173,10 @@ public class DebugDumpService
         string? ntripRtcmReport = null,
         string? ntripSessionReport = null,
         string? ntripSummary = null,
-        string? dataQualityReport = null) =>
+        string? dataQualityReport = null,
+        string? passiveImplementSteerReport = null) =>
         WriteDump(Capture(settingsService, runtime, configStore, ntripRtcmReport, ntripSessionReport, ntripSummary,
-                dataQualityReport: dataQualityReport),
+                dataQualityReport: dataQualityReport, passiveImplementSteerReport: passiveImplementSteerReport),
             additionalNotes, screenshotPng, outputDirectory, filePrefix, userAttachments, activeJobTaskName);
 
     /// <summary>
@@ -364,7 +366,8 @@ public class DebugDumpService
     }
 
     private static string BuildSystemInfo(string? ntripSummary, string? browsersSummary = null, double? displayQuality = null,
-        string? dataQualityReport = null, ISteerMachineLoopService? controlLoop = null)
+        string? dataQualityReport = null, ISteerMachineLoopService? controlLoop = null,
+        string? passiveImplementSteerReport = null)
     {
         var sb = new StringBuilder();
 
@@ -416,6 +419,13 @@ public class DebugDumpService
             sb.AppendLine();
             sb.Append(dataQualityReport);
         }
+        // Passive implement steering diagnostics: receiver, roll source transitions,
+        // solver timing, working-point residuals, and disengage history.
+        if (!string.IsNullOrEmpty(passiveImplementSteerReport))
+        {
+            sb.AppendLine();
+            sb.Append(passiveImplementSteerReport);
+        }
         // How each browser draws the map (GPU or software, frame rate): a slow map on a weak
         // tablet is told apart from a slow app at a glance.
         sb.AppendLine();
@@ -466,7 +476,17 @@ public class DebugDumpService
                 store.Tool.TurnOffDelay,
                 store.Tool.SlowSpeedCutoff,
                 store.Tool.CoverageMargin,
-                store.Tool.MinCoverage
+                store.Tool.MinCoverage,
+                // Passive implement steering geometry & safety limits.
+                store.Tool.IsPassiveSteerEnabled,
+                store.Tool.TankRearHitchLength,
+                store.Tool.ImplementAntennaHeight,
+                store.Tool.ImplementAntennaBehindAxle,
+                store.Tool.ImplementAntennaOffset,
+                store.Tool.HasDedicatedImplementRoll,
+                store.Tool.ImplementHasDualHeading,
+                store.Tool.MaxWorkingPointErrorM,
+                store.Tool.MaxArticulationAngleDeg
             },
             Guidance = new
             {
@@ -503,7 +523,10 @@ public class DebugDumpService
                 store.Connections.RtkLostAlarm,
                 store.Connections.RtkLostAction,
                 store.Connections.MaxDifferentialAge,
-                store.Connections.MaxHdop
+                store.Connections.MaxHdop,
+                store.Connections.ImplementReceiverSource,
+                store.Connections.ImplementReceiverPort,
+                store.Connections.ImplementGpsUpdateRate
             },
             Ahrs = store.Ahrs,
             AutoSteer = store.AutoSteer,

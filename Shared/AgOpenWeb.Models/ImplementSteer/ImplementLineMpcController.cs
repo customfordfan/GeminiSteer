@@ -60,6 +60,8 @@ public sealed class ImplementLineMpcController
     private SlipCoefficients _activeTractorSlip;
     private SlipCoefficients _activeTankSlip;
     private SlipCoefficients _activeImplementSlip;
+    private SparseGpSlipModel? _activeTractorGp;
+    private SparseGpSlipModel? _activeImplementGp;
 
     // Move-blocking piecewise-linear basis mapping KnotCount -> HorizonSteps
     private readonly int[] _knotStepIndices;
@@ -71,6 +73,7 @@ public sealed class ImplementLineMpcController
     private double _prevStepDtSec;
     private double _prevCommandRad;
     private bool _hasWarmStart;
+    private bool _hasPrevCommand;
 
     // Offset-free anti-windup disturbance observer & regional slope / lateral velocity trackers
     private double _offsetDisturbanceM;
@@ -117,6 +120,8 @@ public sealed class ImplementLineMpcController
     private readonly double[] _nomTankDzDn;
     private readonly double[] _nomImplDzDe;
     private readonly double[] _nomImplDzDn;
+    private readonly double[] _nomTractorGpRes;
+    private readonly double[] _nomImplGpRes;
     private readonly LiveMapCheckService _internalMapCheck;
 
     private readonly double[] _pertWpErr;
@@ -134,6 +139,8 @@ public sealed class ImplementLineMpcController
 
     private readonly PassLeadInPlanner _leadInPlanner;
     private bool _leadInInitializedForSession;
+    private bool _wasInLowSpeedStandby;
+    private double _activeMaxArticulationDeg;
     private int _lastTractorSegHint = -1;
     private int _lastWorkingSegHint = -1;
     private Track.Track? _cachedTrackRef;
@@ -186,6 +193,8 @@ public sealed class ImplementLineMpcController
         _nomTankDzDn = new double[totalSubSteps];
         _nomImplDzDe = new double[totalSubSteps];
         _nomImplDzDn = new double[totalSubSteps];
+        _nomTractorGpRes = new double[_nSteps];
+        _nomImplGpRes = new double[_nSteps];
         _internalMapCheck = new LiveMapCheckService(_options.InternalMapCheckOptions);
 
         _pertWpErr = new double[_nSteps];
@@ -204,6 +213,7 @@ public sealed class ImplementLineMpcController
         _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
         _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
         _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+        _activeMaxArticulationDeg = _options.MaxHitchArticulationDeg;
 
         Reset();
     }
@@ -240,11 +250,12 @@ public sealed class ImplementLineMpcController
         _lastTractorSegHint = tractorProj0.SegmentIndex;
         _lastWorkingSegHint = wpProj0.SegmentIndex;
 
+        _activeMaxArticulationDeg = maxArticulationDeg ?? _options.MaxHitchArticulationDeg;
         bool activated = _leadInPlanner.BeginAcquisition(
             in snapshot,
             tractorProj0,
             wpProj0,
-            maxArticulationDeg ?? _options.MaxHitchArticulationDeg);
+            _activeMaxArticulationDeg);
         _leadInInitializedForSession = true;
         return activated;
     }
@@ -297,7 +308,9 @@ public sealed class ImplementLineMpcController
             referenceHeadingRad: snapshot.TractorHeadingRad,
             maxHeadingDiffRad: 1.55);
 
-        if (Math.Abs(tractorProj0.SignedCrossTrackM) > 12.0)
+        double dxSeed = snapshot.TractorAxleE - tractorProj0.ClosestEasting;
+        double dySeed = snapshot.TractorAxleN - tractorProj0.ClosestNorthing;
+        if (Math.Abs(tractorProj0.SignedCrossTrackM) > 12.0 || (dxSeed * dxSeed + dySeed * dySeed) > 144.0)
         {
             tractorProj0 = routePreview.ProjectHeadingAware(
                 snapshot.TractorAxleE,
@@ -330,11 +343,12 @@ public sealed class ImplementLineMpcController
         _lastTractorSegHint = tractorProj0.SegmentIndex;
         _lastWorkingSegHint = wpProj0.SegmentIndex;
 
+        _activeMaxArticulationDeg = maxArticulationDeg ?? _options.MaxHitchArticulationDeg;
         bool activated = _leadInPlanner.BeginAcquisition(
             in snapshot,
             tractorProj0,
             wpProj0,
-            maxArticulationDeg ?? _options.MaxHitchArticulationDeg);
+            _activeMaxArticulationDeg);
         _leadInInitializedForSession = true;
         return activated;
     }
@@ -372,7 +386,9 @@ public sealed class ImplementLineMpcController
     public void SetActiveSlipCoefficients(
         in SlipCoefficients tractorSlip,
         in SlipCoefficients implementSlip,
-        SlipCoefficients? tankSlip = null)
+        SlipCoefficients? tankSlip = null,
+        SparseGpSlipModel? tractorGp = null,
+        SparseGpSlipModel? implementGp = null)
     {
         _activeTractorSlip = tractorSlip;
         _activeImplementSlip = implementSlip;
@@ -380,6 +396,8 @@ public sealed class ImplementLineMpcController
         {
             _activeTankSlip = tankSlip.Value;
         }
+        _activeTractorGp = tractorGp;
+        _activeImplementGp = implementGp;
     }
 
     public void ResetLearnedModel()
@@ -387,6 +405,8 @@ public sealed class ImplementLineMpcController
         _activeTractorSlip = SlipCoefficients.FromParameters(_options.TractorSlipParams);
         _activeTankSlip = SlipCoefficients.FromParameters(_options.TankSlipParams);
         _activeImplementSlip = SlipCoefficients.FromParameters(_options.ImplementSlipParams);
+        _activeTractorGp = null;
+        _activeImplementGp = null;
     }
 
     /// <summary>
@@ -399,6 +419,7 @@ public sealed class ImplementLineMpcController
         _prevStepDtSec = 0.18;
         _prevCommandRad = 0.0;
         _hasWarmStart = false;
+        _hasPrevCommand = false;
 
         _offsetDisturbanceM = 0.0;
         _prevWorkingErrorM = 0.0;
@@ -415,6 +436,7 @@ public sealed class ImplementLineMpcController
         _internalMapCheck.Reset();
         _leadInPlanner.Reset();
         _leadInInitializedForSession = false;
+        _wasInLowSpeedStandby = false;
 
         _lastTractorSegHint = -1;
         _lastWorkingSegHint = -1;
@@ -570,6 +592,16 @@ public sealed class ImplementLineMpcController
                 snapshot.EstimatedWheelAngleDeg,
                 -_config.MaxSteerAngleDeg,
                 _config.MaxSteerAngleDeg);
+            _hasWarmStart = false;
+            _hasPrevWorkingError = false;
+            _tractorEySampleCount = 0;
+            _filteredTractorLatVelMs = 0.0;
+            _observedTractorSlipDeltaRad = 0.0;
+            _prevCommandRad = holdDeg * DegToRad;
+            _hasPrevCommand = true;
+            double standbyDt = Math.Clamp(dtCycleSec > 1e-4 ? dtCycleSec : 0.10, 0.005, 0.50);
+            _offsetDisturbanceM *= Math.Exp(-0.5 * standbyDt);
+            _wasInLowSpeedStandby = true;
             return new ImplementMpcSolveResult(
                 IsValid: true,
                 ShouldDisengageAutoSteer: false,
@@ -590,6 +622,16 @@ public sealed class ImplementLineMpcController
                 SolveTimeMs: ElapsedMillisecondsSince(startTicks),
                 AcquisitionPhase: holdLeadIn.IsAcquiring ? PassAcquisitionPhase.Acquiring : PassAcquisitionPhase.OnPass,
                 LeadInReferenceOffsetM: holdLeadIn.OffsetM);
+        }
+
+        if (_wasInLowSpeedStandby)
+        {
+            _wasInLowSpeedStandby = false;
+            if (!isTurnPath)
+            {
+                _leadInPlanner.BeginAcquisition(in snapshot, tractorProj0, wpProj0, _activeMaxArticulationDeg);
+                _leadInInitializedForSession = true;
+            }
         }
 
         double dtCycle = Math.Clamp(dtCycleSec > 1e-4 ? dtCycleSec : 0.10, 0.005, 0.50);
@@ -803,7 +845,8 @@ public sealed class ImplementLineMpcController
             AssembleGaussNewtonSystem(currentWpTrackErrM, snapshot.GroundSpeedMs, stepDt, dtCycle, isTurnPath);
 
             // 4. Box bounds on deltaZ (max steering angle + physical command slew rate)
-            double maxImmediateDelta = _hasWarmStart
+            bool hasCommandAnchor = _hasWarmStart || _hasPrevCommand;
+            double maxImmediateDelta = hasCommandAnchor
                 ? (1.75 * _config.SteerRateLimitDegS * DegToRad) * Math.Max(0.015, dtCycle)
                 : maxSteerRad * 2.0;
 
@@ -811,7 +854,7 @@ public sealed class ImplementLineMpcController
             {
                 double lo = -maxSteerRad - _zKnotsRad[j];
                 double hi = maxSteerRad - _zKnotsRad[j];
-                if (j == 0 && _hasWarmStart)
+                if (j == 0 && hasCommandAnchor)
                 {
                     lo = Math.Max(lo, (_prevCommandRad - maxImmediateDelta) - _zKnotsRad[0]);
                     hi = Math.Min(hi, (_prevCommandRad + maxImmediateDelta) - _zKnotsRad[0]);
@@ -939,6 +982,7 @@ public sealed class ImplementLineMpcController
         double finalCmdRad = Math.Clamp(_zKnotsRad[0], -maxSteerRad, maxSteerRad);
         _prevCommandRad = finalCmdRad;
         _hasWarmStart = true;
+        _hasPrevCommand = true;
 
         int idx1s = Math.Clamp((int)Math.Round(1.0 / stepDt) - 1, 0, _nSteps - 1);
         double predErr1sM = _nomWpErr[idx1s];
@@ -1163,7 +1207,10 @@ public sealed class ImplementLineMpcController
                 _zKnotsRad[j] = ffNowRad;
             }
             _zKnotsRad[0] = Math.Clamp(ffNowRad, wheelRad0 - maxActuatorReachRad, wheelRad0 + maxActuatorReachRad);
-            _prevCommandRad = wheelRad0;
+            if (!_hasPrevCommand)
+            {
+                _prevCommandRad = wheelRad0;
+            }
             return;
         }
 
@@ -1270,6 +1317,8 @@ public sealed class ImplementLineMpcController
         int segHintT = _lastTractorSegHint;
         int segHintW = _lastWorkingSegHint;
         var mapOpts = _options.MapPreviewOptions;
+        bool useTrGp = _activeTractorGp is { IsGateEligibleFast: true };
+        bool useImGp = _activeImplementGp is { IsGateEligibleFast: true };
 
         for (int k = 0; k < _nSteps; k++)
         {
@@ -1383,10 +1432,24 @@ public sealed class ImplementLineMpcController
                 double kappaT = Math.Abs(speed) > 0.05 ? (tractorYawRate / speed) : 0.0;
 
                 var tSlope = GroundSlope.FromGradient(0.0, predTractorDzDe, predTractorDzDn, tractorHeading);
-                double betaR = Math.Clamp(
-                    ImplementSlipPhysics.CalculateSlipAngle(
-                        in effTractorSlip, tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT) + dBetaR,
-                    -0.785398, 0.785398);
+                double betaRLin = ImplementSlipPhysics.CalculateSlipAngle(
+                    in effTractorSlip, tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT);
+                double trGpRes = 0.0;
+                if (useTrGp)
+                {
+                    if (isNominal && sub == 0)
+                    {
+                        var trBasis = ImplementSlipPhysics.ComputeBasisFeatures(tSlope.CrossSlopeRad, tSlope.GradeRad, speed, kappaT);
+                        var trFeat = GpSlipFeatures.FromBasis(in trBasis, speed);
+                        trGpRes = _activeTractorGp!.PredictGatedResidual(in trFeat, in trBasis, betaRLin);
+                        _nomTractorGpRes[k] = trGpRes;
+                    }
+                    else
+                    {
+                        trGpRes = _nomTractorGpRes[k];
+                    }
+                }
+                double betaR = Math.Clamp(betaRLin + trGpRes + dBetaR, -0.785398, 0.785398);
 
                 double travelDir = tractorHeading + betaR;
                 double vE = speed * Math.Sin(travelDir);
@@ -1420,10 +1483,24 @@ public sealed class ImplementLineMpcController
                     {
                         var iSlope = GroundSlope.FromGradient(0.0, implDzDe, implDzDn, psiImpl);
                         double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
-                        double betaI = Math.Clamp(
-                            ImplementSlipPhysics.CalculateSlipAngle(
-                                in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa) + dBetaImpl,
-                            -0.785398, 0.785398);
+                        double betaILin = ImplementSlipPhysics.CalculateSlipAngle(
+                            in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa);
+                        double imGpRes = 0.0;
+                        if (useImGp)
+                        {
+                            if (isNominal && sub == 0)
+                            {
+                                var imBasis = ImplementSlipPhysics.ComputeBasisFeatures(iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch, implKappa);
+                                var imFeat = GpSlipFeatures.FromBasis(in imBasis, vHitch);
+                                imGpRes = _activeImplementGp!.PredictGatedResidual(in imFeat, in imBasis, betaILin);
+                                _nomImplGpRes[k] = imGpRes;
+                            }
+                            else
+                            {
+                                imGpRes = _nomImplGpRes[k];
+                            }
+                        }
+                        double betaI = Math.Clamp(betaILin + imGpRes + dBetaImpl, -0.785398, 0.785398);
 
                         double b = Math.Max(0.1, _config.ImplementHitchLength);
                         double dotPsi = (vHitch / b) * Math.Sin(thetaHitch - psiImpl - betaI);
@@ -1463,10 +1540,24 @@ public sealed class ImplementLineMpcController
 
                         var iSlope = GroundSlope.FromGradient(0.0, implDzDe, implDzDn, psiImpl);
                         double implKappa = Math.Abs(speed) > 0.05 ? (implYawRate / speed) : 0.0;
-                        double betaI = Math.Clamp(
-                            ImplementSlipPhysics.CalculateSlipAngle(
-                                in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa) + dBetaImpl,
-                            -0.785398, 0.785398);
+                        double betaILin = ImplementSlipPhysics.CalculateSlipAngle(
+                            in _activeImplementSlip, iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa);
+                        double imGpRes = 0.0;
+                        if (useImGp)
+                        {
+                            if (isNominal && sub == 0)
+                            {
+                                var imBasis = ImplementSlipPhysics.ComputeBasisFeatures(iSlope.CrossSlopeRad, iSlope.GradeRad, vHitch2, implKappa);
+                                var imFeat = GpSlipFeatures.FromBasis(in imBasis, vHitch2);
+                                imGpRes = _activeImplementGp!.PredictGatedResidual(in imFeat, in imBasis, betaILin);
+                                _nomImplGpRes[k] = imGpRes;
+                            }
+                            else
+                            {
+                                imGpRes = _nomImplGpRes[k];
+                            }
+                        }
+                        double betaI = Math.Clamp(betaILin + imGpRes + dBetaImpl, -0.785398, 0.785398);
 
                         double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
                         double dotPsiImpl = (vHitch2 / bImpl) * Math.Sin(thetaHitch2 - psiImpl - betaI);
@@ -1686,7 +1777,7 @@ public sealed class ImplementLineMpcController
         }
 
         // 7. Rate-invariant immediate command smoothness relative to previous cycle's command
-        if (_hasWarmStart && _options.ImmediateCommandSmoothnessWeight > 0.0)
+        if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle);
             double rImm = _zKnotsRad[0] - _prevCommandRad;
@@ -1771,7 +1862,7 @@ public sealed class ImplementLineMpcController
             }
         }
 
-        if (_hasWarmStart && _options.ImmediateCommandSmoothnessWeight > 0.0)
+        if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle);
             double dImm = uScheduleRad[0] - _prevCommandRad;

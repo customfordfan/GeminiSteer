@@ -40,8 +40,19 @@ public sealed record RigSlipLearnerOptions
     public double MaxTongueResidualM { get; init; } = 0.15;
     public double BorrowedRollSampleWeight { get; init; } = 0.35;
 
+    /// <summary>Maximum implement fix age (s) still accepted for online learning on mixed-rate or phase-skewed receivers (default 0.15 s).</summary>
+    public double MaxLearningImplementFixAgeSec { get; init; } = 0.15;
+
+    /// <summary>Enables enqueueing Trust-Gate-accepted windows into background sparse GP residual candidates (default true).</summary>
+    public bool EnableSparseGpCandidate { get; init; } = true;
+
+    /// <summary>Enables live activation of sparse GP predictions gated by prequential out-scoring skill (default true).</summary>
+    public bool EnableSparseGpActivation { get; init; } = true;
+
     public OnlineSlipModelOptions? ImplementModelOptions { get; init; }
     public OnlineSlipModelOptions? TractorRearModelOptions { get; init; }
+    public SparseGpOptions? ImplementGpOptions { get; init; }
+    public SparseGpOptions? TractorRearGpOptions { get; init; }
 }
 
 /// <summary>
@@ -56,7 +67,13 @@ public readonly record struct RigSlipLearnerSnapshot(
     int EtaSampleCount,
     int AcceptedWindows,
     int RejectedWindows,
-    double TotalLearnedDistanceM);
+    double TotalLearnedDistanceM,
+    double ImplementGpGateWeight = 0.0,
+    double ImplementGpSkillScore = 0.0,
+    bool ImplementGpActive = false,
+    double TractorGpGateWeight = 0.0,
+    double TractorGpSkillScore = 0.0,
+    bool TractorGpActive = false);
 
 /// <summary>
 /// Phase 7 ("Learning on the job") orchestrator for a specific tractor + implement rig.
@@ -77,6 +94,8 @@ public sealed class RigSlipLearner
     private readonly RigSlipLearnerOptions _options;
     private readonly OnlineLinearSlipModel _implementModel;
     private readonly OnlineLinearSlipModel _tractorRearModel;
+    private readonly SparseGpSlipModel _implementGpCandidate;
+    private readonly SparseGpSlipModel _tractorRearGpCandidate;
 
     private readonly double _maxArticulationRad;
 
@@ -154,6 +173,11 @@ public sealed class RigSlipLearner
         _implementModel = new OnlineLinearSlipModel(implOpts);
         _tractorRearModel = new OnlineLinearSlipModel(tractorOpts);
 
+        var implGpOpts = _options.ImplementGpOptions ?? SparseGpOptions.DefaultImplement;
+        var tractorGpOpts = _options.TractorRearGpOptions ?? SparseGpOptions.DefaultTractorRear;
+        _implementGpCandidate = new SparseGpSlipModel(implGpOpts);
+        _tractorRearGpCandidate = new SparseGpSlipModel(tractorGpOpts);
+
         Reset();
     }
 
@@ -161,6 +185,21 @@ public sealed class RigSlipLearner
     public RigSlipLearnerOptions Options => _options;
     public OnlineLinearSlipModel ImplementModel => _implementModel;
     public OnlineLinearSlipModel TractorRearModel => _tractorRearModel;
+    public SparseGpSlipModel ImplementGpCandidate => _implementGpCandidate;
+    public SparseGpSlipModel TractorRearGpCandidate => _tractorRearGpCandidate;
+    public bool HasPendingGpTraining =>
+        _implementGpCandidate.HasPendingObservations || _tractorRearGpCandidate.HasPendingObservations;
+
+    /// <summary>
+    /// Drains pending Trust-Gate-accepted observations and refits the sparse GP residual candidates
+    /// off the hot path. Returns <see langword="true"/> if either candidate published a new snapshot.
+    /// </summary>
+    public bool ProcessPendingGpTraining(bool forceRefit = false)
+    {
+        bool trUpdated = _tractorRearGpCandidate.ProcessPendingAndRefit(forceRefit);
+        bool imUpdated = _implementGpCandidate.ProcessPendingAndRefit(forceRefit);
+        return trUpdated || imUpdated;
+    }
     public double LearnedSteeringEta => _learnedEta;
     public double LearnedEtaConfidence => Math.Clamp(_etaDataPrecision / (_etaDataPrecision + PriorEtaPrecision), 0.0, 1.0);
     public int EtaSampleCount => _etaSampleCount;
@@ -178,12 +217,20 @@ public sealed class RigSlipLearner
         _etaSampleCount,
         _acceptedWindows,
         _rejectedWindows,
-        _totalLearnedDistanceM);
+        _totalLearnedDistanceM,
+        _implementGpCandidate.LastGateWeight,
+        _implementGpCandidate.LastLocalSkillScore,
+        _options.EnableSparseGpCandidate && _options.EnableSparseGpActivation && _implementGpCandidate.HasAnyActiveRegime,
+        _tractorRearGpCandidate.LastGateWeight,
+        _tractorRearGpCandidate.LastLocalSkillScore,
+        _options.EnableSparseGpCandidate && _options.EnableSparseGpActivation && _tractorRearGpCandidate.HasAnyActiveRegime);
 
     public void Reset()
     {
         _implementModel.Reset();
         _tractorRearModel.Reset();
+        _implementGpCandidate.Reset();
+        _tractorRearGpCandidate.Reset();
         _learnedEta = 1.0;
         _etaDataPrecision = 0.0;
         _etaInfoSum = 0.0;
@@ -273,6 +320,34 @@ public sealed class RigSlipLearner
         _acceptedWindows = Math.Max(0, profile.TrustedSampleCount);
         _totalLearnedDistanceM = Math.Max(0.0, profile.TotalLearnedDistanceM);
         _lastEtaUpdateCountSeen = 0;
+
+        bool implGpOk = profile.ImplementSparseGpModel is null;
+        if (implGpOk)
+        {
+            _implementGpCandidate.Reset();
+        }
+        else
+        {
+            implGpOk = _implementGpCandidate.LoadState(profile.ImplementSparseGpModel, sessionRetention);
+        }
+
+        bool tracGpOk = profile.TractorRearSparseGpModel is null;
+        if (tracGpOk)
+        {
+            _tractorRearGpCandidate.Reset();
+        }
+        else
+        {
+            tracGpOk = _tractorRearGpCandidate.LoadState(profile.TractorRearSparseGpModel, sessionRetention);
+        }
+
+        if (!implGpOk || !tracGpOk)
+        {
+            Reset();
+            SyncTargets(estimator, controller);
+            return false;
+        }
+
         ResetWindow();
 
         SyncTargets(estimator, controller);
@@ -301,6 +376,12 @@ public sealed class RigSlipLearner
         profile.TotalLearnedDistanceM = _totalLearnedDistanceM;
         profile.ImplementSlipModel = _implementModel.ExportState();
         profile.TractorRearSlipModel = _tractorRearModel.ExportState();
+        profile.ImplementSparseGpModel = _implementGpCandidate.HasLearnedState
+            ? _implementGpCandidate.ExportState()
+            : null;
+        profile.TractorRearSparseGpModel = _tractorRearGpCandidate.HasLearnedState
+            ? _tractorRearGpCandidate.ExportState()
+            : null;
         profile.SteeringEfficiency = new LearnedScalarState
         {
             Value = _learnedEta,
@@ -336,6 +417,10 @@ public sealed class RigSlipLearner
                 SoilBias: 0.0);
         }
 
+        bool activateGp = _options.EnableSparseGpCandidate && _options.EnableSparseGpActivation;
+        var tractorGp = activateGp ? _tractorRearGpCandidate : null;
+        var implGp = activateGp ? _implementGpCandidate : null;
+
         if (estimator is not null)
         {
             estimator.ApplyLearnedSlipModel(
@@ -343,12 +428,14 @@ public sealed class RigSlipLearner
                 in implEff,
                 _learnedEta,
                 LearnedEtaConfidence,
-                tankSlip);
+                tankSlip,
+                tractorGp,
+                implGp);
         }
 
         if (controller is not null)
         {
-            controller.SetActiveSlipCoefficients(in tractorEff, in implEff, tankSlip);
+            controller.SetActiveSlipCoefficients(in tractorEff, in implEff, tankSlip, tractorGp, implGp);
         }
     }
 
@@ -361,9 +448,13 @@ public sealed class RigSlipLearner
         ImplementStateEstimator? estimator = null,
         ImplementLineMpcController? controller = null)
     {
+        bool healthOk = snapshot.HealthStatus == EstimatorHealthStatus.Healthy ||
+                        (snapshot.HealthStatus == EstimatorHealthStatus.BridgingImplementDropout &&
+                         double.IsFinite(snapshot.ImplementFixAgeSec) &&
+                         snapshot.ImplementFixAgeSec <= _options.MaxLearningImplementFixAgeSec);
         if (!snapshot.IsValid ||
             snapshot.ShouldDisengageAutoSteer ||
-            snapshot.HealthStatus != EstimatorHealthStatus.Healthy ||
+            !healthOk ||
             Math.Abs(snapshot.TongueLengthResidualM) > _options.MaxTongueResidualM)
         {
             return RejectAndResetWindow(TrustGateStatus.EstimatorUnhealthy);
@@ -529,7 +620,19 @@ public sealed class RigSlipLearner
             _winTrNegV2K * invTrDist,
             _winTrDownPush * invTrDist,
             1.0);
+        double meanTrSpeed = _winTractorDistM / Math.Max(1e-3, _winDurationSec);
+        var trGpFeatures = GpSlipFeatures.FromBasis(in trWindowFeatures, meanTrSpeed);
+        if (_options.EnableSparseGpCandidate)
+        {
+            double preUpdateTrLin = _tractorRearModel.Predict(in trWindowFeatures);
+            _tractorRearGpCandidate.ScorePrequential(in trGpFeatures, in trWindowFeatures, preUpdateTrLin, obsBetaR, sampleWeight: 1.0);
+        }
         _tractorRearModel.Update(in trWindowFeatures, obsBetaR, sampleWeight: 1.0);
+        if (_options.EnableSparseGpCandidate)
+        {
+            var trBaseline = _tractorRearModel.Effective;
+            _tractorRearGpCandidate.EnqueueObservation(in trGpFeatures, in trWindowFeatures, obsBetaR, in trBaseline, sampleWeight: 1.0);
+        }
         anyModelUpdated = true;
 
         // Evaluate and commit jointed implement slip observation
@@ -564,7 +667,19 @@ public sealed class RigSlipLearner
                     ? Math.Clamp(_options.BorrowedRollSampleWeight, 0.05, 1.0)
                     : 1.0;
 
+                double meanImSpeed = _winHitchDistM / Math.Max(1e-3, _winDurationSec);
+                var imGpFeatures = GpSlipFeatures.FromBasis(in imWindowFeatures, meanImSpeed);
+                if (_options.EnableSparseGpCandidate)
+                {
+                    double preUpdateImLin = _implementModel.Predict(in imWindowFeatures);
+                    _implementGpCandidate.ScorePrequential(in imGpFeatures, in imWindowFeatures, preUpdateImLin, obsBetaI, implWeight);
+                }
                 _implementModel.Update(in imWindowFeatures, obsBetaI, implWeight);
+                if (_options.EnableSparseGpCandidate)
+                {
+                    var imBaseline = _implementModel.Effective;
+                    _implementGpCandidate.EnqueueObservation(in imGpFeatures, in imWindowFeatures, obsBetaI, in imBaseline, implWeight);
+                }
             }
         }
 

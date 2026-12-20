@@ -94,6 +94,18 @@ public class SlidingKinematicChain
     /// <summary>Steering slip efficiency eta (1.0 = normal, 0.8 = 20% understeer on sand).</summary>
     public double SteeringEfficiencyEta { get; set; } = 1.0;
 
+    /// <summary>
+    /// Optional nonlinear tractor rear sideslip residual (rad) for simulator tests:
+    /// <c>(crossSlopeRad, gradeRad, speedMs, curvature) =&gt; deltaBetaRad</c>.
+    /// </summary>
+    public Func<double, double, double, double, double>? TractorNonlinearSlipResidualRad { get; set; }
+
+    /// <summary>
+    /// Optional nonlinear implement sideslip residual (rad) for simulator tests:
+    /// <c>(crossSlopeRad, gradeRad, speedMs, curvature) =&gt; deltaBetaRad</c>.
+    /// </summary>
+    public Func<double, double, double, double, double>? ImplementNonlinearSlipResidualRad { get; set; }
+
     public KinematicChainState State;
 
     public SlidingKinematicChain(KinematicChainConfig config)
@@ -219,12 +231,19 @@ public class SlidingKinematicChain
             double kappa = Math.Abs(speedMs) > 0.05 ? (tractorYawRate / speedMs) : 0.0;
 
             // 3. Tractor rear sideslip beta_R from physics
-            State.TractorRearSlipRad = ImplementSlipPhysics.CalculateSlipAngle(
+            double betaR = ImplementSlipPhysics.CalculateSlipAngle(
                 TractorSlipParams,
                 tractorSlope.CrossSlopeRad,
                 tractorSlope.GradeRad,
                 speedMs,
                 kappa);
+            if (TractorNonlinearSlipResidualRad is { } tractorResidualFn)
+            {
+                betaR = Math.Clamp(
+                    betaR + tractorResidualFn(tractorSlope.CrossSlopeRad, tractorSlope.GradeRad, speedMs, kappa),
+                    -0.785398, 0.785398);
+            }
+            State.TractorRearSlipRad = betaR;
 
             // Tractor rear axle direction of travel: theta + beta_R
             double travelDir = State.TractorHeadingRad + State.TractorRearSlipRad;
@@ -283,12 +302,19 @@ public class SlidingKinematicChain
                     // Single trailing joint (Cariou et al. 2010):
                     // dot_psi = (vh / b) * sin(theta_h - psi - beta_I)
                     double implKappa = Math.Abs(speedMs) > 0.05 ? (State.ImplementYawRateRadS / speedMs) : 0.0;
-                    State.ImplementSlipRad = ImplementSlipPhysics.CalculateSlipAngle(
+                    double betaI = ImplementSlipPhysics.CalculateSlipAngle(
                         ImplementSlipParams,
                         implementSlope.CrossSlopeRad,
                         implementSlope.GradeRad,
                         vHitch,
                         implKappa);
+                    if (ImplementNonlinearSlipResidualRad is { } implResidualFn)
+                    {
+                        betaI = Math.Clamp(
+                            betaI + implResidualFn(implementSlope.CrossSlopeRad, implementSlope.GradeRad, vHitch, implKappa),
+                            -0.785398, 0.785398);
+                    }
+                    State.ImplementSlipRad = betaI;
 
                     double b = Math.Max(0.1, _config.ImplementHitchLength);
                     double angleDiff = thetaHitch - State.ImplementHeadingRad - State.ImplementSlipRad;
@@ -344,12 +370,19 @@ public class SlidingKinematicChain
                     double thetaHitch2 = Math.Atan2(vHitch2E, vHitch2N);
 
                     double implKappaTbt = Math.Abs(speedMs) > 0.05 ? (State.ImplementYawRateRadS / speedMs) : 0.0;
-                    State.ImplementSlipRad = ImplementSlipPhysics.CalculateSlipAngle(
+                    double betaITbt = ImplementSlipPhysics.CalculateSlipAngle(
                         ImplementSlipParams,
                         implementSlope.CrossSlopeRad,
                         implementSlope.GradeRad,
                         vHitch2,
                         implKappaTbt);
+                    if (ImplementNonlinearSlipResidualRad is { } implResidualTbtFn)
+                    {
+                        betaITbt = Math.Clamp(
+                            betaITbt + implResidualTbtFn(implementSlope.CrossSlopeRad, implementSlope.GradeRad, vHitch2, implKappaTbt),
+                            -0.785398, 0.785398);
+                    }
+                    State.ImplementSlipRad = betaITbt;
 
                     double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
                     double implAngleDiff = thetaHitch2 - State.ImplementHeadingRad - State.ImplementSlipRad;

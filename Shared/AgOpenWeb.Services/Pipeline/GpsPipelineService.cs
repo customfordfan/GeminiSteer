@@ -859,6 +859,13 @@ public sealed class GpsPipelineService : IGpsPipelineService
             lock (_stateLock) _autoSteerEngaged = false;
         }
 
+        if (autoSteerDisengaged)
+        {
+            if (string.IsNullOrWhiteSpace(disengageReason))
+                disengageReason = "AutoSteer disengaged";
+            _logger.LogWarning("[AutoSteer] {Reason}", disengageReason);
+        }
+
         // ── Step 15: the snapshot. The section arrays first ──────────────
         bool[]? secStatesArr = null;
         int[]? secColorCodes = null;

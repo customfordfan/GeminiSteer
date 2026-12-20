@@ -581,8 +581,8 @@ public record ToolConfigDto(
     bool ImplementHasDualHeading = false,
     double MaxWorkingPointErrorM = 1.5,
     double MaxArticulationAngleDeg = 55.0,
-    int ImplementReceiverSource = 1,
-    int ImplementReceiverPort = 2224,
+    int ImplementReceiverSource = 3,
+    int ImplementReceiverPort = 9990,
     int ImplementGpsUpdateRate = 10);
 
 /// <summary>U-Turn tab (ConfigStore.Guidance). Style: 0 Omega, 1 Sagitta.</summary>
