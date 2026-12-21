@@ -1224,78 +1224,81 @@ public static partial class RemoteServerWiring
 
                     server.HeadlandCanUndoProvider = () => vm.CanUndoHeadland; // #978
                     server.AutoPathRecordingProvider = () => vm.IsAutoPathRecording; // Phase 3 (#292 / #954)
-                    var autoPathGuidance = services.GetRequiredService<IAutoPathGuidanceService>();
-                    var appStateForAp = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
-                    server.AutoPathGuidanceFingerprintProvider = () =>
+                    var autoPathGuidance = services.GetService<IAutoPathGuidanceService>();
+                    if (autoPathGuidance is not null)
                     {
-                        var snap = autoPathGuidance.CurrentSnapshot;
-                        long h = snap.Version * 31 + (snap.IsEnabled ? 1 : 0);
-                        h = h * 31 + autoPathGuidance.GetPassNumber(appStateForAp.Field.ActiveTrack);
-                        h = h * 31 + appStateForAp.Field.Tracks.Count;
-                        return h;
-                    };
-                    server.AutoPathGuidanceProvider = () =>
-                    {
-                        var fieldTracks = appStateForAp.Field.Tracks.ToArray();
-                        var rowSets = autoPathGuidance.GetAvailableRowSets(fieldTracks);
-                        var rowSetDtos = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.RowSetSummaryDto>(rowSets.Count);
-                        for (int i = 0; i < rowSets.Count; i++)
+                        var appStateForAp = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
+                        server.AutoPathGuidanceFingerprintProvider = () =>
                         {
-                            var rs = rowSets[i];
-                            rowSetDtos.Add(new AgOpenWeb.RemoteServer.RowSetSummaryDto(
-                                rs.RowSetId, rs.RowSetName, rs.RowCount, rs.SourcePassCount, rs.NominalRowSpacingMeters));
-                        }
-
-                        var snap = autoPathGuidance.IsEnabled
-                            ? autoPathGuidance.Refresh(fieldTracks)
-                            : autoPathGuidance.CurrentSnapshot;
-                        if (!snap.IsEnabled)
+                            var snap = autoPathGuidance.CurrentSnapshot;
+                            long h = snap.Version * 31 + (snap.IsEnabled ? 1 : 0);
+                            h = h * 31 + autoPathGuidance.GetPassNumber(appStateForAp.Field.ActiveTrack);
+                            h = h * 31 + appStateForAp.Field.Tracks.Count;
+                            return h;
+                        };
+                        server.AutoPathGuidanceProvider = () =>
                         {
-                            return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
-                                "",
-                                0,
-                                0,
-                                System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
-                                System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
-                                rowSetDtos);
-                        }
-
-                        var activeTrack = appStateForAp.Field.ActiveTrack;
-                        int activePassNum = autoPathGuidance.GetPassNumber(activeTrack);
-                        var passLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(snap.Passes.Count);
-                        for (int i = 0; i < snap.Passes.Count; i++)
-                        {
-                            var p = snap.Passes[i].Track;
-                            if (ReferenceEquals(p, activeTrack) || p.Points.Count < 2)
-                                continue;
-                            var pts = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.Vec2Dto>(p.Points.Count);
-                            for (int k = 0; k < p.Points.Count; k++)
-                                pts.Add(new AgOpenWeb.RemoteServer.Vec2Dto(p.Points[k].Easting, p.Points[k].Northing));
-                            passLines.Add(pts);
-                        }
-
-                        var guessLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>();
-                        if (snap.ShowGuessRows)
-                        {
-                            for (int i = 0; i < snap.GuessRowSeams.Count; i++)
+                            var fieldTracks = appStateForAp.Field.Tracks.ToArray();
+                            var rowSets = autoPathGuidance.GetAvailableRowSets(fieldTracks);
+                            var rowSetDtos = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.RowSetSummaryDto>(rowSets.Count);
+                            for (int i = 0; i < rowSets.Count; i++)
                             {
-                                var seam = snap.GuessRowSeams[i].Points;
-                                if (seam.Count < 2) continue;
-                                var pts = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.Vec2Dto>(seam.Count);
-                                for (int k = 0; k < seam.Count; k++)
-                                    pts.Add(new AgOpenWeb.RemoteServer.Vec2Dto(seam[k].Easting, seam[k].Northing));
-                                guessLines.Add(pts);
+                                var rs = rowSets[i];
+                                rowSetDtos.Add(new AgOpenWeb.RemoteServer.RowSetSummaryDto(
+                                    rs.RowSetId, rs.RowSetName, rs.RowCount, rs.SourcePassCount, rs.NominalRowSpacingMeters));
                             }
-                        }
 
-                        return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
-                            snap.ActiveRowSetId ?? "",
-                            snap.Passes.Count,
-                            activePassNum,
-                            passLines,
-                            guessLines,
-                            rowSetDtos);
-                    };
+                            var snap = autoPathGuidance.IsEnabled
+                                ? autoPathGuidance.Refresh(fieldTracks)
+                                : autoPathGuidance.CurrentSnapshot;
+                            if (!snap.IsEnabled)
+                            {
+                                return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
+                                    "",
+                                    0,
+                                    0,
+                                    System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
+                                    System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
+                                    rowSetDtos);
+                            }
+
+                            var activeTrack = appStateForAp.Field.ActiveTrack;
+                            int activePassNum = autoPathGuidance.GetPassNumber(activeTrack);
+                            var passLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(snap.Passes.Count);
+                            for (int i = 0; i < snap.Passes.Count; i++)
+                            {
+                                var p = snap.Passes[i].Track;
+                                if (ReferenceEquals(p, activeTrack) || p.Points.Count < 2)
+                                    continue;
+                                var pts = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.Vec2Dto>(p.Points.Count);
+                                for (int k = 0; k < p.Points.Count; k++)
+                                    pts.Add(new AgOpenWeb.RemoteServer.Vec2Dto(p.Points[k].Easting, p.Points[k].Northing));
+                                passLines.Add(pts);
+                            }
+
+                            var guessLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>();
+                            if (snap.ShowGuessRows)
+                            {
+                                for (int i = 0; i < snap.GuessRowSeams.Count; i++)
+                                {
+                                    var seam = snap.GuessRowSeams[i].Points;
+                                    if (seam.Count < 2) continue;
+                                    var pts = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.Vec2Dto>(seam.Count);
+                                    for (int k = 0; k < seam.Count; k++)
+                                        pts.Add(new AgOpenWeb.RemoteServer.Vec2Dto(seam[k].Easting, seam[k].Northing));
+                                    guessLines.Add(pts);
+                                }
+                            }
+
+                            return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
+                                snap.ActiveRowSetId ?? "",
+                                snap.Passes.Count,
+                                activePassNum,
+                                passLines,
+                                guessLines,
+                                rowSetDtos);
+                        };
+                    }
                     server.HeadlandSegsProvider = () =>
                     {
                         var segs = vm.HeadlandSegments;
