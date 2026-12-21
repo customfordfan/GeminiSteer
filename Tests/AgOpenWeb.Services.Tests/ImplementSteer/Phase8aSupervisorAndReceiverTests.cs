@@ -982,6 +982,140 @@ public class Phase8aSupervisorAndReceiverTests
         Assert.That(snap.TongueLengthResidualM, Is.LessThan(0.05));
     }
 
+    [Test]
+    public void SimulatorMode_ClosedLoopABLine_AcquiresAndTracksSmoothly()
+    {
+        var store = new ConfigurationStore();
+        ConfigureTrailingRig(store);
+        store.Vehicle.Wheelbase = 3.0;
+        store.Vehicle.AntennaPivot = 1.2;
+        store.Vehicle.AntennaHeight = 3.0;
+        store.Vehicle.HitchLength = 1.1;
+        store.Tool.TrailingHitchLength = 4.0;
+        store.Tool.TrailingToolToPivotLength = 0.5;
+        store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Disabled;
+
+        using var rx = new ImplementReceiverService(store);
+        var autoSteer = Substitute.For<IAutoSteerService>();
+        var fieldService = Substitute.For<IFieldService>();
+        using var supervisor = new PassiveImplementSteerService(
+            store,
+            CreateInMemoryConfigService(store),
+            fieldService,
+            rx,
+            autoSteer);
+
+        var plane = new LocalPlane(new Wgs84(45.0, -93.0), new SharedFieldProperties());
+        var track = new TrackModel
+        {
+            Name = "AB-North",
+            Type = AgOpenWeb.Models.Track.TrackType.ABLine,
+            Points = new List<Vec3> { new(0, -50, 0), new(0, 500, 0) }
+        };
+
+        var sim = new GpsSimulationService
+        {
+            WheelbaseMeters = 3.0
+        };
+        var startWgs = plane.ConvertGeoCoordToWgs84(new GeoCoord(0.0, 3.0));
+        sim.Initialize(startWgs);
+        sim.SetHeading(0.0);
+        sim.StepDistance = 10.0 / 40.0; // 10 km/h
+
+        SimulatedGpsData? lastSimData = null;
+        sim.GpsDataUpdated += (_, e) => lastSimData = e.Data;
+
+        const double dt = 1.0 / 30.0;
+        long baseEpoch = 1_750_000_000_000L;
+        double steerCmd = 0.0;
+        double prevSteerCmd = 0.0;
+        double maxLateSteerJumpDeg = 0.0;
+        PassiveImplementGuidanceOutcome outcome = default;
+
+        for (int i = 0; i < 300; i++)
+        {
+            sim.Tick(steerCmd, dt);
+            Assert.That(lastSimData, Is.Not.Null);
+
+            var local = plane.ConvertWgs84ToGeoCoord(lastSimData!.Position);
+            double headingRad = lastSimData.HeadingDegrees * DegToRad;
+            double antE = local.Easting + Math.Sin(headingRad) * store.Vehicle.AntennaPivot;
+            double antN = local.Northing + Math.Cos(headingRad) * store.Vehicle.AntennaPivot;
+            long epochMs = baseEpoch + (long)Math.Round(i * dt * 1000.0);
+
+            var pos = new Position
+            {
+                Latitude = lastSimData.Position.Latitude,
+                Longitude = lastSimData.Position.Longitude,
+                Altitude = lastSimData.Altitude,
+                Easting = antE,
+                Northing = antN,
+                Heading = lastSimData.HeadingDegrees,
+                Speed = lastSimData.SpeedKmh / 3.6
+            };
+            var gpsData = new GpsData
+            {
+                CurrentPosition = pos,
+                FixQuality = 4,
+                SatellitesInUse = 12,
+                Hdop = 0.7,
+                HasDualHeading = true,
+                ImuHeading = lastSimData.HeadingDegrees,
+                ImuRoll = 0.0,
+                ImuPitch = 0.0,
+                ImuYawRate = lastSimData.YawRateDegS,
+                ImuValid = true,
+                SentenceType = GpsSentenceType.Simulator,
+                UtcEpochMs = epochMs,
+                Timestamp = DateTime.UtcNow
+            };
+
+            supervisor.UpdateCycle(
+                gpsData,
+                pos,
+                plane,
+                antennaE: antE,
+                antennaN: antN,
+                headingRad: headingRad,
+                filteredTractorRollDeg: 0.0,
+                driftE: 0.0,
+                driftN: 0.0,
+                isReverse: false,
+                autoSteerEngaged: true,
+                isInYouTurn: false);
+
+            outcome = supervisor.SolveLineGuidance(
+                track,
+                passNumber: 0,
+                nudgeOffset: 0.0,
+                isHeadingSameWay: true,
+                isReverse: false,
+                youTurnArmedWithPath: false);
+
+            Assert.That(outcome.ShouldDisengage, Is.False, $"Disengaged at step {i}: {outcome.DisengageReason}");
+            Assert.That(outcome.HasGuidance, Is.True, $"Lost guidance at step {i}");
+
+            if (i >= 270)
+            {
+                double jump = Math.Abs(outcome.SteerAngleDeg - prevSteerCmd);
+                if (jump > maxLateSteerJumpDeg)
+                {
+                    maxLateSteerJumpDeg = jump;
+                }
+            }
+
+            prevSteerCmd = outcome.SteerAngleDeg;
+            steerCmd = outcome.SteerAngleDeg;
+        }
+
+        double eta = supervisor.CurrentEstimatorSnapshot.SteeringEfficiencyEta;
+        Assert.That(eta, Is.InRange(0.85, 1.15), $"SteeringEfficiencyEta drifted to {eta:F3}");
+        Assert.That(Math.Abs(outcome.WorkingPointCrossTrackM), Is.LessThan(0.25),
+            $"Working point XTE={outcome.WorkingPointCrossTrackM:F3} m");
+        Assert.That(maxLateSteerJumpDeg, Is.LessThan(5.0),
+            $"Max steer jump in last 30 ticks was {maxLateSteerJumpDeg:F2} deg");
+    }
+
     private sealed class TestVehicleProfileService : VehicleProfileService
     {
         public TestVehicleProfileService(string dir)

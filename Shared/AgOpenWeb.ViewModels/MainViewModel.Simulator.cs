@@ -63,6 +63,12 @@ public partial class MainViewModel
             return;
         }
 
+        // Sync wheelbase when passive implement steering is active so simulator turn rate
+        // and steering lag match the MPC and estimator kinematic model.
+        _simulatorService.WheelbaseMeters = ConfigStore.Tool.IsPassiveSteerEnabled && ConfigStore.Vehicle.Wheelbase > 0.2
+            ? ConfigStore.Vehicle.Wheelbase
+            : null;
+
         // Call simulator Tick with current steer angle
         _simulatorService.Tick(SimulatorSteerAngle);
     }
@@ -123,14 +129,22 @@ public partial class MainViewModel
             simPitchDeg = slope.PitchDeg;
         }
 
+        // Project the simulated rear-axle position up to the tractor antenna position so PoseStep
+        // and ImplementStateEstimator de-project back to the exact zero-sideslip rear axle.
+        double headingRad = simulatedData.HeadingDegrees * (Math.PI / 180.0);
+        double rollRad = simRollDeg * (Math.PI / 180.0);
+        double totalLateralOffset = ConfigStore.Vehicle.AntennaOffset + ConfigStore.Vehicle.AntennaHeight * Math.Sin(rollRad);
+        double antEasting = localCoord.Easting + Math.Sin(headingRad) * ConfigStore.Vehicle.AntennaPivot + Math.Cos(headingRad) * totalLateralOffset;
+        double antNorthing = localCoord.Northing + Math.Cos(headingRad) * ConfigStore.Vehicle.AntennaPivot - Math.Sin(headingRad) * totalLateralOffset;
+
         // Build Position object with both WGS84 and UTM coordinates
         var position = new AgOpenWeb.Models.Position
         {
             Latitude = simulatedData.Position.Latitude,
             Longitude = simulatedData.Position.Longitude,
             Altitude = simAltitude,
-            Easting = localCoord.Easting,
-            Northing = localCoord.Northing,
+            Easting = antEasting,
+            Northing = antNorthing,
             Heading = simulatedData.HeadingDegrees,
             Speed = simulatedData.SpeedKmh / 3.6  // Convert km/h to m/s
         };
@@ -153,6 +167,7 @@ public partial class MainViewModel
             ImuHeading = simulatedData.HeadingDegrees,
             ImuRoll = simRollDeg,
             ImuPitch = simPitchDeg,
+            ImuYawRate = simulatedData.YawRateDegS,
             ImuValid = true,
             SentenceType = AgOpenWeb.Models.GpsSentenceType.Simulator,
             Timestamp = Models.Timing.Clock.Current.Now

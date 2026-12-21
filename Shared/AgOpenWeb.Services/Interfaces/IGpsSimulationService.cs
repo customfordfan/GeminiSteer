@@ -68,6 +68,12 @@ namespace AgOpenWeb.Services.Interfaces
         bool IsAcceleratingBackward { get; set; }
 
         /// <summary>
+        /// Optional vehicle wheelbase in meters. When set (&gt; 0.2 m), uses exact bicycle-model
+        /// turn rate and dt-independent steering actuator smoothing instead of the legacy 2.0 m model.
+        /// </summary>
+        double? WheelbaseMeters { get; set; }
+
+        /// <summary>
         /// Initialize simulation with starting position
         /// </summary>
         void Initialize(Wgs84 startPosition);

@@ -62,6 +62,11 @@ namespace AgOpenWeb.Models.GPS
         /// </summary>
         public double StepDistance { get; set; }
 
+        /// <summary>
+        /// Simulated yaw rate in degrees per second (positive = turning right/clockwise)
+        /// </summary>
+        public double YawRateDegS { get; set; }
+
         public SimulatedGpsData()
         {
             Position = new Wgs84();

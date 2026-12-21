@@ -66,6 +66,8 @@ namespace AgOpenWeb.Services
             set => _isAcceleratingBackward = value;
         }
 
+        public double? WheelbaseMeters { get; set; }
+
         public GpsSimulationService()
         {
             _currentPosition = new Wgs84();
@@ -124,15 +126,28 @@ namespace AgOpenWeb.Services
         {
             _steerAngle = steerAngleDegrees;
 
-            // Smooth the steer angle (original algorithm from CSim.DoSimTick)
-            SmoothSteerAngle();
+            // Smooth the steer angle
+            if (WheelbaseMeters is > 0.2)
+            {
+                const double lagTau = 0.10;
+                const double maxRateDegS = 45.0;
+                double maxStep = maxRateDegS * dtSeconds;
+                double wantStep = (_steerAngle - _steerAngleAverage) * Math.Min(1.0, dtSeconds / lagTau);
+                _steerAngleAverage += Math.Clamp(wantStep, -maxStep, maxStep);
+            }
+            else
+            {
+                SmoothSteerAngle();
+            }
 
             double scale = dtSeconds / StepSeconds;
             double effectiveStep = _stepDistance * scale;
 
             // Calculate heading change based on steering angle
-            // Using simplified bicycle model: heading_change = step_distance * tan(steer_angle) / 2
-            double headingChange = effectiveStep * Math.Tan(_steerAngleAverage * DegreesToRadians) / 2.0;
+            double headingChange = WheelbaseMeters is > 0.2
+                ? effectiveStep * Math.Tan(_steerAngleAverage * (Math.PI / 180.0)) / WheelbaseMeters.Value
+                : effectiveStep * Math.Tan(_steerAngleAverage * DegreesToRadians) / 2.0;
+            double yawRateDegS = dtSeconds > 1e-6 ? ToDegrees(headingChange) / dtSeconds : 0.0;
             _headingRadians += headingChange;
 
             // Normalize heading to [0, 2π)
@@ -169,7 +184,8 @@ namespace AgOpenWeb.Services
                 Hdop = SimulatedHdop,
                 Altitude = altitude,
                 SatellitesTracked = SimulatedSatellites,
-                StepDistance = _stepDistance
+                StepDistance = _stepDistance,
+                YawRateDegS = yawRateDegS
             };
 
             // Raise event

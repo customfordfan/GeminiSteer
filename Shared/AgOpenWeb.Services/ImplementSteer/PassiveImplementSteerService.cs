@@ -2113,8 +2113,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         var (hitchE, hitchN) = ImplementJointGeometry.GetTractorHitchPosition(
             _chainConfig, tractorAxleE, tractorAxleN, tractorHeadingRad);
 
-        double implLength = _chainConfig.ImplementHitchLength;
-        double tankLength = _chainConfig.TankHitchLength;
+        double implLength = Math.Max(0.1, _chainConfig.ImplementHitchLength);
+        double tankLength = Math.Max(0.1, _chainConfig.TankHitchLength);
         double tankRearHitch = _chainConfig.TankRearHitch;
 
         bool needsInit = !_simImplInitialized ||
