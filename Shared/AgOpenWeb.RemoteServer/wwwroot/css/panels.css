@@ -428,23 +428,26 @@ input.as-valbox { width: 80px; box-sizing: content-box; }
 .ab-git { color: var(--text-dim); font: 500 11px ui-monospace, monospace; text-align: center; margin-bottom: 10px; word-break: break-all; }
 .ab-desc { color: var(--text-muted); font: 500 12px system-ui, sans-serif; text-align: center; margin-top: 4px; }
 /* Check for Updates panel. */
-#updates.fm-panel { width: 480px; }
+#updates.fm-panel { width: 460px; }
+.upd-current { color: var(--text-2); font: 600 13px system-ui, sans-serif; margin-bottom: 10px; }
 .upd-progress { margin-top: 10px; }
 .upd-prog-track { width: 100%; height: 8px; border-radius: 4px; background: rgba(var(--ov),0.12); overflow: hidden; }
 .upd-prog-fill { height: 100%; width: 0%; background: #1f6fb2; transition: width 0.2s ease; }
 .upd-errors { margin-top: 10px; padding: 8px; border-radius: 6px; border: 1px solid #c24b4b; background: rgba(194,75,75,0.14); color: #ffb3b3; font: 500 12px system-ui, sans-serif; }
-.upd-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.upd-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: rgba(var(--ov),0.04); }
-.upd-card-hdr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.upd-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.upd-source-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: rgba(var(--ov),0.04); }
+.upd-source-title { font: 700 14px system-ui, sans-serif; color: var(--text); margin-bottom: 8px; }
+.upd-channel-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid rgba(var(--ov),0.08); }
+.upd-channel-row:first-of-type { border-top: 0; padding-top: 2px; }
+.upd-channel-info { flex: 1; min-width: 0; }
+.upd-card-hdr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .upd-badge { padding: 2px 6px; border-radius: 4px; font: 700 11px system-ui, sans-serif; background: rgba(var(--ov),0.14); color: var(--text); }
 .upd-badge.stable { background: #1f6f3b; color: #fff; }
 .upd-badge.beta { background: #8a5a10; color: #fff; }
-.upd-tag { font: 700 14px system-ui, sans-serif; color: var(--text); }
-.upd-date { margin-left: auto; font: 500 11px system-ui, sans-serif; color: var(--text-muted); }
-.upd-meta { font: 500 11px ui-monospace, monospace; color: var(--text-dim); margin-bottom: 6px; }
-.upd-notes { font: 400 11px system-ui, sans-serif; color: var(--text-muted); white-space: pre-wrap; max-height: 78px; overflow-y: auto; margin-bottom: 8px; }
-.upd-actions { display: flex; gap: 6px; }
-.upd-actions .cfg-act { flex: 1; }
+.upd-tag { font: 600 13px system-ui, sans-serif; color: var(--text); }
+.upd-unavail { font: 500 12px system-ui, sans-serif; color: var(--text-muted); }
+.upd-meta { font: 500 11px ui-monospace, monospace; color: var(--text-dim); margin-top: 2px; }
+.upd-channel-btn { flex: none; min-width: 118px; }
 /* ===== Steer Wizard (full-screen) ===== */
 .wz-overlay { position: fixed; inset: 0; z-index: 50; background: var(--bg-raised); display: none; flex-direction: column; }
 .wz-overlay.open { display: flex; }

@@ -39,6 +39,7 @@ public sealed record UpdateReleaseOption(
     string Channel,
     string TagName,
     string Name,
+    string? Build,
     DateTimeOffset? PublishedAt,
     string HtmlUrl,
     string Body,
@@ -50,6 +51,7 @@ public sealed record UpdateReleaseOption(
 /// <summary>Response returned by <see cref="AppUpdateService.CheckAsync"/>.</summary>
 public sealed record UpdateCheckResult(
     string CurrentVersion,
+    string? CurrentBuild,
     string Platform,
     bool CanAutoApply,
     IReadOnlyList<UpdateReleaseOption> Releases,
@@ -97,6 +99,7 @@ public sealed class AppUpdateService
     private readonly Func<string> _installDirProvider;
     private readonly Func<string> _stagingRootProvider;
     private readonly string _currentVersion;
+    private readonly string? _currentBuild;
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _applyGate = new(1, 1);
 
@@ -111,7 +114,7 @@ public sealed class AppUpdateService
     public string[] RelaunchArgs { get; set; } = Environment.GetCommandLineArgs().Skip(1).ToArray();
 
     public AppUpdateService()
-        : this(CreateDefaultHttpClient(), () => AppContext.BaseDirectory, DefaultStagingRoot, ReadCurrentVersion())
+        : this(CreateDefaultHttpClient(), () => AppContext.BaseDirectory, DefaultStagingRoot, ReadCurrentVersion(), ReadCurrentBuild())
     {
     }
 
@@ -119,12 +122,14 @@ public sealed class AppUpdateService
         HttpClient http,
         Func<string> installDirProvider,
         Func<string> stagingRootProvider,
-        string currentVersion)
+        string currentVersion,
+        string? currentBuild = null)
     {
         _http = http ?? throw new ArgumentNullException(nameof(http));
         _installDirProvider = installDirProvider ?? throw new ArgumentNullException(nameof(installDirProvider));
         _stagingRootProvider = stagingRootProvider ?? throw new ArgumentNullException(nameof(stagingRootProvider));
         _currentVersion = string.IsNullOrWhiteSpace(currentVersion) ? "0.0.0" : currentVersion.Trim();
+        _currentBuild = string.IsNullOrWhiteSpace(currentBuild) ? null : currentBuild.Trim();
         _status = new UpdateProgressSnapshot(
             "idle", null, null, null, null, 0, null, null, "", null, null, CanAutoApplyOnCurrentPlatform());
     }
@@ -150,6 +155,22 @@ public sealed class AppUpdateService
             return plus > 0 ? info[..plus] : info;
         }
         return asm.GetName().Version?.ToString() ?? "0.0.0";
+    }
+
+    private static string? ReadCurrentBuild()
+    {
+        var asm = Assembly.GetEntryAssembly() ?? typeof(AppUpdateService).Assembly;
+        var info = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        if (!string.IsNullOrWhiteSpace(info))
+        {
+            var plus = info.IndexOf('+', StringComparison.Ordinal);
+            if (plus > 0 && plus + 1 < info.Length)
+            {
+                var hash = info[(plus + 1)..].Trim();
+                return hash.Length > 8 ? hash[..8] : hash;
+            }
+        }
+        return null;
     }
 
     public static string CurrentPlatformId()
@@ -222,7 +243,7 @@ public sealed class AppUpdateService
             _lastReleases = releases.ToArray();
         }
 
-        return new UpdateCheckResult(_currentVersion, platform, canAutoApply, releases, errors, DateTimeOffset.UtcNow);
+        return new UpdateCheckResult(_currentVersion, _currentBuild, platform, canAutoApply, releases, errors, DateTimeOffset.UtcNow);
     }
 
     private static IReadOnlyList<UpdateSource> SelectSources(string? sourceFilter)
@@ -258,12 +279,14 @@ public sealed class AppUpdateService
             string tag = el.TryGetProperty("tag_name", out var tagProp) ? tagProp.GetString() ?? "" : "";
             if (string.IsNullOrWhiteSpace(tag)) continue;
 
+            bool isBeta = prerelease || IsPrereleaseTag(tag);
+
             DateTimeOffset? published = null;
             if (el.TryGetProperty("published_at", out var pubProp) && pubProp.ValueKind == JsonValueKind.String
                 && DateTimeOffset.TryParse(pubProp.GetString(), Inv, DateTimeStyles.AssumeUniversal, out var dto))
                 published = dto;
 
-            valid.Add((el, prerelease, tag, published));
+            valid.Add((el, isBeta, tag, published));
         }
 
         var results = new List<UpdateReleaseOption>();
@@ -288,6 +311,12 @@ public sealed class AppUpdateService
         return results;
     }
 
+    private static bool IsPrereleaseTag(string tag) =>
+        tag.Contains("beta", StringComparison.OrdinalIgnoreCase)
+        || tag.Contains("alpha", StringComparison.OrdinalIgnoreCase)
+        || tag.Contains("-rc", StringComparison.OrdinalIgnoreCase)
+        || tag.Contains("-pre", StringComparison.OrdinalIgnoreCase);
+
     private static UpdateReleaseOption BuildOption(
         JsonElement el,
         UpdateSource source,
@@ -301,6 +330,13 @@ public sealed class AppUpdateService
         string name = el.TryGetProperty("name", out var nameProp) && !string.IsNullOrWhiteSpace(nameProp.GetString())
             ? nameProp.GetString()!
             : tag;
+        string? build = null;
+        if (el.TryGetProperty("target_commitish", out var commitProp) && commitProp.ValueKind == JsonValueKind.String)
+        {
+            var rawCommit = commitProp.GetString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(rawCommit))
+                build = rawCommit.Length >= 12 && rawCommit.All(Uri.IsHexDigit) ? rawCommit[..8] : rawCommit;
+        }
         string htmlUrl = el.TryGetProperty("html_url", out var urlProp) ? urlProp.GetString() ?? source.ReleasesPageUrl : source.ReleasesPageUrl;
         string body = el.TryGetProperty("body", out var bodyProp) ? bodyProp.GetString() ?? "" : "";
         if (body.Length > 1200) body = body[..1200] + "…";
@@ -315,6 +351,7 @@ public sealed class AppUpdateService
             channel,
             tag,
             name,
+            build,
             published,
             htmlUrl,
             body,
@@ -613,7 +650,7 @@ public sealed class AppUpdateService
 
         var exePath = Path.Combine(installDir, "AgOpenWeb.Desktop.exe");
         var argsLiteral = relaunchArgs.Count > 0
-            ? "-ArgumentList " + string.Join(",", relaunchArgs.Select(PsQuote))
+            ? " -ArgumentList " + string.Join(",", relaunchArgs.Select(PsQuote))
             : "";
 
         var script = new StringBuilder();
@@ -628,7 +665,7 @@ public sealed class AppUpdateService
         script.AppendLine("Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force");
         script.AppendLine(Inv, $"$exe = {PsQuote(exePath)}");
         script.AppendLine("if (Test-Path $exe) {");
-        script.AppendLine(Inv, $"  Start-Process -FilePath $exe -WorkingDirectory $dst {argsLiteral}");
+        script.AppendLine(Inv, $"  Start-Process -FilePath $exe -WorkingDirectory $dst{argsLiteral}");
         script.AppendLine("}");
         script.AppendLine(Inv, $"Remove-Item -Path {PsQuote(runDir)} -Recurse -Force -ErrorAction SilentlyContinue");
 

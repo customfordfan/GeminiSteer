@@ -22,8 +22,12 @@ document.getElementById('fm-logviewer').addEventListener('pointerdown', e => { e
 document.getElementById('fm-hotkeys').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('hotkeys', 'ln-filemenu', renderHotkeys); });
 document.getElementById('fm-simulator').addEventListener('pointerdown', e => { e.stopPropagation(); transport.send('sim.togglePanel'); lnCloseAll(); });
 document.getElementById('fm-help').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('help', 'ln-filemenu'); });
-document.getElementById('fm-updates').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
-document.getElementById('help-updates').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
+document.getElementById('fm-updates').addEventListener('pointerdown', e => { e.stopPropagation(); updatesParent = 'filemenu'; lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
+document.getElementById('help-updates').addEventListener('pointerdown', e => { e.stopPropagation(); updatesParent = 'help'; lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
+document.getElementById('upd-back').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  lnOpen(updatesParent === 'help' ? 'help' : 'filemenu', 'ln-filemenu');
+});
 document.getElementById('fm-about').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('about', 'ln-filemenu', renderAbout); });
 document.getElementById('fm-bugreport').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('bugreport', 'ln-filemenu', renderBugReport); });
 
@@ -150,9 +154,15 @@ function renderAbout() {
   document.getElementById('ab-git').textContent = appInfo ? appInfo.gitHash : '';
 }
 
-// Check for Updates (GeminiSteer / claudesteer GitHub Releases — stable or beta).
+// Check for Updates (GeminiSteer / claudesteer — version/build selection, stable or beta).
+const UPD_SOURCES = [
+  { id: 'geministeer', name: 'GeminiSteer' },
+  { id: 'claudesteer', name: 'ClaudeSteer' },
+];
+let updatesParent = 'filemenu';
 let updSource = 'both';
 let updBusy = false;
+let updChecking = false;
 let updPollTimer = null;
 let updLastResult = null;
 
@@ -167,22 +177,29 @@ function updFmtDate(iso) {
   return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
 }
 
+function updFmtCurrent(data) {
+  const ver = (data && data.currentVersion) || (appInfo && appInfo.version) || '—';
+  const build = (data && data.currentBuild) || (appInfo && appInfo.gitHash ? appInfo.gitHash.slice(0, 8) : '');
+  const plat = (data && data.platform) || '';
+  let text = tr('Installed: {version}', { version: ver });
+  if (build) text += ' · ' + tr('build {build}', { build });
+  if (plat) text += ' (' + plat + ')';
+  return text;
+}
+
 function renderUpdatesPanel() {
-  const curEl = document.getElementById('upd-current');
-  if (updLastResult) {
-    curEl.textContent = tr('Installed: {version} ({platform})', { version: updLastResult.currentVersion, platform: updLastResult.platform });
-  } else {
-    curEl.textContent = appInfo ? tr('Installed: {version}', { version: appInfo.version }) : '';
-  }
+  document.getElementById('upd-current').textContent = updFmtCurrent(updLastResult);
   for (const b of document.querySelectorAll('#upd-sources .ln-segbtn'))
     b.classList.toggle('active', b.dataset.source === updSource);
   pollUpdateStatus();
-  if (!updLastResult && !updBusy) checkForUpdates();
+  if (!updLastResult && !updBusy && !updChecking) checkForUpdates();
+  else if (updLastResult) renderUpdateResults(updLastResult);
 }
 
 for (const b of document.querySelectorAll('#upd-sources .ln-segbtn')) {
   b.addEventListener('pointerdown', e => {
     e.stopPropagation();
+    if (updChecking) return;
     updSource = b.dataset.source;
     for (const x of document.querySelectorAll('#upd-sources .ln-segbtn'))
       x.classList.toggle('active', x === b);
@@ -192,10 +209,12 @@ for (const b of document.querySelectorAll('#upd-sources .ln-segbtn')) {
 
 document.getElementById('upd-check').addEventListener('pointerdown', e => {
   e.stopPropagation();
-  checkForUpdates();
+  if (!updChecking && !updBusy) checkForUpdates();
 });
 
 async function checkForUpdates() {
+  if (updChecking) return;
+  updChecking = true;
   const btn = document.getElementById('upd-check');
   const list = document.getElementById('upd-list');
   const errBox = document.getElementById('upd-errors');
@@ -203,22 +222,27 @@ async function checkForUpdates() {
   btn.textContent = tr('Checking…');
   errBox.style.display = 'none';
   errBox.textContent = '';
-  list.innerHTML = '<div class="sa-hint">' + tr('Checking GitHub Releases…') + '</div>';
+  list.innerHTML = '';
+  const hint = document.createElement('div');
+  hint.className = 'sa-hint';
+  hint.textContent = tr('Checking available versions…');
+  list.appendChild(hint);
 
   try {
     const res = await fetch('/updates/check/' + encodeURIComponent(updSource), { cache: 'no-store' });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     updLastResult = data;
-    document.getElementById('upd-current').textContent =
-      tr('Installed: {version} ({platform})', { version: data.currentVersion, platform: data.platform });
+    document.getElementById('upd-current').textContent = updFmtCurrent(data);
     renderUpdateResults(data);
   } catch (err) {
+    updLastResult = null;
     list.innerHTML = '';
     errBox.style.display = '';
     errBox.textContent = tr('Could not check for updates: {error}', { error: err.message || String(err) });
   } finally {
-    btn.disabled = false;
+    updChecking = false;
+    btn.disabled = updBusy;
     btn.textContent = tr('Check for Updates');
   }
 }
@@ -237,84 +261,92 @@ function renderUpdateResults(data) {
   }
 
   const releases = data.releases || [];
-  if (!releases.length) {
-    const empty = document.createElement('div');
-    empty.className = 'sa-hint';
-    empty.textContent = tr('No releases found for the selected repository.');
-    list.appendChild(empty);
-    return;
-  }
+  const visibleSources = updSource === 'both'
+    ? UPD_SOURCES
+    : UPD_SOURCES.filter(s => s.id === updSource);
 
-  for (const r of releases) {
+  for (const src of visibleSources) {
     const card = document.createElement('div');
-    card.className = 'upd-card';
+    card.className = 'upd-source-card';
 
-    const hdr = document.createElement('div');
-    hdr.className = 'upd-card-hdr';
-    const srcBadge = document.createElement('span');
-    srcBadge.className = 'upd-badge';
-    srcBadge.textContent = r.sourceName;
-    const chBadge = document.createElement('span');
-    chBadge.className = 'upd-badge ' + r.channel;
-    chBadge.textContent = r.channel === 'beta' ? tr('Beta') : tr('Stable');
-    const tag = document.createElement('span');
-    tag.className = 'upd-tag';
-    tag.textContent = r.name || r.tagName;
-    const dt = document.createElement('span');
-    dt.className = 'upd-date';
-    dt.textContent = updFmtDate(r.publishedAt);
-    hdr.append(srcBadge, chBadge, tag, dt);
-    card.appendChild(hdr);
+    const title = document.createElement('div');
+    title.className = 'upd-source-title';
+    title.textContent = src.name;
+    card.appendChild(title);
 
-    const meta = document.createElement('div');
-    meta.className = 'upd-meta';
-    meta.textContent = r.assetName
-      ? r.assetName + (r.assetSize ? ' · ' + updFmtSize(r.assetSize) : '')
-      : tr('No matching bundle for {platform}', { platform: data.platform });
-    card.appendChild(meta);
+    for (const channel of ['stable', 'beta']) {
+      const r = releases.find(x => x.sourceId === src.id && x.channel === channel) || null;
+      const row = document.createElement('div');
+      row.className = 'upd-channel-row';
 
-    if (r.body) {
-      const notes = document.createElement('div');
-      notes.className = 'upd-notes';
-      notes.textContent = r.body;
-      card.appendChild(notes);
+      const info = document.createElement('div');
+      info.className = 'upd-channel-info';
+
+      const hdr = document.createElement('div');
+      hdr.className = 'upd-card-hdr';
+
+      const chBadge = document.createElement('span');
+      chBadge.className = 'upd-badge ' + channel;
+      chBadge.textContent = channel === 'beta' ? tr('Beta') : tr('Stable');
+      hdr.appendChild(chBadge);
+
+      if (r) {
+        const tag = document.createElement('span');
+        tag.className = 'upd-tag';
+        tag.textContent = r.name && r.name !== r.tagName
+          ? r.name + ' (' + r.tagName + ')'
+          : r.tagName;
+        hdr.appendChild(tag);
+        info.appendChild(hdr);
+
+        const parts = [];
+        if (r.build) parts.push(tr('build {build}', { build: r.build }));
+        const dt = updFmtDate(r.publishedAt);
+        if (dt) parts.push(dt);
+        if (r.assetSize) parts.push(updFmtSize(r.assetSize));
+        if (!r.downloadUrl) parts.push(tr('No matching bundle for {platform}', { platform: data.platform }));
+
+        if (parts.length) {
+          const meta = document.createElement('div');
+          meta.className = 'upd-meta';
+          meta.textContent = parts.join(' · ');
+          info.appendChild(meta);
+        }
+
+        const btn = document.createElement('button');
+        btn.className = 'cfg-act upd-channel-btn';
+        btn.disabled = !r.downloadUrl || updBusy;
+        btn.textContent = data.canAutoApply
+          ? (channel === 'beta' ? tr('Install Beta') : tr('Install Stable'))
+          : tr('Download');
+        btn.addEventListener('pointerdown', e => {
+          e.stopPropagation();
+          if (btn.disabled || updBusy) return;
+          const chLabel = channel === 'beta' ? tr('Beta') : tr('Stable');
+          const msg = data.canAutoApply
+            ? tr('Download and install {source} {ch} ({tag})? The app will restart automatically.', { source: src.name, ch: chLabel, tag: r.tagName })
+            : tr('Download {source} {ch} ({tag})?', { source: src.name, ch: chLabel, tag: r.tagName });
+          showConfirm(tr('Install Update'), msg, () => startAppUpdate(r));
+        });
+        row.append(info, btn);
+      } else {
+        const unavail = document.createElement('span');
+        unavail.className = 'upd-unavail';
+        unavail.textContent = tr('Not available');
+        hdr.appendChild(unavail);
+        info.appendChild(hdr);
+        row.appendChild(info);
+      }
+
+      card.appendChild(row);
     }
 
-    const actions = document.createElement('div');
-    actions.className = 'upd-actions';
-
-    const applyBtn = document.createElement('button');
-    applyBtn.className = 'cfg-act';
-    applyBtn.disabled = !r.downloadUrl || updBusy;
-    applyBtn.textContent = data.canAutoApply
-      ? (r.channel === 'beta' ? tr('Update to Beta') : tr('Update to Stable'))
-      : tr('Download Release');
-    applyBtn.addEventListener('pointerdown', e => {
-      e.stopPropagation();
-      const chLabel = r.channel === 'beta' ? tr('Beta') : tr('Stable');
-      const title = tr('Install Update');
-      const msg = data.canAutoApply
-        ? tr('Download and install {source} {ch} ({tag})? The app will restart automatically.', { source: r.sourceName, ch: chLabel, tag: r.tagName })
-        : tr('Download {source} {ch} ({tag})?', { source: r.sourceName, ch: chLabel, tag: r.tagName });
-      showConfirm(title, msg, () => startAppUpdate(r));
-    });
-    actions.appendChild(applyBtn);
-
-    const ghBtn = document.createElement('button');
-    ghBtn.className = 'cfg-act';
-    ghBtn.textContent = tr('View on GitHub');
-    ghBtn.addEventListener('pointerdown', e => {
-      e.stopPropagation();
-      openExternal(r.htmlUrl);
-    });
-    actions.appendChild(ghBtn);
-
-    card.appendChild(actions);
     list.appendChild(card);
   }
 }
 
 async function startAppUpdate(release) {
+  if (updBusy) return;
   const prog = document.getElementById('upd-progress');
   const txt = document.getElementById('upd-prog-text');
   const fill = document.getElementById('upd-prog-fill');
@@ -322,6 +354,8 @@ async function startAppUpdate(release) {
   fill.style.width = '2%';
   txt.textContent = tr('Starting update…');
   updBusy = true;
+  document.getElementById('upd-check').disabled = true;
+  if (updLastResult) renderUpdateResults(updLastResult);
 
   try {
     const q = new URLSearchParams({ client: myClientId || '' });
@@ -337,13 +371,17 @@ async function startAppUpdate(release) {
     const body = await res.json().catch(() => ({}));
     if (!res.ok || !body.started) {
       updBusy = false;
+      document.getElementById('upd-check').disabled = updChecking;
       txt.textContent = tr('Update could not start: {error}', { error: body.error || ('HTTP ' + res.status) });
+      if (updLastResult) renderUpdateResults(updLastResult);
       return;
     }
     startUpdatePolling();
   } catch (err) {
     updBusy = false;
+    document.getElementById('upd-check').disabled = updChecking;
     txt.textContent = tr('Update could not start: {error}', { error: err.message || String(err) });
+    if (updLastResult) renderUpdateResults(updLastResult);
   }
 }
 
@@ -362,19 +400,25 @@ async function pollUpdateStatus() {
     const txt = document.getElementById('upd-prog-text');
     const fill = document.getElementById('upd-prog-fill');
     if (st.state === 'idle') {
+      const wasBusy = updBusy;
       updBusy = false;
+      document.getElementById('upd-check').disabled = updChecking;
       if (updPollTimer) { clearInterval(updPollTimer); updPollTimer = null; }
+      if (wasBusy && updLastResult) renderUpdateResults(updLastResult);
       return;
     }
     prog.style.display = '';
     fill.style.width = (st.percent != null ? st.percent : (st.state === 'checking' ? 5 : 100)) + '%';
     txt.textContent = st.error ? tr('Update failed: {error}', { error: st.error }) : (st.message || st.state);
-    updBusy = ['checking', 'downloading', 'extracting', 'applying'].includes(st.state);
+    const nowBusy = ['checking', 'downloading', 'extracting', 'applying'].includes(st.state);
+    const changed = nowBusy !== updBusy;
+    updBusy = nowBusy;
+    document.getElementById('upd-check').disabled = updChecking || updBusy;
     if (!updBusy && updPollTimer) {
       clearInterval(updPollTimer);
       updPollTimer = null;
     }
-    if (updLastResult && ['ready', 'error'].includes(st.state)) {
+    if (changed && updLastResult) {
       renderUpdateResults(updLastResult);
     }
   } catch (_) {

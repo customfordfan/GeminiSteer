@@ -192,13 +192,42 @@ public sealed class AppUpdateServiceTests
         });
 
         using var http = new HttpClient(handler);
-        var svc = new AppUpdateService(http, () => Path.GetTempPath(), () => Path.GetTempPath(), "1.0.0");
+        var svc = new AppUpdateService(http, () => Path.GetTempPath(), () => Path.GetTempPath(), "1.0.0", "abcd1234");
 
         var result = await svc.CheckAsync("both");
+        Assert.That(result.CurrentBuild, Is.EqualTo("abcd1234"));
         Assert.That(result.Releases, Has.Count.EqualTo(2));
         Assert.That(result.Releases.All(r => r.SourceId == "geministeer"), Is.True);
         Assert.That(result.Errors, Has.Count.EqualTo(1));
         Assert.That(result.Errors[0], Does.Contain("ClaudeSteer"));
+    }
+
+    [Test]
+    public void ParseReleases_OnlyBetaTag_NoStableReturned_AndCapturesBuild()
+    {
+        const string betaOnlyJson = """
+        [
+          {
+            "tag_name": "beta",
+            "name": "Beta Build",
+            "target_commitish": "eeb58ccc1234567890abcdef1234567890abcdef",
+            "draft": false,
+            "prerelease": false,
+            "published_at": "2026-12-20T06:00:00Z",
+            "assets": [
+              { "name": "agopenweb-win-x64.zip", "size": 1500, "browser_download_url": "https://github.com/customfordfan/GeminiSteer/releases/download/beta/agopenweb-win-x64.zip" }
+            ]
+          }
+        ]
+        """;
+
+        var source = AppUpdateService.ResolveSource("geministeer")!;
+        var options = AppUpdateService.ParseReleases(betaOnlyJson, source, "1.0.0", "win-x64");
+
+        Assert.That(options.Any(o => o.Channel == "stable"), Is.False);
+        var beta = options.Single(o => o.Channel == "beta");
+        Assert.That(beta.Build, Is.EqualTo("eeb58ccc"));
+        Assert.That(beta.AssetName, Is.EqualTo("agopenweb-win-x64.zip"));
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
