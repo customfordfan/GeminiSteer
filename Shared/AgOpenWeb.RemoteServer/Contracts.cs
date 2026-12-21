@@ -227,7 +227,11 @@ public record TickDto(
     // Contour: what the line ahead holds (GuidanceState.ContourAhead: 0 clear, 1 the line turns
     // back, 2 it runs over sprayed ground, 3 it ends) and how far ahead (m): the operator should take over.
     int ContourAhead,
-    double ContourAheadM);
+    double ContourAheadM,
+    // Passive implement steering live cross-track errors (m, +right of line) at 10 Hz for the dual-row lightbar HUD.
+    bool HasImplementSteerXte = false,
+    double TractorCrossTrackM = 0.0,
+    double ImplementCrossTrackM = 0.0);
 
 /// <summary>Top status-bar readouts (Phase 1), sent at a low rate. GPS fix quality
 /// + correction age + sat count; the units preference (so the client formats speed

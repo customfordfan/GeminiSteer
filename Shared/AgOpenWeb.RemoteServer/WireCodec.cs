@@ -745,6 +745,9 @@ public static class WireCodec
         w.Write((byte)(t.IsOutOfBounds ? 1 : 0)); // #494 — pivot outside the field
         w.Write((byte)t.ContourAhead);   // contour: 0 clear, 1 the line turns back, 2 runs over sprayed ground, 3 ends
         w.Write((float)t.ContourAheadM); // f32 — how far ahead along the line (m)
+        w.Write((byte)(t.HasImplementSteerXte ? 1 : 0)); // passive implement steering dual-row lightbar XTEs
+        w.Write((float)t.TractorCrossTrackM);
+        w.Write((float)t.ImplementCrossTrackM);
         return ms.ToArray();
     }
 

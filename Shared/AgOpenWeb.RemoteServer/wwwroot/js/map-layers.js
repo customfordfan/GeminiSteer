@@ -491,17 +491,17 @@ function lightbarSk(canvas) {
   if (cfg.steerBarEnabled) { steerBarSk(canvas, steerCy); return; } // in #lb-steer, under the readout
   // As AgOpenGPS: the cells either side of the readout, on its row (body.lightbar #lb), lit
   // outwards from it on the side to steer. No centre cell: the readout's ● is on the line.
-  const SIDE = 7, W = 18, H = 16, GAP = 4;
+  const SIDE = 7, W = 20, H = 18, GAP = 4;
   // AutoSteer › cm per pixel (AgOpenGPS lightbarCmPerPixel): cm of XTE per lit cell (#110).
   const cpp = Math.max(1, (cfg.cmPerPixel | 0) || 5);
-  const val = tick.crossTrackError || 0, PER = cpp / 100; // + = right of line
+  const val = tick.hasImplXte ? tick.tractorXte : (tick.crossTrackError || 0), PER = cpp / 100; // + = right of line
   const lit = Math.min(Math.round(Math.abs(val) / PER), SIDE);
   const steerLeft = val > 0; // lights point the way to STEER
   const litCol = steerLeft ? '#ff7a3d' : '#39FF6A';
   // Scaled with the HUD (hudK), as the readout beside it, but never wider than the screen allows.
   // Clear of the readout and, when shown, the tram dots beside it.
   const tram = tramLightsEl.classList.contains('show') ? LB_TRAM_W * hudK : 0;
-  const inner0 = (k) => Math.max(40 * k, lbHalfW + tram + 10 * k);
+  const inner0 = (k) => Math.max(40 * k, lbHalfW + tram + 12 * k);
   let k = hudK;
   while (k > 0.5 && inner0(k) + SIDE * (W + GAP) * k > 0.47 * vw) k -= 0.05;
   const inner = inner0(k), w = W * k, h = H * k, g = GAP * k, top = lbCy - h / 2;

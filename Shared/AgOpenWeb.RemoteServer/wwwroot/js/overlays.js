@@ -106,25 +106,31 @@ function xteText(xte) {
 // Lightbar readout text → DOM overlay (the LED strip itself is drawn by lightbarSk).
 // Updated every frame from the latest tick; hidden when guidance is off.
 const lbEl = document.getElementById('lb');
-// Arrow + text as two spans, so the arrow can take the colour of the lit cells.
-const lbCore = lbEl.appendChild(document.createElement('span'));
-lbCore.className = 'lb-core';
-const lbArrow = lbCore.appendChild(document.createElement('span'));
-const lbText = lbCore.appendChild(document.createElement('span'));
-// Light bar style: AgOpenGPS's small yellow figure, a slow average of the error that shows
-// while it stays under 15 cm. Beside the distance, not under it: the pass HUD is there.
-const lbAvg = lbCore.appendChild(document.createElement('span'));
-lbAvg.className = 'lb-avg';
-// The widest readout (three digits and the average), so the cells keep their place (#479).
-const lbProbe = lbEl.appendChild(document.createElement('div'));
+const lbRowEl = document.getElementById('lb-row');
+const mkSpan = (cls, parent) => { const s = document.createElement('span'); s.className = cls; parent.appendChild(s); return s; };
+// Row 1 (Tractor): label, arrow, distance, rolling average.
+const lbTrLbl = mkSpan('lb-tr-lbl', lbEl);
+const lbTrArr = mkSpan('lb-tr-arr', lbEl);
+const lbTrVal = mkSpan('lb-tr-val', lbEl);
+const lbTrAvg = mkSpan('lb-tr-avg', lbEl);
+// Row 2 (Implement): shown while passive implement steering is enabled.
+const lbImLbl = mkSpan('lb-im-lbl lb-hide', lbEl);
+const lbImLblTxt = mkSpan('lb-lbl-in', lbImLbl);
+const lbImArr = mkSpan('lb-im-arr lb-hide', lbEl);
+const lbImVal = mkSpan('lb-im-val lb-hide', lbEl);
+const lbImAvg = mkSpan('lb-im-avg lb-hide', lbEl);
+// Widest Row 1 readout ("Tractor ▶ 888 in avg 88.8 in"), so the chevrons keep their place (#479).
+const lbProbe = document.createElement('div');
 lbProbe.className = 'lb-probe';
-const lbProbeCore = lbProbe.appendChild(document.createElement('span'));
-const lbProbeAvg = lbProbe.appendChild(document.createElement('span'));
-lbProbeAvg.className = 'lb-avg';
+lbEl.appendChild(lbProbe);
+const lbProbeLbl = mkSpan('lb-tr-lbl', lbProbe);
+const lbProbeArr = mkSpan('lb-tr-arr', lbProbe);
+const lbProbeVal = mkSpan('lb-tr-val', lbProbe);
+const lbProbeAvg = mkSpan('lb-tr-avg', lbProbe);
 let lbProbeKey = '', lbProbeHalfW = 0;
-let lbAvgTick = null, lbAvgM = 0.15;
-let lbHalfW = 0; // from the centre to the readout's right end (average included), for the cells
-let lbCy = 70, steerCy = 84; // screen y of the readout row's and the steer bar slot's centres
+let lbAvgTick = null, lbAvgM = null, lbImplAvgM = null;
+let lbHalfW = 0; // from the centre to Row 1's right end (average included), for the chevrons
+let lbCy = 70, steerCy = 84; // screen y of Row 1's and the steer bar slot's centres
 let lbSteerH = -1;
 const lbSteer = document.getElementById('lb-steer');
 const LB_TRAM_W = 38; // a tram dot and its gap from the readout, at HUD scale 1
@@ -139,35 +145,62 @@ function updateLightbarText() {
   // The steer bar is drawn into #lb-steer's slot under the readout; open it only for that style.
   const steerH = shown && cfg.steerBarEnabled ? Math.round(24 * hudScale) : 0;
   if (steerH !== lbSteerH) { lbSteerH = steerH; lbSteer.style.height = steerH + 'px'; }
-  if (!shown) { lbEl.style.display = 'none'; lbAvgTick = null; lbAvgM = 0.15; return; }
-  const xte = tick.crossTrackError || 0;
-  const onLine = Math.abs(xte) < 0.05;
-  lbArrow.textContent = (onLine ? '●' : xte > 0 ? '◀' : '▶') + ' '; // arrow = steer direction
-  lbArrow.style.color = !onLine && xte > 0 ? LB_LEFT : LB_RIGHT;
-  lbText.textContent = fmtUnit(Math.abs(xte) * 100, 'cm', 0);
-  if (cfg.steerBarEnabled) lbAvg.style.display = 'none';
-  else {
-    // Once per tick (AgOpenGPS: once per GPS fix), not per frame.
-    if (tick !== lbAvgTick) { lbAvgTick = tick; lbAvgM = Math.min(lbAvgM * 0.98 + Math.abs(xte) * 0.02, 0.15); }
-    lbAvg.textContent = fmtUnit(lbAvgM * 100, 'cm', 1);
-    lbAvg.style.display = lbAvgM < 0.15 ? 'inline' : 'none';
+  if (!shown) { lbEl.style.display = 'none'; lbAvgTick = null; lbAvgM = null; lbImplAvgM = null; return; }
+  const tractorXte = tick.hasImplXte ? tick.tractorXte : (tick.crossTrackError || 0);
+  const ims = statusBar && statusBar.implementSteer;
+  const showImpl = !!(tick.hasImplXte || (ims && ims.enabled));
+  const hasImplVal = !!(tick.hasImplXte || (ims && ims.enabled && ims.estimatorValid));
+  const implXte = tick.hasImplXte ? tick.implXte : (ims ? ims.workingPointErrorM : 0);
+  // Once per tick (AgOpenGPS: once per GPS fix), not per frame.
+  if (tick !== lbAvgTick) {
+    lbAvgTick = tick;
+    const absTr = Math.abs(tractorXte);
+    lbAvgM = lbAvgM == null ? absTr : lbAvgM * 0.98 + absTr * 0.02;
+    if (hasImplVal) {
+      const absIm = Math.abs(implXte);
+      lbImplAvgM = lbImplAvgM == null ? absIm : lbImplAvgM * 0.98 + absIm * 0.02;
+    } else {
+      lbImplAvgM = null;
+    }
   }
-  lbEl.style.display = 'block';
-  // Screen pixels (the canvas isn't zoomed): the readout's reach and its row's centre, for
-  // the light bar's cells; the steer bar's slot centre. The reach is the widest readout's, not
-  // this one's, so the cells don't jump as the digits or the average come and go; only a
-  // distance past three digits pushes them out.
-  const key = hudK + unitLabel('cm');
+  const trOnLine = Math.abs(tractorXte) < 0.05;
+  lbTrLbl.textContent = tr('Tractor');
+  lbTrArr.textContent = trOnLine ? '●' : tractorXte > 0 ? '◀' : '▶';
+  lbTrArr.style.color = !trOnLine && tractorXte > 0 ? LB_LEFT : LB_RIGHT;
+  lbTrVal.textContent = fmtUnit(Math.abs(tractorXte) * 100, 'cm', 0);
+  const showAvg = !cfg.steerBarEnabled;
+  lbTrAvg.classList.toggle('lb-hide', !showAvg);
+  if (showAvg) lbTrAvg.textContent = tr('avg') + ' ' + fmtUnit(lbAvgM * 100, 'cm', 1);
+  for (const el of [lbImLbl, lbImArr, lbImVal]) el.classList.toggle('lb-hide', !showImpl);
+  lbImAvg.classList.toggle('lb-hide', !showImpl || !showAvg || lbImplAvgM == null);
+  if (showImpl) {
+    lbImLblTxt.textContent = tr('Implement');
+    if (hasImplVal) {
+      const imOnLine = Math.abs(implXte) < 0.05;
+      lbImArr.textContent = imOnLine ? '●' : implXte > 0 ? '◀' : '▶';
+      lbImVal.textContent = fmtUnit(Math.abs(implXte) * 100, 'cm', 0);
+      if (showAvg && lbImplAvgM != null) lbImAvg.textContent = tr('avg') + ' ' + fmtUnit(lbImplAvgM * 100, 'cm', 1);
+    } else {
+      lbImArr.textContent = '';
+      lbImVal.textContent = '—';
+      lbImAvg.textContent = '';
+    }
+  }
+  lbEl.style.display = 'inline-grid';
+  // Screen pixels (the canvas isn't zoomed): Row 1's reach and vertical centre, for the light bar's
+  // chevrons. Because .lb-im-lbl has width 0, lbEl's width is strictly Row 1's width.
+  const key = hudK + unitLabel('cm') + tr('Tractor') + tr('avg');
   if (key !== lbProbeKey) {
     lbProbeKey = key;
-    lbProbeCore.textContent = '▶ ' + fmtUnit(888, 'cm', 0);
-    lbProbeAvg.textContent = fmtUnit(14.9, 'cm', 1);
-    lbProbeHalfW = zoomRect(lbProbeCore).width / 2 + 10 * hudK + zoomRect(lbProbeAvg).width;
+    lbProbeLbl.textContent = tr('Tractor');
+    lbProbeArr.textContent = '▶';
+    lbProbeVal.textContent = fmtUnit(888, 'cm', 0);
+    lbProbeAvg.textContent = tr('avg') + ' ' + fmtUnit(88.8, 'cm', 1);
+    lbProbeHalfW = zoomRect(lbProbe).width / 2;
   }
-  const liveHalfW = zoomRect(lbCore).width / 2 + (lbAvg.style.display === 'none' ? 0 : 10 * hudK + zoomRect(lbAvg).width);
-  lbHalfW = Math.max(lbProbeHalfW, liveHalfW);
-  const row = zoomRect(lbEl);
-  lbCy = row.top + row.height / 2;
+  lbHalfW = Math.max(lbProbeHalfW, zoomRect(lbEl).width / 2);
+  const trRect = zoomRect(lbTrVal);
+  lbCy = trRect.top + trRect.height / 2;
   if (steerH) { const st = zoomRect(lbSteer); steerCy = st.top + st.height / 2; }
 }
 
@@ -180,15 +213,22 @@ tramL.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagati
 tramR.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('tram.manualRight'); });
 function updateTramLights() {
   const b = tick && tick.tools ? tick.tools.tramLights | 0 : 0;
-  tramLightsEl.classList.toggle('show', (b & 16) !== 0);
+  const show = (b & 16) !== 0;
+  tramLightsEl.classList.toggle('show', show);
   tramR.classList.toggle('on', (b & 1) !== 0);
   tramL.classList.toggle('on', (b & 2) !== 0);
   tramR.classList.toggle('manual', (b & 4) !== 0);
   tramL.classList.toggle('manual', (b & 8) !== 0);
   // Light bar style: the dots sit between the readout and the cells (lightbarSk leaves room).
-  const w = (b & 16) && document.body.classList.contains('lightbar')
+  const w = show && document.body.classList.contains('lightbar')
     ? Math.round(2 * (lbHalfW + LB_TRAM_W * hudK) / uiZoom) + 'px' : '';
   if (tramLightsEl.style.width !== w) tramLightsEl.style.width = w;
+  if (show && lbRowEl) {
+    const topPx = Math.round((lbCy - zoomRect(lbRowEl).top) / uiZoom) + 'px';
+    if (tramLightsEl.style.top !== topPx) tramLightsEl.style.top = topPx;
+  } else if (tramLightsEl.style.top) {
+    tramLightsEl.style.top = '';
+  }
 }
 
 // Pass HUD → DOM overlay under the lightbar readout, as AgOpenGPS's DrawTrackInfo: shown
@@ -235,9 +275,13 @@ function updateImplementSteerHud() {
   const creating = document.body.classList.contains('maptap');
   if (!ims || !ims.enabled || creating) { implSteerHud.style.display = 'none'; return; }
 
-  const engaged = !!(tick && tick.op && tick.op.autoSteerEngaged);
+  const engaged = !!(tick && tick.op && tick.op.autoSteer);
   const hasFault = !engaged && !!ims.disengageReason;
   const unhealthy = engaged && !ims.estimatorValid;
+  if (!hasFault && ims.estimatorValid && !ims.borrowedRollWarning) {
+    implSteerHud.style.display = 'none';
+    return;
+  }
   let text;
   if (hasFault) {
     text = '⚠ ' + ims.disengageReason;

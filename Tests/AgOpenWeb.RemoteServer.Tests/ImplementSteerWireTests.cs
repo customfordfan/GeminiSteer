@@ -205,4 +205,101 @@ public class ImplementSteerWireTests
             File.Delete(tempFile);
         }
     }
+
+    [Test]
+    public void WireCodec_TickFrameWithImplementSteerXte_DecodesIdenticallyInTransportJs()
+    {
+        var tick = new TickDto(
+            SceneVersion: 7,
+            Pose: new PoseDto(10.0, 20.0, 0.5, 5.0),
+            Fix: 4,
+            Sections: new byte[] { 2, 2 },
+            CrossTrackError: 0.076,
+            GuidanceActive: true,
+            LineLabel: "↑2R",
+            ActiveTrackName: "AB1",
+            ToolE: 9.5, ToolN: 16.0, ToolHeading: 0.48, ToolReady: true,
+            IsAutoSteerEngaged: true, AutoSteerAvailable: true, IsContourMode: false,
+            IsSectionAutoMaster: true, IsSectionManualAll: false, IsYouTurnEnabled: false,
+            TurnIsLeft: false, DistanceToTrigger: 0.0, IsActiveTrackClosed: false,
+            Roll: 1.5,
+            HeadlandOn: false, SectionInHeadland: false, AutoTrack: false,
+            SkipRows: 0, SkipMode: 0, TramMode: 0,
+            HeadlandProximityDistance: -1.0, HeadlandProximityWarning: false,
+            SteerAngleError: 0.0,
+            ChartSetSteer: 0.0, ChartActualSteer: 0.0, ChartPwm: 0.0, ChartImuHeading: 0.0,
+            HitchE: 9.8, HitchN: 18.5, VehicleSteerAngle: 0.0,
+            HostMs: 1234.5, IsYouTurnExecuting: false, PassNumber: 1,
+            NudgeOffset: 0.0, RefNudgeMoved: 0.0, RefNudgePending: false,
+            SmoothOpen: false, SmoothCount: 0,
+            HasGoal: false, GoalE: 0.0, GoalN: 0.0,
+            IsReverse: false, ModuleNotSteering: false,
+            ChartGpsHeading: 0.0, TramLights: 0, IsOutOfBounds: false,
+            ContourAhead: 0, ContourAheadM: 0.0,
+            HasImplementSteerXte: true,
+            TractorCrossTrackM: -0.61,
+            ImplementCrossTrackM: 0.076);
+
+        byte[] tickBytes = WireCodec.EncodeTick(tick);
+        string transportJs = File.ReadAllText(Path.Combine(WwwRoot(), "transport.js"));
+        string script = $$"""
+            let capturedSocket = null;
+            globalThis.location = { protocol: 'http:', host: '127.0.0.1:5174' };
+            globalThis.performance = { now: () => 1000 };
+            globalThis.document = { hidden: false, addEventListener() {} };
+            globalThis.addEventListener = () => {};
+            globalThis.setInterval = () => 1;
+            globalThis.clearInterval = () => {};
+            globalThis.setTimeout = () => 1;
+            globalThis.WebSocket = class {
+              constructor() { this.readyState = 1; capturedSocket = this; }
+              send() {}
+              close() {}
+            };
+            globalThis.window = globalThis;
+            {{transportJs}}
+            let decodedTick = null;
+            const transport = window.RemoteTransport.create({
+              onTick: t => { decodedTick = t; }
+            });
+            transport.start();
+            const b = Buffer.from('{{Convert.ToBase64String(tickBytes)}}', 'base64');
+            capturedSocket.onmessage({ data: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
+            process.stdout.write(JSON.stringify({
+              hasImplXte: decodedTick.hasImplXte,
+              tractorXte: decodedTick.tractorXte,
+              implXte: decodedTick.implXte
+            }));
+            """;
+
+        string tempFile = Path.Combine(Path.GetTempPath(), $"implsteer-tick-wire-{Guid.NewGuid():N}.js");
+        File.WriteAllText(tempFile, script);
+        try
+        {
+            var psi = new ProcessStartInfo("node")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false
+            };
+            psi.ArgumentList.Add(tempFile);
+            Process p;
+            try { p = Process.Start(psi)!; }
+            catch (System.ComponentModel.Win32Exception) { Assert.Ignore("node is not installed"); throw; }
+
+            string stdout = p.StandardOutput.ReadToEnd();
+            string stderr = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            Assert.That(p.ExitCode, Is.Zero, stderr);
+
+            using var doc = JsonDocument.Parse(stdout);
+            Assert.That(doc.RootElement.GetProperty("hasImplXte").GetBoolean(), Is.True);
+            Assert.That(doc.RootElement.GetProperty("tractorXte").GetDouble(), Is.EqualTo(-0.61).Within(1e-4));
+            Assert.That(doc.RootElement.GetProperty("implXte").GetDouble(), Is.EqualTo(0.076).Within(1e-4));
+        }
+        finally
+        {
+            File.Delete(tempFile);
+        }
+    }
 }

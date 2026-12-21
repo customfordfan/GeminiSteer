@@ -362,6 +362,8 @@ public sealed class SceneProjector : System.IDisposable
 
         var g = _state.Guidance;
         var hchart = HeadingChartProvider?.Invoke() ?? (double.NaN, double.NaN);
+        var ims = _config.Tool.IsPassiveSteerEnabled ? ImplementSteerProvider?.Invoke() : null;
+        bool hasImplXte = ims is { Enabled: true, EstimatorValid: true };
 
         return new TickDto(
             sceneVersion,
@@ -465,7 +467,10 @@ public sealed class SceneProjector : System.IDisposable
                    && _config.ActualToolWidth > _config.Vehicle.TrackWidth ? 16 : 0),
             _state.Field.IsOutOfBounds,
             _state.Guidance.IsContourMode ? _state.Guidance.ContourAhead : 0,
-            _state.Guidance.ContourAheadM);
+            _state.Guidance.ContourAheadM,
+            hasImplXte,
+            hasImplXte ? ims!.TractorCrossTrackM : g.CrossTrackError,
+            hasImplXte ? ims!.WorkingPointErrorM : 0.0);
     }
 
     // Top status-bar readouts (Phase 1). All state-projected: fix/age/sats from

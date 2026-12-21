@@ -192,12 +192,16 @@ window.RemoteTransport = {
           op.outOfBounds = !!u8(); // #494 — pivot outside the field: red boundary, orange frame
           op.contourAhead = u8();    // contour: 0 clear, 1 the line turns back, 2 runs over sprayed ground, 3 ends
           op.contourAheadM = f32();  // ... that far ahead along the line (m): take over
+          const hasImplXte = o < dv.byteLength ? !!u8() : false;
+          const tractorXte = o < dv.byteLength ? f32() : crossTrackError;
+          const implXte = o < dv.byteLength ? f32() : 0;
           handlers.onTick && handlers.onTick({
             sceneVersion, pose, fix, sections, crossTrackError, guidanceActive, lineLabel,
             activeTrackName: atn.length ? atn : null, tool, op, roll, tools,
             headlandDist, headlandWarn, steerAngleError,
             chartSetSteer, chartActualSteer, chartPwm, chartImuHeading,
             hitchE, hitchN, vehicleSteerAngle, hostMs, goal, chartGpsHeading,
+            hasImplXte, tractorXte, implXte,
           });
           break;
         }
