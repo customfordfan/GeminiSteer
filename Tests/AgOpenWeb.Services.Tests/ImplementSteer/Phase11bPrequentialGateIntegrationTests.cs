@@ -114,7 +114,6 @@ public class Phase11bPrequentialGateIntegrationTests
             Store.Vehicle.FrontHitchLength = 2.40;
             Store.Connections.IsDualGps = true;
             Store.Connections.GpsUpdateRate = rateHz;
-            Store.Connections.ImplementGpsUpdateRate = rateHz;
             Store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
             Store.Connections.MinFixQuality = 4;
             Store.Tool.Width = 8.0;
@@ -126,7 +125,6 @@ public class Phase11bPrequentialGateIntegrationTests
             Store.Tool.TrailingHitchLength = 3.50;
             Store.Tool.TrailingToolToPivotLength = 0.0;
             Store.Tool.IsPassiveSteerEnabled = true;
-            Store.Tool.HasDedicatedImplementRoll = true;
             Store.Tool.ImplementAntennaHeight = 2.00;
             Store.Tool.ImplementAntennaBehindAxle = 0.0;
             Store.Tool.ImplementAntennaOffset = 0.0;
@@ -138,7 +136,6 @@ public class Phase11bPrequentialGateIntegrationTests
             {
                 FieldsDirectory = Path.Combine(TempRoot, "Fields"),
                 ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port,
-                ImplementGpsUpdateRate = rateHz,
                 GpsUpdateRate = rateHz
             });
             settings.GetSettingsFilePath().Returns(Path.Combine(TempRoot, "appsettings.json"));

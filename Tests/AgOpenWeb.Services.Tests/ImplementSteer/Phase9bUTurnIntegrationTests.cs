@@ -96,7 +96,6 @@ public class Phase9bUTurnIntegrationTests
             {
                 FieldsDirectory = Path.Combine(TempRoot, "Fields"),
                 ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port,
-                ImplementGpsUpdateRate = rateHz,
                 GpsUpdateRate = rateHz
             });
             settingsSvc.GetSettingsFilePath().Returns(Path.Combine(TempRoot, "appsettings.json"));
@@ -168,7 +167,6 @@ public class Phase9bUTurnIntegrationTests
 
             store.Connections.IsDualGps = true;
             store.Connections.GpsUpdateRate = rateHz;
-            store.Connections.ImplementGpsUpdateRate = rateHz;
             store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
             store.Connections.MinFixQuality = 4;
 
@@ -178,7 +176,6 @@ public class Phase9bUTurnIntegrationTests
             store.Tool.Overlap = 0.0;
             store.Tool.Offset = 0.0;
             store.Tool.IsPassiveSteerEnabled = true;
-            store.Tool.HasDedicatedImplementRoll = true;
             store.Tool.ImplementAntennaHeight = 2.00;
             store.Tool.ImplementAntennaBehindAxle = 0.0;
             store.Tool.ImplementAntennaOffset = 0.0;

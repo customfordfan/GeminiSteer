@@ -21,7 +21,8 @@ public readonly record struct SimulatedReceiverFix(
     double SpeedMs,
     bool IsRtkFixed,
     ImplementRollSource RollSource,
-    double AntennaLeanErrorM = 0.0)
+    double AntennaLeanErrorM = 0.0,
+    bool HasDualHeading = false)
 {
     public double RollDeg => RollRad * (180.0 / Math.PI);
     public double PitchDeg => PitchRad * (180.0 / Math.PI);

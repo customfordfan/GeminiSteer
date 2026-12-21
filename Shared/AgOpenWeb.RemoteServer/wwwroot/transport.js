@@ -487,13 +487,10 @@ window.RemoteTransport = {
             tool.implementAntennaBehindAxle = f64();
             tool.implementAntennaOffset = f64();
             tool.tankRearHitchLength = f64();
-            tool.hasDedicatedImplementRoll = !!u8();
-            tool.implementHasDualHeading = !!u8();
             tool.maxWorkingPointErrorM = f64();
             tool.maxArticulationAngleDeg = f64();
             tool.implementReceiverSource = i32();
             tool.implementReceiverPort = i32();
-            tool.implementGpsUpdateRate = i32();
           }
           handlers.onConfig && handlers.onConfig({ vehicle, gps, roll, tool, uturn, tram, machine, display, autosteer });
           break;

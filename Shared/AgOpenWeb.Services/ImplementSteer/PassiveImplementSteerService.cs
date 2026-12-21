@@ -141,6 +141,14 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private double _latestLeadInRefOffsetM;
     private bool _hasFedTractorFix;
 
+    // Built-in simulator implement synthesis (when SentenceType == Simulator and no external impl fix arrives)
+    private bool _simImplActiveThisCycle;
+    private bool _simImplInitialized;
+    private double _simTankHeadingRad;
+    private double _simImplHeadingRad;
+    private double _simLastHitchE;
+    private double _simLastHitchN;
+
     // Zero-allocation GuidanceLinePreview cache for steady-state pass tracking
     private GuidanceLinePreview? _cachedLinePreview;
     private TrackModel? _cachedSourceTrack;
@@ -576,6 +584,9 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 wasAngleDeg = _autoSteerService.LastSteerData.ActualSteerAngle;
             }
 
+            bool isSimulator = tractorData.SentenceType == GpsSentenceType.Simulator;
+            _simImplActiveThisCycle = false;
+
             bool rxEnabled = _implementReceiverService.ActiveSourceMode != ImplementReceiverSourceMode.Disabled;
             Span<ImplementGpsPacket> implPackets = stackalloc ImplementGpsPacket[16];
             int implCount = rxEnabled
@@ -609,6 +620,26 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             {
                 FeedImplementPacketLocked(in implPackets[idx], activePlane, driftE, driftN, tractorEpochMs);
                 idx++;
+            }
+
+            // In built-in simulator mode, synthesize a kinematic RTK-fixed implement fix when no
+            // external implement receiver packet arrived, so passive implement steering can be tested
+            // without a second physical receiver or UDP stream.
+            if (isSimulator &&
+                implCount == 0 &&
+                _tractorRtkValidThisCycle &&
+                _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor)
+            {
+                FeedSimulatedImplementFixLocked(
+                    tractorEpochMs,
+                    antennaE,
+                    antennaN,
+                    tractorHeadingRad,
+                    tractorRollRad,
+                    tractorGroundElev,
+                    fusedTractorPos.Speed);
+                _simImplActiveThisCycle = true;
+                _latestImplFixQuality = 4;
             }
 
             var snap = _estimator.Current;
@@ -1608,8 +1639,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         bool usingBorrowedRoll = isJointed &&
                                  snap.ActiveRollSource != ImplementRollSource.Sensor &&
                                  (snap.ActiveRollSource == ImplementRollSource.BorrowedFromTractor ||
-                                  snap.OperatorWarningRequired ||
-                                  !_configStore.Tool.HasDedicatedImplementRoll);
+                                  snap.OperatorWarningRequired);
         if (usingBorrowedRoll && !_borrowedRollWarnedThisSession)
         {
             _borrowedRollWarnedThisSession = true;
@@ -1698,7 +1728,6 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
             return new PassiveImplementSteerDiagnostics(
                 Telemetry: telemetry,
-                HasDedicatedImplementRollConfigured: _configStore.Tool.HasDedicatedImplementRoll,
                 ReceiverRemoteAddress: _implementReceiverService.RemoteAddress,
                 ActiveMode: _lastGuidanceMode,
                 UpdateCycleCount: _updateCycleCount,
@@ -2060,7 +2089,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             PitchRad: pitchRad,
             SpeedMs: pkt.SpeedMps,
             IsRtkFixed: pkt.FixQuality == 4,
-            RollSource: rollSource);
+            RollSource: rollSource,
+            HasDualHeading: pkt.HasDualHeading);
 
         double? implYawRadS = (pkt.ImuValid && Math.Abs(pkt.YawRateDegS) < 360.0)
             ? pkt.YawRateDegS * DegToRad
@@ -2069,11 +2099,141 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _estimator.UpdateImplementFix(implFix, implYawRadS, _terrainSurface);
     }
 
+    private void FeedSimulatedImplementFixLocked(
+        long tractorEpochMs,
+        double antennaE,
+        double antennaN,
+        double tractorHeadingRad,
+        double tractorRollRad,
+        double tractorGroundElev,
+        double speedMs)
+    {
+        var (tractorAxleE, tractorAxleN) = ImplementJointGeometry.DeprojectTractorAntennaToAxle(
+            _chainConfig, antennaE, antennaN, tractorHeadingRad, tractorRollRad);
+        var (hitchE, hitchN) = ImplementJointGeometry.GetTractorHitchPosition(
+            _chainConfig, tractorAxleE, tractorAxleN, tractorHeadingRad);
+
+        double implLength = _chainConfig.ImplementHitchLength;
+        double tankLength = _chainConfig.TankHitchLength;
+        double tankRearHitch = _chainConfig.TankRearHitch;
+
+        bool needsInit = !_simImplInitialized ||
+                         !double.IsFinite(_simLastHitchE) ||
+                         !double.IsFinite(_simLastHitchN) ||
+                         Math.Sqrt((hitchE - _simLastHitchE) * (hitchE - _simLastHitchE) +
+                                   (hitchN - _simLastHitchN) * (hitchN - _simLastHitchN)) > 20.0;
+
+        double implAxleE;
+        double implAxleN;
+
+        if (needsInit)
+        {
+            _simTankHeadingRad = tractorHeadingRad;
+            _simImplHeadingRad = tractorHeadingRad;
+            _simImplInitialized = true;
+
+            if (_chainConfig.LinkageType == ImplementLinkageType.TowBetweenTractor)
+            {
+                double tankE = hitchE - Math.Sin(_simTankHeadingRad) * tankLength;
+                double tankN = hitchN - Math.Cos(_simTankHeadingRad) * tankLength;
+                double tankRearE = tankE - Math.Sin(_simTankHeadingRad) * tankRearHitch;
+                double tankRearN = tankN - Math.Cos(_simTankHeadingRad) * tankRearHitch;
+                implAxleE = tankRearE - Math.Sin(_simImplHeadingRad) * implLength;
+                implAxleN = tankRearN - Math.Cos(_simImplHeadingRad) * implLength;
+            }
+            else
+            {
+                implAxleE = hitchE - Math.Sin(_simImplHeadingRad) * implLength;
+                implAxleN = hitchN - Math.Cos(_simImplHeadingRad) * implLength;
+            }
+        }
+        else if (_chainConfig.LinkageType == ImplementLinkageType.TowBetweenTractor)
+        {
+            double prevTankE = _simLastHitchE - Math.Sin(_simTankHeadingRad) * tankLength;
+            double prevTankN = _simLastHitchN - Math.Cos(_simTankHeadingRad) * tankLength;
+            double prevTankRearE = prevTankE - Math.Sin(_simTankHeadingRad) * tankRearHitch;
+            double prevTankRearN = prevTankN - Math.Cos(_simTankHeadingRad) * tankRearHitch;
+            double prevImplE = prevTankRearE - Math.Sin(_simImplHeadingRad) * implLength;
+            double prevImplN = prevTankRearN - Math.Cos(_simImplHeadingRad) * implLength;
+
+            double dTankE = hitchE - prevTankE;
+            double dTankN = hitchN - prevTankN;
+            if (dTankE * dTankE + dTankN * dTankN > 1e-12)
+            {
+                _simTankHeadingRad = ImplementJointGeometry.NormalizeAngle(Math.Atan2(dTankE, dTankN));
+            }
+
+            double tankE = hitchE - Math.Sin(_simTankHeadingRad) * tankLength;
+            double tankN = hitchN - Math.Cos(_simTankHeadingRad) * tankLength;
+            double tankRearE = tankE - Math.Sin(_simTankHeadingRad) * tankRearHitch;
+            double tankRearN = tankN - Math.Cos(_simTankHeadingRad) * tankRearHitch;
+
+            double dImplE = tankRearE - prevImplE;
+            double dImplN = tankRearN - prevImplN;
+            if (dImplE * dImplE + dImplN * dImplN > 1e-12)
+            {
+                _simImplHeadingRad = ImplementJointGeometry.NormalizeAngle(Math.Atan2(dImplE, dImplN));
+            }
+
+            implAxleE = tankRearE - Math.Sin(_simImplHeadingRad) * implLength;
+            implAxleN = tankRearN - Math.Cos(_simImplHeadingRad) * implLength;
+        }
+        else
+        {
+            double prevImplE = _simLastHitchE - Math.Sin(_simImplHeadingRad) * implLength;
+            double prevImplN = _simLastHitchN - Math.Cos(_simImplHeadingRad) * implLength;
+
+            double dE = hitchE - prevImplE;
+            double dN = hitchN - prevImplN;
+            if (dE * dE + dN * dN > 1e-12)
+            {
+                _simImplHeadingRad = ImplementJointGeometry.NormalizeAngle(Math.Atan2(dE, dN));
+            }
+
+            implAxleE = hitchE - Math.Sin(_simImplHeadingRad) * implLength;
+            implAxleN = hitchN - Math.Cos(_simImplHeadingRad) * implLength;
+        }
+
+        _simLastHitchE = hitchE;
+        _simLastHitchN = hitchN;
+
+        double implGroundElev = tractorGroundElev;
+        double implRollRad = 0.0;
+        double implPitchRad = 0.0;
+        if (_terrainSurface != null)
+        {
+            var iSlope = _terrainSurface.GetSlopeAt(implAxleE, implAxleN, _simImplHeadingRad);
+            implGroundElev = iSlope.ElevationM;
+            implRollRad = iSlope.CrossSlopeRad;
+            implPitchRad = iSlope.GradeRad;
+        }
+
+        var (iAntE, iAntN) = ImplementJointGeometry.ProjectImplementAxleToAntenna(
+            _chainConfig, implAxleE, implAxleN, _simImplHeadingRad, implRollRad);
+        double iAntElev = implGroundElev + _chainConfig.ImplementAntennaHeight * Math.Cos(implRollRad) * Math.Cos(implPitchRad);
+
+        var simImplFix = new SimulatedReceiverFix(
+            UtcEpochMs: tractorEpochMs,
+            Easting: iAntE,
+            Northing: iAntN,
+            AltitudeM: iAntElev,
+            GroundElevationM: implGroundElev,
+            HeadingRad: _simImplHeadingRad,
+            RollRad: implRollRad,
+            PitchRad: implPitchRad,
+            SpeedMs: speedMs,
+            IsRtkFixed: true,
+            RollSource: ImplementRollSource.Sensor);
+
+        _estimator.UpdateImplementFix(simImplFix, null, _terrainSurface);
+    }
+
     private bool TryEvaluatePreSolveSafetyFaultLocked(out string reason)
     {
         var linkage = _chainConfig.LinkageType;
         bool isJointed = linkage is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
-        bool receiverConfigured = _implementReceiverService.ActiveSourceMode != ImplementReceiverSourceMode.Disabled;
+        bool receiverConfigured = _implementReceiverService.ActiveSourceMode != ImplementReceiverSourceMode.Disabled ||
+                                  _simImplActiveThisCycle;
 
         // 1. Jointed implements require an active implement receiver
         if (isJointed && !receiverConfigured)
@@ -2426,6 +2586,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _configuredMaxArticulationDeg = _configStore.Tool.MaxArticulationAngleDeg;
         _estimator = new ImplementStateEstimator(_chainConfig, _estimatorOptions);
         _hasFedTractorFix = false;
+        _simImplActiveThisCycle = false;
+        _simImplInitialized = false;
         _hasTractorNmeaDayBase = false;
         _lastTractorNmeaTimeOfDayMs = -1;
         _learner = new RigSlipLearner(_chainConfig, _learnerOptionsOverride);
@@ -2539,7 +2701,6 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         ImplementLinkageType linkage,
         ImplementReceiverSourceMode receiverSource)
     {
-        var t = store.Tool;
         bool isJointed = linkage is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
 
         // Jointed tools ALWAYS require the implement receiver; mounted tools treat it as optional.
@@ -2549,8 +2710,6 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
         return new ImplementEstimatorOptions
         {
-            HasDedicatedImplementRoll = t.HasDedicatedImplementRoll,
-            ImplementHasDualHeading = t.ImplementHasDualHeading,
             ExpectImplementReceiver = expectImplRx,
             MaxImplementFixDropoutSec = 0.30,
             MaxTractorFixDropoutSec = 0.30
@@ -2573,15 +2732,16 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
         var rxMode = _implementReceiverService.ActiveSourceMode;
         int rxPort = _implementReceiverService.ActivePort;
-        bool rxConnected = _implementReceiverService.IsConnected;
-        double rxRateHz = rxConnected ? _implementReceiverService.Sentences.GetRateHz() : 0.0;
+        bool rxConnected = _implementReceiverService.IsConnected || _simImplActiveThisCycle;
+        double rxRateHz = _implementReceiverService.IsConnected
+            ? _implementReceiverService.Sentences.GetRateHz()
+            : (_simImplActiveThisCycle ? 30.0 : 0.0);
         int implFixQuality = rxConnected ? _latestImplFixQuality : 0;
 
         bool borrowedRollWarning = enabled &&
                                    isJointed &&
                                    (snap.ActiveRollSource == ImplementRollSource.BorrowedFromTractor ||
-                                    snap.OperatorWarningRequired ||
-                                    !_configStore.Tool.HasDedicatedImplementRoll);
+                                    snap.OperatorWarningRequired);
         if (snap.ActiveRollSource == ImplementRollSource.Sensor && !snap.OperatorWarningRequired)
         {
             borrowedRollWarning = false;
@@ -2654,8 +2814,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private void OnConnectionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ConnectionConfig.ImplementReceiverSource)
-            or nameof(ConnectionConfig.ImplementReceiverPort)
-            or nameof(ConnectionConfig.ImplementGpsUpdateRate))
+            or nameof(ConnectionConfig.ImplementReceiverPort))
         {
             _rigConfigDirty = true;
             lock (_syncLock)
@@ -2704,6 +2863,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     {
         _estimator.Reset(clearLearnedModel: false);
         _hasFedTractorFix = false;
+        _simImplActiveThisCycle = false;
+        _simImplInitialized = false;
         _learner.ResetWindow();
         _mpcController.Reset();
         _implementReceiverService.Reset();

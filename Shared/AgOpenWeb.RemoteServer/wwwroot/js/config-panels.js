@@ -119,7 +119,7 @@ function renderImplementSteerLive() {
   const jointed = linkIdx === 2 || linkIdx === 3;
   const warnEl = document.getElementById('tc-is-rollwarn');
   const faultEl = document.getElementById('tc-is-fault');
-  const borrowedWarn = ims ? !!ims.borrowedRollWarning : !!(t && jointed && !t.hasDedicatedImplementRoll);
+  const borrowedWarn = ims ? !!ims.borrowedRollWarning : false;
   if (warnEl) warnEl.hidden = !borrowedWarn;
 
   const faultReason = ims && ims.disengageReason ? ims.disengageReason : '';

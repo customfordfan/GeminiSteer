@@ -913,9 +913,9 @@ public sealed class SceneProjector : System.IDisposable
                 t.CoverageMargin, t.IsWorkSwitchEnabled, t.IsWorkSwitchActiveLow, t.IsWorkSwitchManualSections,
                 t.IsSteerSwitchEnabled, t.IsSteerSwitchManualSections, _config.ActualToolWidth,
                 t.IsPassiveSteerEnabled, t.ImplementAntennaHeight, t.ImplementAntennaBehindAxle,
-                t.ImplementAntennaOffset, t.TankRearHitchLength, t.HasDedicatedImplementRoll,
-                t.ImplementHasDualHeading, t.MaxWorkingPointErrorM, t.MaxArticulationAngleDeg,
-                c.ImplementReceiverSource, c.ImplementReceiverPort, c.ImplementGpsUpdateRate),
+                t.ImplementAntennaOffset, t.TankRearHitchLength,
+                t.MaxWorkingPointErrorM, t.MaxArticulationAngleDeg,
+                c.ImplementReceiverSource, c.ImplementReceiverPort),
             new UturnConfigDto(g.UTurnStyle, g.UTurnExtension, g.UTurnSmoothing, g.UTurnRadius, g.UTurnDistanceFromBoundary, g.MaxTurnLength),
             // Line = the field's actual start pass (tram settings live with the field), 1-based.
             new TramConfigDto(g.TramPasses, g.TramDisplay, _config.Tram.StartPass + 1, _config.Tram.TramWidth,
@@ -1077,11 +1077,8 @@ public sealed class SceneProjector : System.IDisposable
                    + (_config.Tool.AutoPathShowGuessRows ? 89 : 0);
         // Passive Implement Steering config (Phase 8, pure in-memory scalars).
         h = h * 31 + (t.IsPassiveSteerEnabled ? 97 : 0)
-                   + (t.HasDedicatedImplementRoll ? 101 : 0)
-                   + (t.ImplementHasDualHeading ? 103 : 0)
                    + c.ImplementReceiverSource * 107
-                   + c.ImplementReceiverPort * 109
-                   + c.ImplementGpsUpdateRate * 113;
+                   + c.ImplementReceiverPort * 109;
         foreach (var d in new[] { t.ImplementAntennaHeight, t.ImplementAntennaBehindAxle,
                                   t.ImplementAntennaOffset, t.TankRearHitchLength,
                                   t.MaxWorkingPointErrorM, t.MaxArticulationAngleDeg })

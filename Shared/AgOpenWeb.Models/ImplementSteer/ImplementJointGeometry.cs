@@ -421,6 +421,7 @@ public static class ImplementJointGeometry
 
         var implFixVal = implementFix.Value;
         bool useDedicatedRoll = hasDedicatedImplementRoll || implFixVal.RollSource == ImplementRollSource.Sensor;
+        bool useDualHeading = implementHasDualHeading || implFixVal.HasDualHeading;
 
         if (config.LinkageType == ImplementLinkageType.Trailing)
         {
@@ -461,7 +462,7 @@ public static class ImplementJointGeometry
                 }
             }
 
-            if (implementHasDualHeading)
+            if (useDualHeading)
             {
                 psi = NormalizeAngle(implFixVal.HeadingRad);
             }
@@ -527,7 +528,7 @@ public static class ImplementJointGeometry
             int iterations = useDedicatedRoll ? 1 : 2;
             for (int iter = 0; iter < iterations; iter++)
             {
-                if (implementHasDualHeading)
+                if (useDualHeading)
                 {
                     psiImpl = NormalizeAngle(implFixVal.HeadingRad);
                     var (deprojAxleE, deprojAxleN) = DeprojectImplementAntennaToAxle(
@@ -549,7 +550,7 @@ public static class ImplementJointGeometry
                     return InvalidResult(config.LinkageType, tractorAxleE, tractorAxleN, tractorHeading, hitchE, hitchN);
                 }
 
-                if (!implementHasDualHeading)
+                if (!useDualHeading)
                 {
                     psiImpl = solvedPsiImpl;
                 }

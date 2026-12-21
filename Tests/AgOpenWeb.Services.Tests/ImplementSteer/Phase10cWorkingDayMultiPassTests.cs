@@ -183,7 +183,6 @@ public class Phase10cWorkingDayMultiPassTests
             {
                 FieldsDirectory = FieldsDir,
                 ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port,
-                ImplementGpsUpdateRate = implHz,
                 GpsUpdateRate = tractorHz
             });
             settingsSvc.GetSettingsFilePath().Returns(Path.Combine(TempRoot, "appsettings.json"));
@@ -348,7 +347,6 @@ public class Phase10cWorkingDayMultiPassTests
 
         store.Connections.IsDualGps = true;
         store.Connections.GpsUpdateRate = tractorHz;
-        store.Connections.ImplementGpsUpdateRate = implHz;
         store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
         store.Connections.MinFixQuality = 4;
 
@@ -358,7 +356,6 @@ public class Phase10cWorkingDayMultiPassTests
         store.Tool.Overlap = 0.0;
         store.Tool.Offset = 0.0;
         store.Tool.IsPassiveSteerEnabled = passiveSteerEnabled;
-        store.Tool.HasDedicatedImplementRoll = dedicatedRoll;
         store.Tool.ImplementAntennaHeight = 2.00;
         store.Tool.ImplementAntennaBehindAxle = 0.0;
         store.Tool.ImplementAntennaOffset = 0.0;

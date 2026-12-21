@@ -171,8 +171,6 @@ public static class ToolProfileJsonService
                 ImplementAntennaBehindAxle = store.Tool.ImplementAntennaBehindAxle,
                 ImplementAntennaOffset = store.Tool.ImplementAntennaOffset,
                 TankRearHitchLength = store.Tool.TankRearHitchLength,
-                HasDedicatedImplementRoll = store.Tool.HasDedicatedImplementRoll,
-                ImplementHasDualHeading = store.Tool.ImplementHasDualHeading,
                 MaxWorkingPointErrorM = store.Tool.MaxWorkingPointErrorM,
                 MaxArticulationAngleDeg = store.Tool.MaxArticulationAngleDeg,
             },
@@ -278,8 +276,6 @@ public static class ToolProfileJsonService
         store.Tool.ImplementAntennaBehindAxle = dto.Tool?.ImplementAntennaBehindAxle ?? 0.0;
         store.Tool.ImplementAntennaOffset = dto.Tool?.ImplementAntennaOffset ?? 0.0;
         store.Tool.TankRearHitchLength = dto.Tool?.TankRearHitchLength ?? 0.0;
-        store.Tool.HasDedicatedImplementRoll = dto.Tool?.HasDedicatedImplementRoll ?? false;
-        store.Tool.ImplementHasDualHeading = dto.Tool?.ImplementHasDualHeading ?? false;
         store.Tool.MaxWorkingPointErrorM = dto.Tool?.MaxWorkingPointErrorM ?? ToolConfig.DefaultMaxWorkingPointErrorM;
         store.Tool.MaxArticulationAngleDeg = dto.Tool?.MaxArticulationAngleDeg ?? ToolConfig.DefaultMaxArticulationAngleDeg;
         // Overlay saved colors onto the full MaxSections-length array so older
@@ -423,8 +419,6 @@ public static class ToolProfileJsonService
         public double? ImplementAntennaBehindAxle { get; set; }
         public double? ImplementAntennaOffset { get; set; }
         public double? TankRearHitchLength { get; set; }
-        public bool? HasDedicatedImplementRoll { get; set; }
-        public bool? ImplementHasDualHeading { get; set; }
         public double? MaxWorkingPointErrorM { get; set; }
         public double? MaxArticulationAngleDeg { get; set; }
     }

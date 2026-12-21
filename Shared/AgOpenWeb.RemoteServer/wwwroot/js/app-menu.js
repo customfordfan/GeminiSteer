@@ -9,7 +9,7 @@
 // hotkeys/bug-report). Sub-panels are chain panels (replace the menu; Back reopens it).
 document.getElementById('ln-filemenu').addEventListener('pointerdown', e => {
   e.stopPropagation();
-  const anyOpen = ['filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'about', 'bugreport'].some(id => document.getElementById(id).classList.contains('open'));
+  const anyOpen = ['filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'updates', 'about', 'bugreport'].some(id => document.getElementById(id).classList.contains('open'));
   if (anyOpen) lnCloseAll(); else lnOpen('filemenu', 'ln-filemenu');
 });
 for (const b of document.querySelectorAll('.fm-back'))
@@ -22,6 +22,8 @@ document.getElementById('fm-logviewer').addEventListener('pointerdown', e => { e
 document.getElementById('fm-hotkeys').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('hotkeys', 'ln-filemenu', renderHotkeys); });
 document.getElementById('fm-simulator').addEventListener('pointerdown', e => { e.stopPropagation(); transport.send('sim.togglePanel'); lnCloseAll(); });
 document.getElementById('fm-help').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('help', 'ln-filemenu'); });
+document.getElementById('fm-updates').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
+document.getElementById('help-updates').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
 document.getElementById('fm-about').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('about', 'ln-filemenu', renderAbout); });
 document.getElementById('fm-bugreport').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('bugreport', 'ln-filemenu', renderBugReport); });
 
@@ -146,6 +148,238 @@ for (const b of document.querySelectorAll('#help .help-link'))
 function renderAbout() {
   document.getElementById('ab-version').textContent = appInfo ? tr('Version {version}', { version: appInfo.version }) : '';
   document.getElementById('ab-git').textContent = appInfo ? appInfo.gitHash : '';
+}
+
+// Check for Updates (GeminiSteer / claudesteer GitHub Releases — stable or beta).
+let updSource = 'both';
+let updBusy = false;
+let updPollTimer = null;
+let updLastResult = null;
+
+function updFmtSize(bytes) {
+  if (!bytes || bytes <= 0) return '';
+  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
+}
+
+function updFmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+}
+
+function renderUpdatesPanel() {
+  const curEl = document.getElementById('upd-current');
+  if (updLastResult) {
+    curEl.textContent = tr('Installed: {version} ({platform})', { version: updLastResult.currentVersion, platform: updLastResult.platform });
+  } else {
+    curEl.textContent = appInfo ? tr('Installed: {version}', { version: appInfo.version }) : '';
+  }
+  for (const b of document.querySelectorAll('#upd-sources .ln-segbtn'))
+    b.classList.toggle('active', b.dataset.source === updSource);
+  pollUpdateStatus();
+  if (!updLastResult && !updBusy) checkForUpdates();
+}
+
+for (const b of document.querySelectorAll('#upd-sources .ln-segbtn')) {
+  b.addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    updSource = b.dataset.source;
+    for (const x of document.querySelectorAll('#upd-sources .ln-segbtn'))
+      x.classList.toggle('active', x === b);
+    checkForUpdates();
+  });
+}
+
+document.getElementById('upd-check').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  checkForUpdates();
+});
+
+async function checkForUpdates() {
+  const btn = document.getElementById('upd-check');
+  const list = document.getElementById('upd-list');
+  const errBox = document.getElementById('upd-errors');
+  btn.disabled = true;
+  btn.textContent = tr('Checking…');
+  errBox.style.display = 'none';
+  errBox.textContent = '';
+  list.innerHTML = '<div class="sa-hint">' + tr('Checking GitHub Releases…') + '</div>';
+
+  try {
+    const res = await fetch('/updates/check/' + encodeURIComponent(updSource), { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    updLastResult = data;
+    document.getElementById('upd-current').textContent =
+      tr('Installed: {version} ({platform})', { version: data.currentVersion, platform: data.platform });
+    renderUpdateResults(data);
+  } catch (err) {
+    list.innerHTML = '';
+    errBox.style.display = '';
+    errBox.textContent = tr('Could not check for updates: {error}', { error: err.message || String(err) });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = tr('Check for Updates');
+  }
+}
+
+function renderUpdateResults(data) {
+  const list = document.getElementById('upd-list');
+  const errBox = document.getElementById('upd-errors');
+  list.innerHTML = '';
+
+  if (data.errors && data.errors.length) {
+    errBox.style.display = '';
+    errBox.textContent = data.errors.join(' · ');
+  } else {
+    errBox.style.display = 'none';
+    errBox.textContent = '';
+  }
+
+  const releases = data.releases || [];
+  if (!releases.length) {
+    const empty = document.createElement('div');
+    empty.className = 'sa-hint';
+    empty.textContent = tr('No releases found for the selected repository.');
+    list.appendChild(empty);
+    return;
+  }
+
+  for (const r of releases) {
+    const card = document.createElement('div');
+    card.className = 'upd-card';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'upd-card-hdr';
+    const srcBadge = document.createElement('span');
+    srcBadge.className = 'upd-badge';
+    srcBadge.textContent = r.sourceName;
+    const chBadge = document.createElement('span');
+    chBadge.className = 'upd-badge ' + r.channel;
+    chBadge.textContent = r.channel === 'beta' ? tr('Beta') : tr('Stable');
+    const tag = document.createElement('span');
+    tag.className = 'upd-tag';
+    tag.textContent = r.name || r.tagName;
+    const dt = document.createElement('span');
+    dt.className = 'upd-date';
+    dt.textContent = updFmtDate(r.publishedAt);
+    hdr.append(srcBadge, chBadge, tag, dt);
+    card.appendChild(hdr);
+
+    const meta = document.createElement('div');
+    meta.className = 'upd-meta';
+    meta.textContent = r.assetName
+      ? r.assetName + (r.assetSize ? ' · ' + updFmtSize(r.assetSize) : '')
+      : tr('No matching bundle for {platform}', { platform: data.platform });
+    card.appendChild(meta);
+
+    if (r.body) {
+      const notes = document.createElement('div');
+      notes.className = 'upd-notes';
+      notes.textContent = r.body;
+      card.appendChild(notes);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'upd-actions';
+
+    const applyBtn = document.createElement('button');
+    applyBtn.className = 'cfg-act';
+    applyBtn.disabled = !r.downloadUrl || updBusy;
+    applyBtn.textContent = data.canAutoApply
+      ? (r.channel === 'beta' ? tr('Update to Beta') : tr('Update to Stable'))
+      : tr('Download Release');
+    applyBtn.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      const chLabel = r.channel === 'beta' ? tr('Beta') : tr('Stable');
+      const title = tr('Install Update');
+      const msg = data.canAutoApply
+        ? tr('Download and install {source} {ch} ({tag})? The app will restart automatically.', { source: r.sourceName, ch: chLabel, tag: r.tagName })
+        : tr('Download {source} {ch} ({tag})?', { source: r.sourceName, ch: chLabel, tag: r.tagName });
+      showConfirm(title, msg, () => startAppUpdate(r));
+    });
+    actions.appendChild(applyBtn);
+
+    const ghBtn = document.createElement('button');
+    ghBtn.className = 'cfg-act';
+    ghBtn.textContent = tr('View on GitHub');
+    ghBtn.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      openExternal(r.htmlUrl);
+    });
+    actions.appendChild(ghBtn);
+
+    card.appendChild(actions);
+    list.appendChild(card);
+  }
+}
+
+async function startAppUpdate(release) {
+  const prog = document.getElementById('upd-progress');
+  const txt = document.getElementById('upd-prog-text');
+  const fill = document.getElementById('upd-prog-fill');
+  prog.style.display = '';
+  fill.style.width = '2%';
+  txt.textContent = tr('Starting update…');
+  updBusy = true;
+
+  try {
+    const q = new URLSearchParams({ client: myClientId || '' });
+    const res = await fetch('/updates/apply?' + q, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceId: release.sourceId,
+        channel: release.channel,
+        tagName: release.tagName,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.started) {
+      updBusy = false;
+      txt.textContent = tr('Update could not start: {error}', { error: body.error || ('HTTP ' + res.status) });
+      return;
+    }
+    startUpdatePolling();
+  } catch (err) {
+    updBusy = false;
+    txt.textContent = tr('Update could not start: {error}', { error: err.message || String(err) });
+  }
+}
+
+function startUpdatePolling() {
+  if (updPollTimer) clearInterval(updPollTimer);
+  updPollTimer = setInterval(pollUpdateStatus, 500);
+  pollUpdateStatus();
+}
+
+async function pollUpdateStatus() {
+  try {
+    const res = await fetch('/updates/status', { cache: 'no-store' });
+    if (!res.ok) return;
+    const st = await res.json();
+    const prog = document.getElementById('upd-progress');
+    const txt = document.getElementById('upd-prog-text');
+    const fill = document.getElementById('upd-prog-fill');
+    if (st.state === 'idle') {
+      updBusy = false;
+      if (updPollTimer) { clearInterval(updPollTimer); updPollTimer = null; }
+      return;
+    }
+    prog.style.display = '';
+    fill.style.width = (st.percent != null ? st.percent : (st.state === 'checking' ? 5 : 100)) + '%';
+    txt.textContent = st.error ? tr('Update failed: {error}', { error: st.error }) : (st.message || st.state);
+    updBusy = ['checking', 'downloading', 'extracting', 'applying'].includes(st.state);
+    if (!updBusy && updPollTimer) {
+      clearInterval(updPollTimer);
+      updPollTimer = null;
+    }
+    if (updLastResult && ['ready', 'error'].includes(st.state)) {
+      renderUpdateResults(updLastResult);
+    }
+  } catch (_) {
+    // Expected once the host restarts to apply the update.
+  }
 }
 
 // Bug Report

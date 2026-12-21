@@ -154,7 +154,6 @@ public class Phase9dContourIntegrationTests
             {
                 FieldsDirectory = Path.Combine(TempRoot, "Fields"),
                 ImplementReceiverSource = (int)receiverSource,
-                ImplementGpsUpdateRate = rateHz,
                 GpsUpdateRate = rateHz
             };
             settingsSvc.Settings.Returns(appSettings);
@@ -272,7 +271,6 @@ public class Phase9dContourIntegrationTests
 
             store.Connections.IsDualGps = true;
             store.Connections.GpsUpdateRate = rateHz;
-            store.Connections.ImplementGpsUpdateRate = rateHz;
             store.Connections.ImplementReceiverSource = (int)receiverSource;
             store.Connections.MinFixQuality = 4;
 
@@ -282,7 +280,6 @@ public class Phase9dContourIntegrationTests
             store.Tool.Overlap = toolOverlap;
             store.Tool.Offset = toolOffset;
             store.Tool.IsPassiveSteerEnabled = passiveSteerEnabled;
-            store.Tool.HasDedicatedImplementRoll = dedicatedImplementRoll;
             store.Tool.ImplementAntennaHeight = 2.00;
             store.Tool.ImplementAntennaBehindAxle = 0.0;
             store.Tool.ImplementAntennaOffset = 0.0;

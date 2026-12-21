@@ -61,7 +61,10 @@ public sealed class WebBackend
         var vm = await CreateViewModelOnHostLoopAsync(sp).ConfigureAwait(false);
 
         // Start the embedded browser server, then wire its command handler + projectors.
-        var server = new AgOpenWeb.RemoteServer.RemoteServerHost();
+        var server = new AgOpenWeb.RemoteServer.RemoteServerHost
+        {
+            UpdateService = sp.GetService<AgOpenWeb.Services.Updates.AppUpdateService>(),
+        };
         // Browsers arriving and leaving, and why, in the app's log (the bug report dump's logs.txt).
         if (sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("AgOpenWeb.RemoteServer.Browsers") is { } browserLog)
             server.BrowserLog = line => Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(browserLog, "{Line}", line);

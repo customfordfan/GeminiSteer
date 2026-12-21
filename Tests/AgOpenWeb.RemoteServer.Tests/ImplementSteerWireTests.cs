@@ -55,13 +55,10 @@ public class ImplementSteerWireTests
                 ImplementAntennaBehindAxle: -0.35,
                 ImplementAntennaOffset: 0.12,
                 TankRearHitchLength: 1.05,
-                HasDedicatedImplementRoll: true,
-                ImplementHasDualHeading: false,
                 MaxWorkingPointErrorM: 1.35,
                 MaxArticulationAngleDeg: 52.0,
                 ImplementReceiverSource: 3,
-                ImplementReceiverPort: 2228,
-                ImplementGpsUpdateRate: 20),
+                ImplementReceiverPort: 2228),
             new UturnConfigDto(0, 12.0, 14, 7.5, 2.0, 80.0),
             new TramConfigDto(3, false, 1, 24.0, false),
             new MachineConfigDto(true, 4, 1.0, 3, false, 0, 0, 0, 0, new int[24]),
@@ -188,10 +185,8 @@ public class ImplementSteerWireTests
             Assert.That(toolJson.GetProperty("implementAntennaBehindAxle").GetDouble(), Is.EqualTo(-0.35).Within(1e-6));
             Assert.That(toolJson.GetProperty("implementAntennaOffset").GetDouble(), Is.EqualTo(0.12).Within(1e-6));
             Assert.That(toolJson.GetProperty("tankRearHitchLength").GetDouble(), Is.EqualTo(1.05).Within(1e-6));
-            Assert.That(toolJson.GetProperty("hasDedicatedImplementRoll").GetBoolean(), Is.True);
             Assert.That(toolJson.GetProperty("implementReceiverSource").GetInt32(), Is.EqualTo(3));
             Assert.That(toolJson.GetProperty("implementReceiverPort").GetInt32(), Is.EqualTo(2228));
-            Assert.That(toolJson.GetProperty("implementGpsUpdateRate").GetInt32(), Is.EqualTo(20));
 
             var imsJson = doc.RootElement.GetProperty("ims");
             Assert.That(imsJson.GetProperty("enabled").GetBoolean(), Is.True);

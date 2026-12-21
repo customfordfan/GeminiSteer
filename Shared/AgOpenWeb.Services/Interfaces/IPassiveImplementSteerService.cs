@@ -82,7 +82,6 @@ public readonly record struct PassiveSteerResidualStats(
 /// </summary>
 public sealed record PassiveImplementSteerDiagnostics(
     PassiveImplementSteerTelemetry Telemetry,
-    bool HasDedicatedImplementRollConfigured,
     string? ReceiverRemoteAddress,
     PassiveSteerGuidanceMode ActiveMode,
     long UpdateCycleCount,

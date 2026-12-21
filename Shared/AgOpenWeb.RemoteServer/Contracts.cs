@@ -577,13 +577,10 @@ public record ToolConfigDto(
     double ImplementAntennaBehindAxle = 0.0,
     double ImplementAntennaOffset = 0.0,
     double TankRearHitchLength = 0.0,
-    bool HasDedicatedImplementRoll = false,
-    bool ImplementHasDualHeading = false,
     double MaxWorkingPointErrorM = 1.5,
     double MaxArticulationAngleDeg = 55.0,
     int ImplementReceiverSource = 3,
-    int ImplementReceiverPort = 9990,
-    int ImplementGpsUpdateRate = 10);
+    int ImplementReceiverPort = 9990);
 
 /// <summary>U-Turn tab (ConfigStore.Guidance). Style: 0 Omega, 1 Sagitta.</summary>
 public record UturnConfigDto(int Style, double Extension, int Smoothing, double Radius, double DistanceFromBoundary, double MaxTurnLength);

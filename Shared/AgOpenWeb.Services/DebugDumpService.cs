@@ -483,8 +483,6 @@ public class DebugDumpService
                 store.Tool.ImplementAntennaHeight,
                 store.Tool.ImplementAntennaBehindAxle,
                 store.Tool.ImplementAntennaOffset,
-                store.Tool.HasDedicatedImplementRoll,
-                store.Tool.ImplementHasDualHeading,
                 store.Tool.MaxWorkingPointErrorM,
                 store.Tool.MaxArticulationAngleDeg
             },
@@ -525,8 +523,7 @@ public class DebugDumpService
                 store.Connections.MaxDifferentialAge,
                 store.Connections.MaxHdop,
                 store.Connections.ImplementReceiverSource,
-                store.Connections.ImplementReceiverPort,
-                store.Connections.ImplementGpsUpdateRate
+                store.Connections.ImplementReceiverPort
             },
             Ahrs = store.Ahrs,
             AutoSteer = store.AutoSteer,

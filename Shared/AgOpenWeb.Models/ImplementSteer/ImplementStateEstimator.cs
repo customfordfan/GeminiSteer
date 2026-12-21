@@ -676,7 +676,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             pitchRad,
             data.CurrentPosition.Speed,
             isRtkFixed,
-            hasRollSensor ? ImplementRollSource.Sensor : ImplementRollSource.None);
+            hasRollSensor ? ImplementRollSource.Sensor : ImplementRollSource.None,
+            HasDualHeading: data.HasDualHeading);
     }
 
     /// <summary>
@@ -1175,6 +1176,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
 
         bool useDedicatedRoll = _options.HasDedicatedImplementRoll ||
                                 implementFix.RollSource == ImplementRollSource.Sensor;
+        bool useDualHeading = _options.ImplementHasDualHeading ||
+                              implementFix.HasDualHeading;
 
         if (!implementFix.IsRtkFixed ||
             !double.IsFinite(implementFix.Easting) ||
@@ -1247,7 +1250,7 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             _trackMemory,
             hasDedicatedImplementRoll: useDedicatedRoll,
             priorTankHeadingRad: _hasImplementFix ? _x[IdxPsiTank] : null,
-            implementHasDualHeading: _options.ImplementHasDualHeading);
+            implementHasDualHeading: useDualHeading);
 
         _lastTongueResidualM = geom.TongueLengthResidualM;
         _activeRollSource = geom.RollResult.Source;
@@ -1732,7 +1735,8 @@ public sealed class ImplementStateEstimator : IImplementStateEstimator
             }
         }
 
-        if (_options.ImplementHasDualHeading &&
+        if ((_options.ImplementHasDualHeading || implementFix.HasDualHeading) &&
+            double.IsFinite(implementFix.HeadingRad) &&
             _config.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor)
         {
             Array.Clear(_h, 0, StateDim);

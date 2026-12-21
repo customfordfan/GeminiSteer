@@ -159,7 +159,6 @@ public class Phase10aTelemetryDumpAndReplayTests
             {
                 FieldsDirectory = Path.Combine(TempRoot, "Fields"),
                 ImplementReceiverSource = (int)receiverSource,
-                ImplementGpsUpdateRate = rateHz,
                 GpsUpdateRate = rateHz
             });
             settings.GetSettingsFilePath().Returns(Path.Combine(TempRoot, "appsettings.json"));
@@ -350,7 +349,6 @@ public class Phase10aTelemetryDumpAndReplayTests
 
         store.Connections.IsDualGps = true;
         store.Connections.GpsUpdateRate = rateHz;
-        store.Connections.ImplementGpsUpdateRate = rateHz;
         store.Connections.ImplementReceiverSource = (int)receiverSource;
         store.Connections.MinFixQuality = 4;
 
@@ -360,7 +358,6 @@ public class Phase10aTelemetryDumpAndReplayTests
         store.Tool.Overlap = 0.0;
         store.Tool.Offset = 0.0;
         store.Tool.IsPassiveSteerEnabled = true;
-        store.Tool.HasDedicatedImplementRoll = dedicatedRoll;
         store.Tool.ImplementAntennaHeight = 2.00;
         store.Tool.ImplementAntennaBehindAxle = 0.0;
         store.Tool.ImplementAntennaOffset = 0.0;

@@ -23,6 +23,10 @@ public partial class MainViewModel
     // LocalPlane for coordinate conversion (created on first GPS data update)
     private AgOpenWeb.Models.LocalPlane? _simulatorLocalPlane;
 
+    // Optional terrain grid loaded from the active field's elevation.csv for simulated roll/pitch/altitude
+    private AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid? _simulatorTerrainGrid;
+    private string? _simulatorTerrainFieldDir;
+
     // Backing fields for properties
     private bool _isSimulatorEnabled;
     private bool _isSimulatorDrivingSteering;
@@ -101,12 +105,30 @@ public partial class MainViewModel
         // Convert WGS84 to local coordinates (Northing/Easting)
         var localCoord = _simulatorLocalPlane.ConvertWgs84ToGeoCoord(simulatedData.Position);
 
+        // Simulate roll, pitch, and ground elevation from the active field's elevation.csv if present
+        double simAltitude = simulatedData.Altitude;
+        double simRollDeg = 0.0;
+        double simPitchDeg = 0.0;
+        var terrainGrid = GetSimulatorTerrainGrid();
+        if (terrainGrid != null &&
+            terrainGrid.TryGetSlopeAt(
+                localCoord.Easting,
+                localCoord.Northing,
+                simulatedData.HeadingDegrees * (Math.PI / 180.0),
+                out var slope))
+        {
+            double antennaHeight = Math.Max(0.0, ConfigStore.Vehicle.AntennaHeight);
+            simAltitude = slope.ElevationM + antennaHeight * Math.Cos(slope.CrossSlopeRad) * Math.Cos(slope.GradeRad);
+            simRollDeg = slope.RollDeg;
+            simPitchDeg = slope.PitchDeg;
+        }
+
         // Build Position object with both WGS84 and UTM coordinates
         var position = new AgOpenWeb.Models.Position
         {
             Latitude = simulatedData.Position.Latitude,
             Longitude = simulatedData.Position.Longitude,
-            Altitude = simulatedData.Altitude,
+            Altitude = simAltitude,
             Easting = localCoord.Easting,
             Northing = localCoord.Northing,
             Heading = simulatedData.HeadingDegrees,
@@ -129,6 +151,8 @@ public partial class MainViewModel
             // up: the tractor kept facing the old way and drove in reverse. Give the sim an
             // IMU that reports its true heading, so Flip turns it and reverse speed reverses it.
             ImuHeading = simulatedData.HeadingDegrees,
+            ImuRoll = simRollDeg,
+            ImuPitch = simPitchDeg,
             ImuValid = true,
             SentenceType = AgOpenWeb.Models.GpsSentenceType.Simulator,
             Timestamp = Models.Timing.Clock.Current.Now
@@ -136,6 +160,43 @@ public partial class MainViewModel
 
         // Feed into GpsService — this fires GpsDataUpdated which the pipeline picks up
         _gpsService.UpdateGpsData(gpsData);
+    }
+
+    private AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid? GetSimulatorTerrainGrid()
+    {
+        string? dir = _fieldService.ActiveField?.DirectoryPath;
+        if (string.Equals(dir, _simulatorTerrainFieldDir, StringComparison.Ordinal))
+        {
+            return _simulatorTerrainGrid;
+        }
+
+        _simulatorTerrainFieldDir = dir;
+        _simulatorTerrainGrid = null;
+
+        if (string.IsNullOrWhiteSpace(dir))
+        {
+            return null;
+        }
+
+        try
+        {
+            var grid = AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid.LoadFromFieldDirectory(
+                dir,
+                new AgOpenWeb.Models.ImplementSteer.FieldTerrainGridOptions { ExtraBoundsMarginM = 30.0 });
+            if (grid.CoveredCellCount > 0)
+            {
+                _simulatorTerrainGrid = grid;
+                _logger.LogInformation(
+                    "[Simulator] Loaded elevation terrain grid for roll simulation ({Cells} covered cells)",
+                    grid.CoveredCellCount);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("[Simulator] Failed to load field elevation grid: {Message}", ex.Message);
+        }
+
+        return _simulatorTerrainGrid;
     }
 
     #endregion

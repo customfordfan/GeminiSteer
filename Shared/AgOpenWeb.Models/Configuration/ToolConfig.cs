@@ -580,22 +580,6 @@ public class ToolConfig : SettingsObject
         set => Set(ref _tankRearHitchLength, value);
     }
 
-    private bool _hasDedicatedImplementRoll;
-    /// <summary>When true, an implement roll sensor (IMU or dual antenna) is fitted and required.</summary>
-    public bool HasDedicatedImplementRoll
-    {
-        get => _hasDedicatedImplementRoll;
-        set => SetProperty(ref _hasDedicatedImplementRoll, value);
-    }
-
-    private bool _implementHasDualHeading;
-    /// <summary>When true, the implement receiver provides dual-antenna heading.</summary>
-    public bool ImplementHasDualHeading
-    {
-        get => _implementHasDualHeading;
-        set => SetProperty(ref _implementHasDualHeading, value);
-    }
-
     private double _maxWorkingPointErrorM = DefaultMaxWorkingPointErrorM;
     /// <summary>Maximum allowed implement working-point cross-track error (m) while engaged before safety disengage.</summary>
     public double MaxWorkingPointErrorM

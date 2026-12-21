@@ -495,13 +495,10 @@ public static class WireCodec
         w.Write(t.ImplementAntennaBehindAxle);  // f64
         w.Write(t.ImplementAntennaOffset);      // f64
         w.Write(t.TankRearHitchLength);         // f64
-        DB(t.HasDedicatedImplementRoll);
-        DB(t.ImplementHasDualHeading);
         w.Write(t.MaxWorkingPointErrorM);       // f64
         w.Write(t.MaxArticulationAngleDeg);     // f64
         w.Write(t.ImplementReceiverSource);     // i32
         w.Write(t.ImplementReceiverPort);       // i32
-        w.Write(t.ImplementGpsUpdateRate);      // i32
         return ms.ToArray();
     }
 

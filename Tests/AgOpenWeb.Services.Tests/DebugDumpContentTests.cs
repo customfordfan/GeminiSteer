@@ -384,13 +384,10 @@ public class DebugDumpJobContentTests
         store.Tool.ImplementAntennaHeight = 2.4;
         store.Tool.ImplementAntennaBehindAxle = -0.35;
         store.Tool.ImplementAntennaOffset = 0.15;
-        store.Tool.HasDedicatedImplementRoll = true;
-        store.Tool.ImplementHasDualHeading = true;
         store.Tool.MaxWorkingPointErrorM = 1.8;
         store.Tool.MaxArticulationAngleDeg = 48.0;
         store.Connections.ImplementReceiverSource = 3;
         store.Connections.ImplementReceiverPort = 2230;
-        store.Connections.ImplementGpsUpdateRate = 20;
 
         var svc = Substitute.For<IPassiveImplementSteerService>();
         svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
@@ -430,7 +427,6 @@ public class DebugDumpJobContentTests
                 LastDisengageReason: "AutoSteer disengaged - implement GPS fix lost (> 0.3 s)",
                 AcquisitionPhase: AgOpenWeb.Models.ImplementSteer.PassAcquisitionPhase.OnPass,
                 LeadInReferenceOffsetM: 0.0),
-            HasDedicatedImplementRollConfigured: true,
             ReceiverRemoteAddress: "192.168.5.126",
             ActiveMode: PassiveSteerGuidanceMode.TrackLine,
             UpdateCycleCount: 200,
@@ -496,15 +492,12 @@ public class DebugDumpJobContentTests
             Assert.That(tool.GetProperty("ImplementAntennaHeight").GetDouble(), Is.EqualTo(2.4));
             Assert.That(tool.GetProperty("ImplementAntennaBehindAxle").GetDouble(), Is.EqualTo(-0.35));
             Assert.That(tool.GetProperty("ImplementAntennaOffset").GetDouble(), Is.EqualTo(0.15));
-            Assert.That(tool.GetProperty("HasDedicatedImplementRoll").GetBoolean(), Is.True);
-            Assert.That(tool.GetProperty("ImplementHasDualHeading").GetBoolean(), Is.True);
             Assert.That(tool.GetProperty("MaxWorkingPointErrorM").GetDouble(), Is.EqualTo(1.8));
             Assert.That(tool.GetProperty("MaxArticulationAngleDeg").GetDouble(), Is.EqualTo(48.0));
 
             var gps = cfg.RootElement.GetProperty("Gps");
             Assert.That(gps.GetProperty("ImplementReceiverSource").GetInt32(), Is.EqualTo(3));
             Assert.That(gps.GetProperty("ImplementReceiverPort").GetInt32(), Is.EqualTo(2230));
-            Assert.That(gps.GetProperty("ImplementGpsUpdateRate").GetInt32(), Is.EqualTo(20));
         });
     }
 
@@ -514,7 +507,6 @@ public class DebugDumpJobContentTests
         var svc = Substitute.For<IPassiveImplementSteerService>();
         svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
             Telemetry: default,
-            HasDedicatedImplementRollConfigured: false,
             ReceiverRemoteAddress: null,
             ActiveMode: PassiveSteerGuidanceMode.None,
             UpdateCycleCount: 0,

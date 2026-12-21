@@ -297,11 +297,4 @@ public class ConnectionConfig : SettingsObject
         get => _implementReceiverPort;
         set => Set(ref _implementReceiverPort, value);
     }
-
-    private int _implementGpsUpdateRate = 10;
-    public int ImplementGpsUpdateRate
-    {
-        get => _implementGpsUpdateRate;
-        set => Set(ref _implementGpsUpdateRate, value);
-    }
 }

@@ -232,13 +232,10 @@ public static partial class RemoteServerWiring
             case "tool.implementAntennaBehindAxle": if (D(out var iab)) { tool.ImplementAntennaBehindAxle = iab; store.MarkChanged(); } return;
             case "tool.implementAntennaOffset": if (D(out var iao)) { tool.ImplementAntennaOffset = iao; store.MarkChanged(); } return;
             case "tool.tankRearHitchLength": if (D(out var trh)) { tool.TankRearHitchLength = trh; store.MarkChanged(); } return;
-            case "tool.hasDedicatedImplementRoll": tool.HasDedicatedImplementRoll = B(); store.MarkChanged(); return;
-            case "tool.implementHasDualHeading": tool.ImplementHasDualHeading = B(); store.MarkChanged(); return;
             case "tool.maxWorkingPointErrorM": if (D(out var mwpe)) { tool.MaxWorkingPointErrorM = mwpe; store.MarkChanged(); } return;
             case "tool.maxArticulationAngleDeg": if (D(out var maad)) { tool.MaxArticulationAngleDeg = maad; store.MarkChanged(); } return;
             case "tool.implementReceiverSource": if (I(out var irs) && irs >= 0 && irs <= 3) { con.ImplementReceiverSource = irs; cfg.SaveAppSettings(); } return;
             case "tool.implementReceiverPort": if (I(out var irp) && irp >= 1 && irp <= 65535) { con.ImplementReceiverPort = irp; cfg.SaveAppSettings(); } return;
-            case "tool.implementGpsUpdateRate": if (I(out var igr) && igr >= 1 && igr <= 100) { con.ImplementGpsUpdateRate = igr; cfg.SaveAppSettings(); } return;
             // --- Tram (ConfigStore.Guidance + Tram.TramWidth; saved with the tool profile, #330) ---
             case "tram.passes": if (I(out var tp)) gd.TramPasses = tp; return;
             case "tram.display": gd.TramDisplay = B(); return;

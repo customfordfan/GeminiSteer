@@ -250,7 +250,6 @@ public static class SettingRules
         R<ToolConfig>(nameof(ToolConfig.MaxArticulationAngleDeg), null, "Max articulation angle", 15, 85, SettingUnit.Degree),
         R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverSource), null, "Implement receiver source", 0, 3, whole: true),
         R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverPort), null, "Implement receiver port", 1, 65535, whole: true),
-        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsUpdateRate), null, "Implement GPS update rate", 1, 100, SettingUnit.Hertz, whole: true),
         R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureDistance), null, "Row capture distance", 0.25, 25, SettingUnit.Metre),
         R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureHeadingDegrees), null, "Row capture heading", 5, 85, SettingUnit.Degree),
     };

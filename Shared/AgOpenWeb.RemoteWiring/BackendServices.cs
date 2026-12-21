@@ -164,6 +164,9 @@ public static class BackendServices
         // Elevation log service (#120)
         services.AddSingleton<IElevationLogService, ElevationLogService>();
 
+        // In-app update checker and auto-updater (GeminiSteer / claudesteer GitHub releases).
+        services.AddSingleton<AgOpenWeb.Services.Updates.AppUpdateService>();
+
         // GPS processing pipeline (background-thread orchestration)
         // Singleton: UI commands and the cycle worker must share one intent instance.
         services.AddSingleton<IPipelineIntents, PipelineIntents>();

@@ -696,12 +696,6 @@
             </select>
             <label data-show="implcustomport">UDP port</label>
             <input class="cfg-num" data-key="tool.implementReceiverPort" data-show="implcustomport" type="number" step="1" min="1024" max="65535">
-            <label>Expected rate (Hz)</label>
-            <input class="cfg-num" data-key="tool.implementGpsUpdateRate" type="number" step="1" min="1" max="100">
-            <label>Dedicated roll sensor</label>
-            <button class="cfg-tgl" data-key="tool.hasDedicatedImplementRoll">Off</button>
-            <label>Dual-antenna heading</label>
-            <button class="cfg-tgl" data-key="tool.implementHasDualHeading">Off</button>
           </div>
           <div class="cfg-label">Implement antenna &amp; safety</div>
           <div class="cfg-grid">
@@ -1305,6 +1299,7 @@
     <div class="cfg-label" style="margin-top:10px">Help &amp; Info</div>
     <div class="fo-grid">
       <button class="fo-btn" id="fm-help">Help</button>
+      <button class="fo-btn" id="fm-updates">Check for Updates</button>
       <button class="fo-btn" id="fm-about">About</button>
       <button class="fo-btn" id="fm-bugreport">Bug Report Dump</button>
     </div>
@@ -1661,8 +1656,26 @@
     <button class="fo-btn help-link" data-url="https://docs.agopenweb.org/">Documentation</button>
     <button class="fo-btn help-link" data-url="https://github.com/AgOpenGPS-Official/AgOpenWeb">GitHub Repository</button>
     <button class="fo-btn help-link" data-url="https://github.com/AgOpenGPS-Official/AgOpenWeb/discussions">Discussions / Forum</button>
-    <button class="fo-btn help-link" data-url="https://github.com/AgOpenGPS-Official/AgOpenWeb/releases">Check for Updates</button>
+    <button class="fo-btn" id="help-updates">Check for Updates</button>
     <button class="fo-btn help-link" data-url="https://www.youtube.com/results?search_query=AgOpenGPS">YouTube Tutorials</button>
+  </div>
+  <!-- Check for Updates. -->
+  <div id="updates" class="ln-panel fm-panel">
+    <div class="ln-hdr"><button class="ln-x fm-back" title="Back">←</button><span class="ln-hdr-title">Check for Updates</span><button class="ln-x ln-closex" title="Close">✕</button></div>
+    <div class="ab-version" id="upd-current" style="text-align:left;margin-bottom:8px"></div>
+    <div class="cfg-label">Source repository</div>
+    <div class="ln-seg cfg-seg-full" id="upd-sources">
+      <button class="ln-segbtn active" data-source="both">Both</button>
+      <button class="ln-segbtn" data-source="geministeer">GeminiSteer</button>
+      <button class="ln-segbtn" data-source="claudesteer">ClaudeSteer</button>
+    </div>
+    <button class="cfg-act cfg-actwide" id="upd-check">Check for Updates</button>
+    <div id="upd-progress" class="upd-progress" style="display:none">
+      <div class="upd-prog-track"><div id="upd-prog-fill" class="upd-prog-fill"></div></div>
+      <div id="upd-prog-text" class="sa-hint" style="margin-top:4px"></div>
+    </div>
+    <div id="upd-errors" class="upd-errors" style="display:none"></div>
+    <div id="upd-list" class="upd-list"></div>
   </div>
   <!-- About. -->
   <div id="about" class="ln-panel fm-panel">

@@ -47,6 +47,9 @@ public sealed class RemoteServerHost
     /// The host-loop budget (HostLoopBudgetTests) runs the ticks itself to count their cost.</summary>
     public bool BroadcastLoop { get; set; } = true;
 
+    /// <summary>Optional in-app updater service backing <c>/updates/*</c> endpoints.</summary>
+    public AgOpenWeb.Services.Updates.AppUpdateService? UpdateService { get; set; }
+
     /// <summary>
     /// Broadcast a one-shot alert sound to every connected client. The host never
     /// plays audio itself (it may be a headless box with no speaker); the operator's
@@ -551,6 +554,22 @@ public sealed class RemoteServerHost
                 (AgOpenWeb.Services.BugReport.BugReportAttachments.Refusal.None,
                  AgOpenWeb.Services.BugReport.BugReportAttachments.Remove(path, name)))));
 
+        // In-app updates: check GitHub releases (GeminiSteer / claudesteer) and download/apply
+        // the selected stable or beta release. Applying is gated on holding control (#397).
+        var updater = UpdateService ?? new AgOpenWeb.Services.Updates.AppUpdateService();
+        server.MapGetPrefix("/updates/check/", async source =>
+        {
+            var result = await updater.CheckAsync(source).ConfigureAwait(false);
+            return SimpleWebServer.Response.Text(
+                System.Text.Json.JsonSerializer.Serialize(result, UpdateJsonOptions), "application/json",
+                new[] { ("Cache-Control", "no-store") });
+        });
+        server.MapGet("/updates/status", () =>
+            SimpleWebServer.Response.Text(
+                System.Text.Json.JsonSerializer.Serialize(updater.GetStatus(), UpdateJsonOptions), "application/json",
+                new[] { ("Cache-Control", "no-store") }));
+        server.MapPost("/updates/apply", 4096, req => Task.FromResult(ApplyUpdate(req, authority, updater)));
+
         await server.StartAsync().ConfigureAwait(false);
         _broadcaster.Start(BroadcastLoop);
         _server = server;
@@ -593,6 +612,53 @@ public sealed class RemoteServerHost
             reply = new { refusal = "Busy", files = Array.Empty<object>() };
         }
         return SimpleWebServer.Response.Text(System.Text.Json.JsonSerializer.Serialize(reply), "application/json",
+            new[] { ("Cache-Control", "no-store") });
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions UpdateJsonOptions = new()
+    {
+        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+    };
+
+    // POST /updates/apply?client=: gate on control, parse {sourceId, channel, tagName}, start background update.
+    private static SimpleWebServer.Response ApplyUpdate(
+        SimpleWebServer.PostRequest req,
+        ControlAuthority authority,
+        AgOpenWeb.Services.Updates.AppUpdateService updater)
+    {
+        if (!req.Query.TryGetValue("client", out var clientStr)
+            || !Guid.TryParse(clientStr, out var client)
+            || !authority.HoldsFresh(client))
+        {
+            return new SimpleWebServer.Response(403, "application/json",
+                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"View only: another screen has control.\"}"),
+                new[] { ("Cache-Control", "no-store") });
+        }
+
+        AgOpenWeb.Services.Updates.UpdateApplyRequest? applyReq;
+        try
+        {
+            applyReq = System.Text.Json.JsonSerializer.Deserialize<AgOpenWeb.Services.Updates.UpdateApplyRequest>(req.Body);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return new SimpleWebServer.Response(400, "application/json",
+                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"Invalid update request.\"}"),
+                new[] { ("Cache-Control", "no-store") });
+        }
+
+        if (applyReq is null)
+        {
+            return new SimpleWebServer.Response(400, "application/json",
+                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"Missing update request.\"}"),
+                new[] { ("Cache-Control", "no-store") });
+        }
+
+        var (started, error) = updater.TryStartUpdate(applyReq);
+        int code = started ? 200 : 409;
+        var json = System.Text.Json.JsonSerializer.Serialize(new { started, error });
+        return new SimpleWebServer.Response(code, "application/json",
+            System.Text.Encoding.UTF8.GetBytes(json),
             new[] { ("Cache-Control", "no-store") });
     }
 

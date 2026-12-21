@@ -123,8 +123,7 @@ public class Phase8aSupervisorAndReceiverTests
         {
             Connections =
             {
-                ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port,
-                ImplementGpsUpdateRate = 50
+                ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port
             },
             Ahrs =
             {
@@ -226,8 +225,7 @@ public class Phase8aSupervisorAndReceiverTests
             Connections =
             {
                 ImplementReceiverSource = (int)ImplementReceiverSourceMode.CustomUdpPort,
-                ImplementReceiverPort = freePort,
-                ImplementGpsUpdateRate = 10
+                ImplementReceiverPort = freePort
             }
         };
 
@@ -357,7 +355,6 @@ public class Phase8aSupervisorAndReceiverTests
     {
         var store = new ConfigurationStore();
         ConfigureTrailingRig(store);
-        store.Tool.HasDedicatedImplementRoll = false;
         store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
 
         var cfgService = CreateInMemoryConfigService(store);
@@ -468,7 +465,6 @@ public class Phase8aSupervisorAndReceiverTests
 
         // 3) Trailing with active GPS2 receiver: seed estimator in free-drive, then engage + safety stops
         harness.Store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
-        harness.Store.Tool.HasDedicatedImplementRoll = true;
         harness.Pipeline.SetAutoSteerEngaged(false);
 
         double nPos = 25.0;
@@ -558,7 +554,6 @@ public class Phase8aSupervisorAndReceiverTests
     {
         var store = new ConfigurationStore();
         ConfigureTrailingRig(store);
-        store.Tool.HasDedicatedImplementRoll = true;
         store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Gps2Port;
 
         var cfgService = CreateInMemoryConfigService(store);
@@ -908,6 +903,83 @@ public class Phase8aSupervisorAndReceiverTests
             var (tAntE, tAntN) = ImplementJointGeometry.ProjectTractorAxleToAntenna(cfg, axleE, axleN, headingRad, rollRad);
             return StepTractor(tAntE, tAntN, speedMs, headingDeg, rollDeg, rollValid: true, fixQuality: 4, epochMs: epochMs);
         }
+    }
+
+    [Test]
+    public void SimulatorMode_TrailingWithDisabledReceiver_SynthesizesRtkImplementFix()
+    {
+        var store = new ConfigurationStore();
+        ConfigureTrailingRig(store);
+        store.Connections.ImplementReceiverSource = (int)ImplementReceiverSourceMode.Disabled;
+
+        using var rx = new ImplementReceiverService(store);
+        var autoSteer = Substitute.For<IAutoSteerService>();
+        var fieldService = Substitute.For<IFieldService>();
+        using var supervisor = new PassiveImplementSteerService(
+            store,
+            CreateInMemoryConfigService(store),
+            fieldService,
+            rx,
+            autoSteer);
+
+        supervisor.SetTerrainSurface(new UniformSlopeSurface(slopeAngleDeg: 5.0, fallDirectionDeg: 90.0));
+
+        var plane = new LocalPlane(new Wgs84(40.0, -95.0), new SharedFieldProperties());
+        long baseEpoch = 1_750_000_000_000L;
+        for (int i = 0; i < 6; i++)
+        {
+            long epochMs = baseEpoch + i * 100L;
+            double northing = i * 0.3;
+            var wgs = plane.ConvertGeoCoordToWgs84(new GeoCoord(northing, 0.0));
+            var pos = new Position
+            {
+                Latitude = wgs.Latitude,
+                Longitude = wgs.Longitude,
+                Altitude = 300.0,
+                Easting = 0.0,
+                Northing = northing,
+                Heading = 0.0,
+                Speed = 3.0
+            };
+            var simData = new GpsData
+            {
+                CurrentPosition = pos,
+                FixQuality = 4,
+                SatellitesInUse = 12,
+                Hdop = 0.7,
+                HasDualHeading = true,
+                ImuHeading = 0.0,
+                ImuRoll = 5.0,
+                ImuValid = true,
+                SentenceType = GpsSentenceType.Simulator,
+                UtcEpochMs = epochMs,
+                Timestamp = DateTime.UtcNow
+            };
+
+            supervisor.UpdateCycle(
+                simData,
+                pos,
+                plane,
+                antennaE: 0.0,
+                antennaN: northing,
+                headingRad: 0.0,
+                filteredTractorRollDeg: 5.0,
+                driftE: 0.0,
+                driftN: 0.0,
+                isReverse: false,
+                autoSteerEngaged: true,
+                isInYouTurn: false);
+        }
+
+        var telemetry = supervisor.GetTelemetrySnapshot();
+        Assert.That(telemetry.ReceiverConnected, Is.True);
+        Assert.That(telemetry.ImplementFixQuality, Is.EqualTo(4));
+        Assert.That(telemetry.EstimatorValid, Is.True);
+        Assert.That(telemetry.LastDisengageReason, Is.Empty);
+
+        var snap = supervisor.CurrentEstimatorSnapshot;
+        Assert.That(snap.IsValid, Is.True);
+        Assert.That(snap.TongueLengthResidualM, Is.LessThan(0.05));
     }
 
     private sealed class TestVehicleProfileService : VehicleProfileService

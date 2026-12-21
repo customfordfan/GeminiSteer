@@ -118,7 +118,7 @@ public sealed class ImplementReceiverService : IImplementReceiverService, IDispo
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _logger = logger ?? NullLogger<ImplementReceiverService>.Instance;
-        Sentences = new GpsSentenceMonitor(() => _configStore.Connections.ImplementGpsUpdateRate);
+        Sentences = new GpsSentenceMonitor();
         _configStore.Connections.PropertyChanged += OnConnectionConfigChanged;
     }
 

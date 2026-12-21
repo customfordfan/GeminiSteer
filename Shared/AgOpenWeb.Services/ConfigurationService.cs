@@ -632,7 +632,6 @@ public class ConfigurationService(
         store.Connections.IsMachineConfigured = settings.IsMachineConfigured;
         store.Connections.ImplementReceiverSource = settings.ImplementReceiverSource;
         store.Connections.ImplementReceiverPort = settings.ImplementReceiverPort;
-        store.Connections.ImplementGpsUpdateRate = settings.ImplementGpsUpdateRate;
 
         // Hotkey bindings
         if (settings.HotkeyBindings.Count > 0)
@@ -712,7 +711,6 @@ public class ConfigurationService(
         settings.IsMachineConfigured = store.Connections.IsMachineConfigured;
         settings.ImplementReceiverSource = store.Connections.ImplementReceiverSource;
         settings.ImplementReceiverPort = store.Connections.ImplementReceiverPort;
-        settings.ImplementGpsUpdateRate = store.Connections.ImplementGpsUpdateRate;
 
         // Simulator config — only the Enabled preference (position is state).
         settings.SimulatorEnabled = store.Simulator.Enabled;

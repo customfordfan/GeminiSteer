@@ -137,7 +137,6 @@ public class Phase9cRecordedPathIntegrationTests
             {
                 FieldsDirectory = Path.Combine(TempRoot, "Fields"),
                 ImplementReceiverSource = (int)receiverSource,
-                ImplementGpsUpdateRate = rateHz,
                 GpsUpdateRate = rateHz
             });
             settingsSvc.GetSettingsFilePath().Returns(Path.Combine(TempRoot, "appsettings.json"));
@@ -230,7 +229,6 @@ public class Phase9cRecordedPathIntegrationTests
 
             store.Connections.IsDualGps = true;
             store.Connections.GpsUpdateRate = rateHz;
-            store.Connections.ImplementGpsUpdateRate = rateHz;
             store.Connections.ImplementReceiverSource = (int)receiverSource;
             store.Connections.MinFixQuality = 4;
 
@@ -240,7 +238,6 @@ public class Phase9cRecordedPathIntegrationTests
             store.Tool.Overlap = 0.0;
             store.Tool.Offset = 0.0;
             store.Tool.IsPassiveSteerEnabled = passiveSteerEnabled;
-            store.Tool.HasDedicatedImplementRoll = dedicatedImplementRoll;
             store.Tool.ImplementAntennaHeight = 2.00;
             store.Tool.ImplementAntennaBehindAxle = 0.0;
             store.Tool.ImplementAntennaOffset = 0.0;
