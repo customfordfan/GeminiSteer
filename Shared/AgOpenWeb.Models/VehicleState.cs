@@ -49,11 +49,8 @@ public struct VehicleState
     /// <summary>Age of differential corrections in seconds</summary>
     public double DifferentialAge;
 
-    /// <summary>UTC time of day in milliseconds (0 to 86,399,999), or -1 if not available</summary>
+    /// <summary>UTC time of day in milliseconds from NMEA fix timestamp (-1 if unavailable)</summary>
     public int UtcTimeOfDayMs;
-
-    /// <summary>UTC timestamp in epoch milliseconds</summary>
-    public long UtcEpochMs;
 
     // ═══════════════════════════════════════════════════════════════════════
     // IMU Data (updated by NMEA parser if available)
@@ -67,6 +64,12 @@ public struct VehicleState
     /// steer module's IMU (PGN 253) or an external IMU (PGN 211), as in AgOpenGPS (#353).
     /// </summary>
     public bool RollValid;
+
+    /// <summary>
+    /// <see cref="Roll"/> as the sentence sent it, before Invert roll and Roll zero (fork only): Zero Roll takes the zero
+    /// from it, so a roll calibrated with the settings before a change is never added to the zero again.
+    /// </summary>
+    public double RollSent;
 
     /// <summary>Pitch angle in degrees (positive = nose up)</summary>
     public double Pitch;
@@ -292,7 +295,6 @@ public struct VehicleState
     public void MarkParseStart()
     {
         ParseStartTicks = Stopwatch.GetTimestamp();
-        UtcTimeOfDayMs = -1;
     }
 
     /// <summary>

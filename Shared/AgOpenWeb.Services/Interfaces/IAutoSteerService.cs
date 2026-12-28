@@ -4,6 +4,7 @@
 
 using System;
 using AgOpenWeb.Models;
+using AgOpenWeb.Services.AutoSteer;
 
 namespace AgOpenWeb.Services.Interfaces;
 
@@ -101,9 +102,15 @@ public interface IAutoSteerService
     /// Process simulated position data (bypass NMEA parsing).
     /// Used by simulator which already has parsed GPS data.
     /// </summary>
+    /// <param name="measuredBy">Fork: the place is where the receiver puts the tractor, so Smart WAS may judge its path
+    /// on it: false for a fix the fix checks turned down for its quality, HDOP or satellites (the cycle goes on with it),
+    /// for one the RTK hold moves and for the first after the Offset Fix changed; true for one turned down only for its
+    /// corrections' age (<c>GpsFixQualityValidator.TurnedDownOnlyForCorrectionsAge</c>).</param>
+    /// <param name="poorFix">Fork: not measured by because the fix itself was turned down, which Smart WAS says apart
+    /// (its readings left out for the GPS fix).</param>
     void ProcessSimulatedPosition(double latitude, double longitude, double altitude,
         double headingDegrees, double speedMps, int fixQuality, int satellites, double hdop,
-        double easting, double northing);
+        double easting, double northing, bool measuredBy, bool poorFix = false);
 
     /// <summary>
     /// Send PGN 100 (corrected position) to the module subnet and to AgIO's loopback
@@ -120,6 +127,14 @@ public interface IAutoSteerService
     void SendLoopbackPgns(bool hasActiveField);
 
     /// <summary>
+    /// A field opened or closed (the GPS pipeline's flag). The control loop sends PGN 229 to the
+    /// modules only while a field is open, as AgOpenGPS sends it only with a job started, and one with
+    /// every section off when it closes: the ISOBUS task controller takes the first 229 for a field
+    /// opened and switches section control on (#1164). Any thread.
+    /// </summary>
+    void SetFieldOpen(bool open);
+
+    /// <summary>
     /// Send PGN 214, the fix as the receiver (or the simulator) gave it: to AgIO's GPS
     /// loopback port when <paramref name="toLoopback"/>, as AgIO does after parsing each
     /// sentence (GPS_Out needs it, #364), and to the ISOBUS task controller while one is heard,
@@ -132,6 +147,13 @@ public interface IAutoSteerService
     /// Used so chart data reflects the actual steering behavior.
     /// </summary>
     void UpdateGuidanceResults(double steerAngle, double crossTrackError);
+
+    /// <summary>
+    /// The implement's own steer angle in work to add to the guidance's (fork only; <c>SteerTrimService</c>, on the host
+    /// loop, 10 Hz): added in <see cref="UpdateGuidanceResults"/> while AutoSteer is on and driving forward, the sum held
+    /// to the vehicle's Max Steer Angle. 0 adds nothing. One field, read on the GPS cycle's thread.
+    /// </summary>
+    void SetSteerTrim(double degrees);
 
     /// <summary>
     /// Build and send PGN 254 + PGN 239 from the current vehicle state.
@@ -152,8 +174,15 @@ public interface IAutoSteerService
     void Disengage();
 
     /// <summary>Stop steering this cycle without disengaging: PGN 254 status 0 while
-    /// reversing with Steer in reverse off, or while a direction change is unclear (#125).</summary>
-    void SetSteerPaused(bool paused);
+    /// reversing with Steer in reverse off, or while a direction change is unclear (#125).
+    /// <see cref="SteerPause.None"/> steers again. Called by the GPS cycle's thread.</summary>
+    void SetSteerPaused(SteerPause why);
+
+    /// <summary>Why the steering was last paused, if within
+    /// <see cref="ModuleSteeringStop.PauseAnswerSeconds"/>; else <see cref="SteerPause.None"/>.
+    /// A steer module that stops steering then is answering the pause (its switch set to Button
+    /// or None takes status 0 for the screen's button). Read from the host loop. Fork only.</summary>
+    SteerPause RecentSteerPause { get; }
 
     /// <summary>The internal simulator is the GPS source and may not steer the module: PGN 254
     /// status stays 0, engaged or not, so a simulated drive does not move the real steering
@@ -253,7 +282,7 @@ public interface IAutoSteerService
     /// <summary>
     /// How fast the implement's left and right tips go, m/s, for PGN 229's bytes 13 and 14 (Lspeed, Rspeed), which a
     /// rate controller's turn compensation reads. Called by the host control loop on every tick, after section control
-    /// ran (<c>ToolTipSpeeds</c>).
+    /// ran (fork only; <c>ToolTipSpeeds</c>).
     /// </summary>
     void SetToolTipSpeeds(double leftMps, double rightMps);
 
@@ -273,6 +302,17 @@ public interface IAutoSteerService
     /// with the module unplugged the last reading stays, and a zero taken from it is wrong.
     /// </summary>
     DateTime LastSteerDataUtc => DateTime.MinValue;
+
+    /// <summary>
+    /// <see cref="LastSteerData"/> and <see cref="LastSteerDataUtc"/> read as one: the PGN 253 and the time it
+    /// came, also as <see cref="System.Diagnostics.Stopwatch.GetTimestamp"/> when it came off its socket
+    /// (<c>ReceivedTicks</c>, <see cref="long.MinValue"/> before the first). The steer wizard's left / right check
+    /// counts each PGN 253 once by its time (fork): the two read one after the other could pair one reading's PWM
+    /// with the next one's time. It judges a reading's age by <c>ReceivedTicks</c>, which never goes back: by the
+    /// time of day, a clock set back made an old reading look just come (Sourcery on fork #652). No default made
+    /// of the two (Sourcery on fork #652): an implementation gives them as one, from what it wrote as one.
+    /// </summary>
+    (SteerModuleData Data, DateTime Utc, long ReceivedTicks) LastSteerReading { get; }
 
     /// <summary>
     /// Latest sensor data from module (PGN 250).
@@ -312,6 +352,24 @@ public readonly struct VehicleStateSnapshot
     public double DifferentialAge { get; init; }
 
     public double Roll { get; init; }
+    /// <summary>Fork: whether <see cref="Roll"/> was read (the last fix's sentence, published within a second, or a fresh
+    /// IMU reading carried one): 0 with none read is no roll (<c>GpsData.RollRead</c>).</summary>
+    public bool RollRead { get; init; }
+    /// <summary>Fork: <see cref="Roll"/> as the receiver or the IMU sent it, before <i>Invert roll</i> and the roll zero
+    /// (<c>GpsData.RollSent</c>); NaN when none was read. Beside <see cref="Roll"/> it says which settings the
+    /// roll was calibrated with: the steer wizard's Roll step takes a roll only when they are the ones in force (Sourcery on
+    /// fork #674: a state made before a change and handed over after it).</summary>
+    public double RollSent { get; init; }
+    /// <summary>Fork: how old <see cref="Roll"/> was when the snapshot was made, in ms (the sentence's own: since its fix was
+    /// published; an IMU's: since it was measured; 0 with none read), so a subscriber ages a roll from when it came, not
+    /// from when the snapshot was handed over (the Roll step; Sourcery's twenty-first review on fork #674: a snapshot made
+    /// with the GPS silent carries a roll up to a second old).</summary>
+    public long RollAgeMs { get; init; }
+    /// <summary>Fork: the order the AutoSteer service made its snapshots in, from 1 (0: not numbered, a test's own). They
+    /// are made on the GPS thread and on the PGN 253 receive threads, so one made first can be handed over after a later
+    /// one: a subscriber that keeps the last one compares this (the Roll step; Sourcery on fork #674). Numbered and read
+    /// in one step, so a higher number read the state later.</summary>
+    public long Number { get; init; }
     public double Pitch { get; init; }
     public double YawRate { get; init; }
 

@@ -78,8 +78,34 @@ function syncDualHeadingWarning(s) {
 }
 // GPS data lost: the host's debounced flag (it has already switched autosteer and the
 // sections off); the panel clears as soon as data flows again, module or simulator.
+// A link to the modules as the operator would say it: "cable (Ethernet 2)", "Wi-Fi (Wi-Fi)".
+const LINK_CABLE = 1, LINK_WIFI = 2;
+function linkWords(name, kind) {
+  return kind === LINK_CABLE ? tr('cable ({name})', { name }) : kind === LINK_WIFI ? tr('Wi-Fi ({name})', { name }) : name;
+}
+// Cable and Wi-Fi: the fix is the Wi-Fi, never the cable. Module data needs the cable: on the Wi-Fi alone
+// it comes late and in bursts (1.5 s, 8 at a time, half lost on the tester's router), and with one link
+// left there is nothing to detect, so unplugging the cable would leave the app guiding on it unwarned.
+function twoLinksCableAndWiFi(l) {
+  return (l.kindA | l.kindB) === (LINK_CABLE | LINK_WIFI);
+}
+function twoLinksWho(l) {
+  return tr('{ip} is heard by {a} and by {b}.', { ip: l.module, a: linkWords(l.linkA, l.kindA), b: linkWords(l.linkB, l.kindB) });
+}
 function syncGpsLost(s) {
-  document.getElementById('gpslost').classList.toggle('show', !!s.gpsLost);
+  // A module on two network links: the host uses nothing from it and holds AutoSteer and the
+  // sections off until one link is disconnected; this explains the GPS lost, so it takes its place.
+  const two = !!s.onTwoLinks;
+  document.getElementById('twolinks').classList.toggle('show', two);
+  if (two) {
+    const now = (s.secondLinks || []).filter(l => l.now);
+    document.getElementById('twolinks-who').textContent = now.map(twoLinksWho).join(' ');
+    const cableAndWiFi = now.length > 0 && now.every(twoLinksCableAndWiFi);
+    document.getElementById('twolinks-fix').textContent = cableAndWiFi
+      ? tr('Turn the Wi-Fi off (or take the tablet off that network) and keep the cable.')
+      : tr('Disconnect one of the two.');
+  }
+  document.getElementById('gpslost').classList.toggle('show', !!s.gpsLost && !two);
 }
 let toastMsg = '';
 function showToast(msg, ms = 4000) {
@@ -113,6 +139,8 @@ const Sounds = (() => {
     'SectionOff', // 9 SectionOff
     'Headland',   // 10 Headland
     'Alarm10',    // 11 YouTurnApproach
+    'Alarm10',    // 12 SprayerAlarm
+    'Alarm10',    // 13 GoAroundSlowDown
   ];
   const cache = new Map();   // name -> HTMLAudioElement (fallback path)
   let unlocked = false;
@@ -169,10 +197,8 @@ const Sounds = (() => {
     window.removeEventListener('pointerdown', unlock, true);
     window.removeEventListener('keydown', unlock, true);
   }
-  // Heard on the way down (capture), before any handler can stop the event: the AutoSteer,
-  // section and U-turn buttons (rnRoot), the menus and the host prompt stop pointerdown so the
-  // map does not pan, so a first tap there never reached the window, and the alerts stayed
-  // silent until the map itself was tapped or a key pressed.
+  // Heard on the way down (capture): a button that stops its event (a web card's ＋, the web cards' nav button) kept
+  // the first tap from reaching the window, and the first alert after it was silent (Sourcery on fork #42).
   window.addEventListener('pointerdown', unlock, { capture: true, passive: true });
   window.addEventListener('keydown', unlock, true);
 
@@ -313,10 +339,11 @@ function glInfo() {
     maxTexture: gl.getParameter(gl.MAX_TEXTURE_SIZE),
   };
 }
-// Whether this browser draws the map on the CPU: CanvasKit with no WebGL context, or a renderer
-// that is a CPU (the same names as ClientDiagnostics.Software on the host). Asked once. Such a
-// screen keeps the painted area's bilinear edge (map-layers.js, drawCoverageSharpSk): a shader
-// over every painted pixel is nothing on a GPU and costs a CPU frames.
+// Whether this browser draws the map on the CPU: CanvasKit with no WebGL context, or a renderer that is a CPU (the
+// same names as ClientDiagnostics.Software on the host). Asked once. Such a screen keeps the painted area a
+// plain colour (map-layers.js): a texture is two more lookups for every pixel, nothing on a GPU, a fifth of the frame
+// rate on SwiftShader with the painted area filling the screen; and keeps its bilinear edge (drawCoverageSharpSk): a
+// shader over every painted pixel is nothing on a GPU and costs a CPU frames.
 let _drawnByCpu;
 function drawnByCpu() {
   if (_drawnByCpu !== undefined) return _drawnByCpu;

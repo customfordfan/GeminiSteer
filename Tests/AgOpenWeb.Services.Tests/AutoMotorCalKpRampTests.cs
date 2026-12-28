@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 AgOpenWeb Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AgOpenWeb.Models;
@@ -89,6 +90,47 @@ public class AutoMotorCalKpRampTests
     }
 
     [Test]
+    public async Task MotorCal_EveryReadingOfTheRampIsKeptInTheCalibrationHistory()
+    {
+        // Sourcery on fork #422: only the gain reached and the last reading were kept.
+        var step = CreateStep(kp => kp < 40 ? ModuleAt(angleDeg: 0.0, pwm: (byte)(kp / 2)) : ModuleAt(angleDeg: 2.0, pwm: 25));
+
+        await step.RunKpRampAsync();
+
+        var r = _store.Calibrations.Latest(AgOpenWeb.Models.Calibration.CalibrationKinds.MotorTest)!;
+        var ramp = r.Tables["ramp"];
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Get("minPwmFound"), Is.EqualTo(25));
+            Assert.That(ramp.Columns, Is.EqualTo(new[] { "pass", "kp", "movedDeg", "modulePwm" }));
+            // Sourcery on fork #492: one row at each gain tried, in order, not only the first and the last.
+            Assert.That(ramp.Rows.Select(row => row[1]), Is.EqualTo(new double[] { 5, 10, 15, 20, 25, 30, 35, 40 }),
+                "a reading at every gain from 5 up to the gain the wheels moved at, in steps of 5");
+            Assert.That(ramp.Rows.Select(row => row[0]), Has.All.EqualTo(0), "one pass, Invert Motor not flipped");
+            Assert.That(ramp.Rows.Select(row => row[2]), Is.EqualTo(new double[] { 0, 0, 0, 0, 0, 0, 0, 2.0 }), "the wheels' move");
+            Assert.That(ramp.Rows.Select(row => row[3]), Is.EqualTo(new double[] { 2, 5, 7, 10, 12, 15, 17, 25 }),
+                "the module's PWM at each gain");
+        });
+    }
+
+    [Test]
+    public async Task MotorCal_Result_GoesToTheLog()
+    {
+        // A bug report holds the log and no screenshot of the result: what the page says must be in it.
+        var log = new System.Collections.Generic.List<string>();
+        var step = CreateStep(kp => kp < 40 ? ModuleAt(angleDeg: 0.0, pwm: (byte)(kp / 2)) : ModuleAt(angleDeg: 2.0, pwm: 25));
+        step.Log = log.Add;
+
+        await step.RunKpRampAsync();
+
+        Assert.That(log, Is.EqualTo(new[]
+        {
+            "Auto Motor Calibration: Motor direction: Normal",
+            "Auto Motor Calibration: Minimum PWM: 25",
+        }));
+    }
+
+    [Test]
     public async Task MotorCal_WrongDirectionFirstTry_FlipsInvertAndSucceeds()
     {
         // First-pass simulator: motor turns the wrong way at Kp>=40.
@@ -157,7 +199,8 @@ public class AutoMotorCalKpRampTests
 
         Assert.That(step.DetectedMinPwm, Is.EqualTo(170));
         Assert.That(_store.AutoSteer.MinPwm, Is.EqualTo(25), "a stalled reading is not the setting");
-        Assert.That(step.PhaseResult, Does.Contain("Not saved"));
+        Assert.That(step.PhaseResult, Does.Contain("\n⚠ Not saved"));
+        Assert.That(step.PhaseResult, Does.Contain("relief valve set too low"), "a hydraulic block stalled by its relief valve reads the same");
         Assert.That(step.PhaseResult, Does.Contain("Minimum PWM stays 25."), "the operator's own value, not the one the ramp ran on");
         Assert.That(step.PhaseResult, Does.Contain("run it at walking pace"));
     }
@@ -219,6 +262,48 @@ public class AutoMotorCalKpRampTests
 
         Assert.That(lowestMinPwmSeen(), Is.EqualTo(2));
         Assert.That(step.DetectedMinPwm, Is.InRange(26, 30));
+    }
+
+    [TestCase(0.0, true)]
+    [TestCase(0.9, true)]
+    [TestCase(1.2, false)]
+    [TestCase(4.0, false)]
+    public async Task MotorCal_AReadingTakenStandingStill_SaysToRunItAgainAtWalkingPace(double kmh, bool hint)
+    {
+        // Sourcery on fork #286: standing still the tyres hold the wheels (57 standing, 48 at walking pace on a tester's
+        // tractor, 18 Nov 2026), and a reading under the stall share was saved with nothing said about it.
+        _store.AutoSteer.MaxPwm = 200;
+        _store.AutoSteer.MinPwm = 30;
+        var step = StepOnSteering(breakawayPwm: 57, out _);
+        SetActive(step, true);
+        _autoSteer.StateUpdated += Raise.Event<System.EventHandler<VehicleStateSnapshot>>(_autoSteer,
+            new VehicleStateSnapshot { Speed = kmh / 3.6 });
+
+        await step.RunKpRampAsync();
+        SetActive(step, false);
+
+        var r = _store.Calibrations.Latest(AgOpenWeb.Models.Calibration.CalibrationKinds.MotorTest)!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.PhaseResult, Does.Not.Contain("Not saved"));
+            Assert.That(_store.AutoSteer.MinPwm, Is.EqualTo(step.DetectedMinPwm), "the reading is saved either way");
+            Assert.That(step.PhaseResult.Contains("Read standing still", System.StringComparison.Ordinal), Is.EqualTo(hint), step.PhaseResult);
+            Assert.That(r.Get("speedKmh"), Is.EqualTo(kmh).Within(1e-9), "the speed it was read at is kept with the reading");
+        });
+    }
+
+    [Test]
+    public async Task MotorCal_WithNoSpeedKnown_SaysNothingAboutIt()
+    {
+        _store.AutoSteer.MaxPwm = 200;
+        _store.AutoSteer.MinPwm = 30;
+        var step = StepOnSteering(breakawayPwm: 57, out _);
+        SetActive(step, true);
+
+        await step.RunKpRampAsync();
+
+        Assert.That(step.PhaseResult, Does.Not.Contain("standing still"));
+        Assert.That(_store.Calibrations.Latest(AgOpenWeb.Models.Calibration.CalibrationKinds.MotorTest)!.Get("speedKmh"), Is.Null);
     }
 
     [TestCase(57, 105, false)]
@@ -366,5 +451,23 @@ public class AutoMotorCalKpRampTests
         Assert.That(step.Phase, Is.EqualTo(CalibrationPhase.RampResult));
         Assert.That(_store.AutoSteer.ProportionalGain, Is.EqualTo(1),
             "Runaway abort still restores originalKp");
+    }
+
+    [Test]
+    public async Task MotorCal_reading_is_kept_in_the_calibration_history()
+    {
+        _store.AutoSteer.ProportionalGain = 12;
+        _store.AutoSteer.MinPwm = 10;
+        var step = CreateStep(kp => kp < 40 ? ModuleAt(0.0, 0) : ModuleAt(2.0, 29));
+
+        await step.RunKpRampAsync();
+
+        var r = _store.Calibrations.Latest(AgOpenWeb.Models.Calibration.CalibrationKinds.MotorTest)!;
+        Assert.That(r.Outcome, Is.EqualTo(AgOpenWeb.Models.Calibration.CalibrationOutcomes.Set));
+        Assert.That(r.Get("modulePwm"), Is.EqualTo(29));
+        Assert.That(r.Get("minPwmBefore"), Is.EqualTo(10));
+        Assert.That(r.Get("kpBefore"), Is.EqualTo(12));
+        Assert.That(r.Get("kpReached"), Is.GreaterThanOrEqualTo(40));
+        Assert.That(r.Get("invertMotor"), Is.EqualTo(0));
     }
 }

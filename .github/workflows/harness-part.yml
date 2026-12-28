@@ -1,0 +1,186 @@
+name: Harness Round in parts
+
+# The harness round of pr-harness.yml (both sides, official develop and this branch merged into it), a few harnesses at
+# a time, so the computer time is spread over days. Only for this fork's own look at the comparison: it may read only
+# (no token here can write), signs and pushes no report and opens no pull request.
+#
+# A push of .github/harness-part.json to the branch below starts it:
+#   { "head": "<our commit>", "base": "<official develop's commit>",
+#     "runs": { "<harness>": [ { "side": "fix", "only": "" }, { "side": "base", "only": "" } ] } }
+# The reports are the run's artifacts, named by side; Tools/harness-round/round.py compares them.
+
+on:
+  push:
+    branches: [claude/project-thread-8jnvsk]
+    paths: [.github/harness-part.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harness-part-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      head: ${{ steps.p.outputs.head }}
+      base: ${{ steps.p.outputs.base }}
+      runs: ${{ steps.p.outputs.runs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          f=.github/harness-part.json
+          for k in head base; do
+            v=$(jq -r ".$k" "$f"); [[ "$v" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::$k is not a commit id"; exit 1; }
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+          done
+          echo "runs=$(jq -c .runs "$f")" >> "$GITHUB_OUTPUT"
+
+  dump-replay:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['dump-replay'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['dump-replay'] }}
+    uses: ./.github/workflows/dump-replay-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+      only: ${{ matrix.only }}
+
+  field:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['field'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['field'] }}
+    uses: ./.github/workflows/field-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  gps-ntrip:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['gps-ntrip'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['gps-ntrip'] }}
+    uses: ./.github/workflows/gps-ntrip-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  isobus:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['isobus'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['isobus'] }}
+    uses: ./.github/workflows/isobus-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  job:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['job'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['job'] }}
+    uses: ./.github/workflows/job-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+      only: ${{ matrix.only }}
+
+  machine-module:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['machine-module'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['machine-module'] }}
+    uses: ./.github/workflows/machine-module-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  steer-wizard:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['steer-wizard'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['steer-wizard'] }}
+    uses: ./.github/workflows/steer-wizard-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  update:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['update'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['update'] }}
+    uses: ./.github/workflows/update-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  vehicle-tool:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['vehicle-tool'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['vehicle-tool'] }}
+    uses: ./.github/workflows/vehicle-tool-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+      only: ${{ matrix.only }}
+
+  web-client:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['web-client'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['web-client'] }}
+    uses: ./.github/workflows/web-client-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}
+
+  working-day:
+    needs: plan
+    if: ${{ fromJSON(needs.plan.outputs.runs)['working-day'] != null }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.runs)['working-day'] }}
+    uses: ./.github/workflows/working-day-scenarios.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      base: ${{ needs.plan.outputs.base }}
+      side: ${{ matrix.side }}

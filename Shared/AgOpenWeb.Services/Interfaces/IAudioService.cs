@@ -22,7 +22,13 @@ public enum SoundEffect
     Headland,
     /// <summary>Approaching a U-turn, 18–20 m out (AgOpenGPS sndBoundaryAlarm, gated on
     /// the U-turn sound setting) (#110).</summary>
-    YouTurnApproach
+    YouTurnApproach,
+    /// <summary>A sprayer alarm came on: pressure out of range or the flow not what the
+    /// open nozzles should spray (SprayerService).</summary>
+    SprayerAlarm,
+    /// <summary>A bend round a Go around obstacle, or a U-turn, ahead and the tractor too fast for it
+    /// (<c>GoAroundSpeedWarning</c>, <c>UTurnSpeedWarning</c>; fork only).</summary>
+    GoAroundSlowDown
 }
 
 /// <summary>

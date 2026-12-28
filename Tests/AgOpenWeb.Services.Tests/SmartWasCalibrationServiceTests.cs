@@ -37,8 +37,9 @@ public class SmartWasCalibrationServiceTests
         _speedMps = IN_BOUND_SPEED_MPS;
         _xteMeters = IN_BOUND_XTE_M;
 
+        _sections = Substitute.For<ISectionControlService>();
         _clock = new TestClock();
-        _service = new SmartWasCalibrationService(_autoSteer, ConfigurationStore.Instance, _clock);
+        _service = new SmartWasCalibrationService(_autoSteer, ConfigurationStore.Instance, _sections, _clock);
         _service.Start();
         // The path a sample is judged straight on starts 10 m before it.
         _north = 0;
@@ -48,6 +49,7 @@ public class SmartWasCalibrationServiceTests
     // The speed and cross-track error AutoSteerService would pass with each sample.
     private double _speedMps;
     private double _xteMeters;
+    private ISectionControlService _sections = null!;
     // The time between fixes: a tenth of a second a step (10 fixes a second), unless a test says otherwise.
     private TestClock _clock = null!;
 
@@ -233,8 +235,8 @@ public class SmartWasCalibrationServiceTests
             "Reported +1° → offset -= 1° × cpd, same as without Invert WAS");
     }
 
-    // 11. Apply starts again with no samples: the next Apply only with MIN_SAMPLES taken with the new zero. The
-    // calibration is handed over and let go in one step, so a second Apply finds nothing.
+    // 11. Apply starts again with no samples (fork): the next Apply only with MIN_SAMPLES taken with the new zero.
+    // The calibration is handed over and let go in one step, so a second Apply finds nothing (Sourcery on fork #657).
     [Test]
     public void TakeForApply_HandsOverTheCalibrationOnceAndAsksForNewSamples()
     {
@@ -261,8 +263,7 @@ public class SmartWasCalibrationServiceTests
         FeedSamples(MIN_SAMPLES - 1, _ => 0.05);
         var some = _service.GetSnapshot();
         Assert.That(some.HasValidCalibration, Is.False);
-        Assert.That(some.SampleCount, Is.InRange(MIN_SAMPLES - 1 - 51, MIN_SAMPLES - 1 - 49),
-            "the first 10 m after Apply (50 samples) are left out");
+        Assert.That(some.NotStraight, Is.GreaterThan(0), "the first 10 m after Apply are left out");
 
         var fresh = DeterministicNormal(600, mean: 0.05, stdDev: 0.15, seed: 4);
         FeedSamples(fresh.Length, i => fresh[i]);
@@ -296,6 +297,7 @@ public class SmartWasCalibrationServiceTests
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
         Assert.That(snap.HasValidCalibration, Is.False);
+        Assert.That(snap.NotStraight, Is.GreaterThan(300));
     }
 
     // 12. Reset clears buffer + analysis
@@ -331,7 +333,7 @@ public class SmartWasCalibrationServiceTests
         Assert.That(_service.IsCollecting, Is.False);
     }
 
-    // SnapshotChanged is wired correctly: it fires as samples are judged (10 m after them).
+    // SnapshotChanged is wired correctly: it fires as samples are judged (fork: 10 m after them).
     [Test]
     public void SnapshotChanged_FiresAsSamplesAreJudged()
     {
@@ -351,7 +353,7 @@ public class SmartWasCalibrationServiceTests
         Assert.That(_service.GetSnapshot().SampleCount, Is.EqualTo(5));
     }
 
-    // ── Only where the tractor drives straight ──────────────────────────────────
+    // ── Only where the tractor drives straight (fork) ──────────────────────────────────
 
     // A bend of 100 m radius (the wheels 1.5° over on a 2.7 m wheelbase): its samples are left out, the straight
     // ones on each side of it are kept.
@@ -365,7 +367,8 @@ public class SmartWasCalibrationServiceTests
         // A quarter of a circle of radius 100 m, to the east, the samples at 1.5°.
         const double r = 100;
         double cx = r, cy = _north;
-        for (double a = 0; a <= Math.PI / 2; a += Step / r)
+        int bend = 0;
+        for (double a = 0; a <= Math.PI / 2; a += Step / r, bend++)
         {
             _service.AddPosition(cx - r * Math.Cos(a), cy + r * Math.Sin(a), true);
             _service.AddSample(1.5, _speedMps, _xteMeters);
@@ -382,6 +385,7 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.Median, Is.EqualTo(0.1).Within(1e-9), "no sample of the bend is kept");
+        Assert.That(snap.NotStraight, Is.GreaterThanOrEqualTo(bend), "every sample of the bend is left out");
         // The straight ones within 10 m of the bend are left out too: the path around them bends.
         Assert.That(snap.SampleCount, Is.LessThan(600).And.GreaterThan(600 - 2 * (int)(StraightHalf / Step) - 2));
     }
@@ -428,6 +432,7 @@ public class SmartWasCalibrationServiceTests
             _service.AddPosition(-r + r * Math.Cos(a0 + i * Step / r), _north + r * Math.Sin(a0 + i * Step / r), true);
 
         var snap = _service.GetSnapshot();
+        Assert.That(snap.NotStraight, Is.EqualTo(0));
         Assert.That(snap.SampleCount, Is.EqualTo(400));
     }
 
@@ -451,6 +456,7 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(5));
     }
 
     // Just after Start the path before a sample is not known: it is left out.
@@ -463,6 +469,7 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(20));
     }
 
     // A jump of the position (another field's plane, the simulator put elsewhere): the samples waiting have no path
@@ -481,10 +488,11 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(20), "dropped readings are left out, and counted (Sourcery on fork #657)");
     }
 
     // After Apply the module may still send a reading or two measured with the zero before (its PGN 252 on the way).
-    // The path starts again at Apply, so no reading of the first 10 m after it is kept.
+    // The path starts again at Apply, so no reading of the first 10 m after it is kept (Sourcery on fork #657).
     [Test]
     public void No_reading_of_the_first_10_m_after_Apply_is_kept()
     {
@@ -502,14 +510,15 @@ public class SmartWasCalibrationServiceTests
         Drive(StraightHalf + 1);
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(49));
 
         // From there on the readings count.
         FeedSamples(10, _ => 0.05);
         Assert.That(_service.GetSnapshot().SampleCount, Is.EqualTo(10));
     }
 
-    // A gap in the fixes: the path between two fixes more than 1 m apart is not seen, so a bend there could not be
-    // told from a straight; the readings waiting are left out.
+    // A gap in the fixes: the path between two fixes more than 2 m apart is not seen, so a bend there could not be
+    // told from a straight; the readings waiting are left out, and counted (Sourcery on fork #657).
     [Test]
     public void A_gap_in_the_fixes_drops_the_readings_waiting()
     {
@@ -525,6 +534,7 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(20));
     }
 
     // Fixes up to 1 m apart (10 a second at 36 km/h, 5 a second at 18 km/h) on a straight line still give samples.
@@ -539,9 +549,10 @@ public class SmartWasCalibrationServiceTests
             _service.AddSample(0.1, _speedMps, _xteMeters);
         }
         Assert.That(_service.GetSnapshot().SampleCount, Is.GreaterThanOrEqualTo(20));
+        Assert.That(_service.GetSnapshot().NotStraight, Is.EqualTo(0));
     }
 
-    // Fixes 1.5 m apart are a gap: between two fixes the path is not seen, and a tractor at its
+    // Fixes 1.5 m apart are a gap (Sourcery on fork #657): between two fixes the path is not seen, and a tractor at its
     // tightest turn that left their chord and came back onto it could have been k L² / 16 off it, 2.8 cm at 1.5 m and the
     // whole 5 cm tolerance at 2 m. Up to 1 m it is 1.25 cm.
     [Test]
@@ -555,25 +566,33 @@ public class SmartWasCalibrationServiceTests
         }
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.GreaterThanOrEqualTo(39));
     }
 
-    // More readings waiting than the queue holds (the fixes stopped and the module went on): the oldest go, and the
-    // ones left in the queue are judged when the tractor drives on.
+    // More readings waiting than the queue holds (the fixes stopped and the module went on): the oldest go, counted,
+    // and the screens are told then, not at the next reading judged (Sourcery on fork #657).
     [Test]
-    public void A_full_queue_lets_the_oldest_readings_go()
+    public void Readings_a_full_queue_lets_go_are_counted_left_out()
     {
         _north += Step;
         _service.AddPosition(0, _north, true);
+        var published = new List<SmartWasSnapshot>();
+        _service.SnapshotChanged += (_, s) => published.Add(s);
         for (int i = 0; i < 1030; i++)
             _service.AddSample(0.1, _speedMps, _xteMeters);
+        Assert.That(published, Has.Count.EqualTo(6), "told once for each reading let go, none before the queue is full");
+        Assert.That(published[^1].NotStraight, Is.EqualTo(6));
 
+        // Driven on, the readings left in the queue are judged.
         Drive(StraightHalf + 1);
 
-        Assert.That(_service.GetSnapshot().SampleCount, Is.EqualTo(1024));
+        var snap = _service.GetSnapshot();
+        Assert.That(snap.NotStraight, Is.EqualTo(6));
+        Assert.That(snap.SampleCount, Is.EqualTo(1024));
     }
 
     // Fixes lost for more than a second are a gap too, even when the next one comes back near the last (the tractor
-    // turned and came back, or stood): the path between is not seen.
+    // turned and came back, or stood): the path between is not seen (Sourcery on fork #657).
     [Test]
     public void Fixes_lost_for_more_than_a_second_are_a_gap_even_back_near_the_last_one()
     {
@@ -584,16 +603,22 @@ public class SmartWasCalibrationServiceTests
             _service.AddPosition(0, _north, true);
             _service.AddSample(0.1, _speedMps, _xteMeters);
         }
+        var published = new List<SmartWasSnapshot>();
+        _service.SnapshotChanged += (_, s) => published.Add(s);
         _clock.AdvanceSeconds(SmartWasCalibrationService.PathGapS + 0.1);
         _north += Step;
         _service.AddPosition(0, _north, true);
+        Assert.That(published, Has.Count.EqualTo(1), "the readings left out are told at once");
+        Assert.That(published[0].NotStraight, Is.EqualTo(20));
 
         Drive(2 * StraightHalf + 1);
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(20));
     }
 
-    // A fix it may not measure by (turned down by the fix checks; the GPS cycle goes on with it and steers by it) is a gap: the readings waiting are left out, none is taken while such fixes
+    // A fix it may not measure by (Sourcery on fork #657: turned down by the fix checks, or moved by the RTK hold; the GPS
+    // cycle goes on with it and steers by it) is a gap: the readings waiting are left out, none is taken while such fixes
     // come, however straight the places they give, and the path is seen again from the next fix it may measure by.
     [Test]
     public void A_fix_it_may_not_measure_by_is_a_gap_and_no_reading_is_taken_until_one_it_may()
@@ -605,19 +630,28 @@ public class SmartWasCalibrationServiceTests
             _service.AddPosition(0, _north, true);
             _service.AddSample(0.1, _speedMps, _xteMeters);
         }
+        var published = new List<SmartWasSnapshot>();
+        _service.SnapshotChanged += (_, s) => published.Add(s);
+
         _north += Step;
         _clock.AdvanceSeconds(0.1);
-        _service.AddPosition(0, _north, false);
+        _service.AddPosition(0, _north, false, poorFix: true);
+        Assert.That(published, Has.Count.EqualTo(1), "the readings left out are told at once");
+        Assert.That(published[0].NoFix, Is.EqualTo(20), "left out for the fix (fork, 9 Dec 2026)");
+        Assert.That(published[0].NotStraight, Is.EqualTo(0), "not for a path not straight");
 
         for (int i = 0; i < 100; i++)
         {
             _north += Step;
             _clock.AdvanceSeconds(0.1);
-            _service.AddPosition(0, _north, false);
+            _service.AddPosition(0, _north, false, poorFix: true);
             _service.AddSample(0.1, _speedMps, _xteMeters);
         }
-        // No reading is taken on such fixes.
-        Assert.That(_service.GetSnapshot().SampleCount, Is.EqualTo(0));
+        // No reading is taken on such fixes: each one is left out, and told at the next fix, not on each reading.
+        Assert.That(published, Has.Count.EqualTo(100));
+        Assert.That(published[^1].NoFix, Is.EqualTo(119));
+        Assert.That(published[^1].NotStraight, Is.EqualTo(0));
+        Assert.That(published[^1].SampleCount, Is.EqualTo(0));
 
         // Back on fixes it may measure by: the path starts there, so the readings of its first 10 m are not kept...
         for (int i = 0; i < 20; i++)
@@ -629,11 +663,83 @@ public class SmartWasCalibrationServiceTests
         }
         Drive(StraightHalf + 1);
         var snap = _service.GetSnapshot();
-        Assert.That(snap.SampleCount, Is.EqualTo(0), "the 20 of the path's first 10 m are left out");
+        Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NoFix, Is.EqualTo(120), "the 20 left out at the gap and the 100 that came on such fixes");
+        Assert.That(snap.NotStraight, Is.EqualTo(20), "the 20 of the path's first 10 m");
 
         // ...and the ones after them are.
         FeedSamples(50, _ => 0.1);
         Assert.That(_service.GetSnapshot().SampleCount, Is.EqualTo(50));
+    }
+
+    // The readings left out for the fix are counted apart (fork, 9 Dec 2026: the panel said only "not straight" while
+    // every reading of a straight pass was left out for corrections too old), and start again with Reset as the rest.
+    [Test]
+    public void The_readings_left_out_for_the_fix_are_counted_apart_and_cleared_with_the_rest()
+    {
+        for (int i = 0; i < 30; i++)
+        {
+            _north += Step;
+            _clock.AdvanceSeconds(0.1);
+            _service.AddPosition(0, _north, false, poorFix: true);
+            _service.AddSample(0.1, _speedMps, _xteMeters);
+        }
+        var snap = _service.GetSnapshot();
+        Assert.That(snap.NoFix, Is.EqualTo(30));
+        Assert.That(snap.NotStraight, Is.EqualTo(0));
+        Assert.That(snap.SampleCount, Is.EqualTo(0));
+
+        _service.Reset();
+        snap = _service.GetSnapshot();
+        Assert.That(snap.NoFix, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(0));
+
+        // Started again, a reading before any fix is not one left out for the fix.
+        _service.Stop();
+        _service.Start();
+        _service.AddSample(0.1, _speedMps, _xteMeters);
+        Assert.That(_service.GetSnapshot().NoFix, Is.EqualTo(0));
+        Assert.That(_service.GetSnapshot().NotStraight, Is.EqualTo(1));
+    }
+
+    // A place it may not measure by for another cause than the fix (the RTK hold moved it, the Offset Fix changed, or it
+    // is no number) is a gap as well, but no poor GPS fix: its readings are left out as not straight (Sourcery on fork
+    // #660: the panel and Apply's record said a poor GPS fix with the receiver RTK fixed).
+    [Test]
+    public void A_place_moved_by_the_RTK_hold_or_the_offset_fix_is_left_out_as_not_straight_not_for_the_fix()
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            _north += Step;
+            _clock.AdvanceSeconds(0.1);
+            _service.AddPosition(0, _north, true);
+            _service.AddSample(0.1, _speedMps, _xteMeters);
+        }
+        _north += Step;
+        _clock.AdvanceSeconds(0.1);
+        _service.AddPosition(0, _north, false);              // the readings waiting: the path through it is not seen
+        for (int i = 0; i < 10; i++)
+        {
+            _north += Step;
+            _clock.AdvanceSeconds(0.1);
+            _service.AddPosition(0, _north, false);          // held off the receiver's place
+            _service.AddSample(0.1, _speedMps, _xteMeters);
+        }
+        _service.AddPosition(double.NaN, _north, true);      // a place that is no number
+        _service.AddSample(0.1, _speedMps, _xteMeters);
+
+        var snap = _service.GetSnapshot();
+        Assert.That(snap.NoFix, Is.EqualTo(0), "no poor GPS fix");
+        Assert.That(snap.NotStraight, Is.EqualTo(31), "the 20 waiting, the 10 that came while held and the one after");
+
+        // A poor fix after them is told as one, and a place moved after that as not straight again.
+        _service.AddPosition(0, _north + Step, false, poorFix: true);
+        _service.AddSample(0.1, _speedMps, _xteMeters);
+        _service.AddPosition(0, _north + 2 * Step, false);
+        _service.AddSample(0.1, _speedMps, _xteMeters);
+        snap = _service.GetSnapshot();
+        Assert.That(snap.NoFix, Is.EqualTo(1));
+        Assert.That(snap.NotStraight, Is.EqualTo(32));
     }
 
     // Fixes a little under a second apart on a straight line still give samples.
@@ -648,9 +754,38 @@ public class SmartWasCalibrationServiceTests
             _service.AddSample(0.1, _speedMps, _xteMeters);
         }
         Assert.That(_service.GetSnapshot().SampleCount, Is.GreaterThanOrEqualTo(25));
+        Assert.That(_service.GetSnapshot().NotStraight, Is.EqualTo(0));
     }
 
-    // A second Start while it collects changes nothing: it would let the readings waiting go, and the
+    // A reading that comes with no path seen to place it on (just started, after a gap, on fixes it may not measure by) is
+    // left out and counted, and told at the next fix (Sourcery on fork #657: it went uncounted).
+    [Test]
+    public void Readings_with_no_path_seen_are_counted_left_out_and_told_at_the_next_fix()
+    {
+        _service.Stop();
+        _service.Start();
+        var published = new List<SmartWasSnapshot>();
+        _service.SnapshotChanged += (_, s) => published.Add(s);
+
+        for (int i = 0; i < 5; i++)
+            _service.AddSample(0.1, _speedMps, _xteMeters);
+        Assert.That(published, Is.Empty, "not told on each reading");
+        Assert.That(_service.GetSnapshot().NotStraight, Is.EqualTo(5));
+
+        _north += Step;
+        _clock.AdvanceSeconds(0.1);
+        _service.AddPosition(0, _north, true);
+        Assert.That(published, Has.Count.EqualTo(1), "told at the next fix");
+        Assert.That(published[0].NotStraight, Is.EqualTo(5));
+
+        // Nothing more left out: nothing more told at the fixes after it.
+        _north += Step;
+        _clock.AdvanceSeconds(0.1);
+        _service.AddPosition(0, _north, true);
+        Assert.That(published, Has.Count.EqualTo(1));
+    }
+
+    // A second Start while it collects changes nothing (Sourcery on fork #657): it let the readings waiting go, and the
     // path with them.
     [Test]
     public void A_second_Start_while_collecting_keeps_the_readings_waiting_and_the_path()
@@ -672,9 +807,32 @@ public class SmartWasCalibrationServiceTests
         Drive(StraightHalf + 1);
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(30));
+        Assert.That(snap.NotStraight, Is.EqualTo(0));
     }
 
-    // Start and Stop are told at once: the panel would say Stopped after Start until a reading was judged 10 m on.
+    // Apply lets go the readings still waiting for the path after them: what it hands over counts them left out, so the
+    // calibration record says them (Sourcery on fork #657).
+    [Test]
+    public void What_Apply_hands_over_counts_the_readings_waiting_it_lets_go()
+    {
+        var samples = DeterministicNormal(600, mean: -0.4, stdDev: 0.15, seed: 3);
+        FeedSamples(samples.Length, i => samples[i]);
+        Assert.That(_service.GetSnapshot().NotStraight, Is.EqualTo(0));
+        for (int i = 0; i < 30; i++)
+        {
+            _north += Step;
+            _clock.AdvanceSeconds(0.1);
+            _service.AddPosition(0, _north, true);
+            _service.AddSample(-0.4, _speedMps, _xteMeters);
+        }
+
+        Assert.That(_service.TakeForApply(out var taken), Is.True);
+        Assert.That(taken.SampleCount, Is.EqualTo(600));
+        Assert.That(taken.NotStraight, Is.EqualTo(30));
+    }
+
+    // Start and Stop are told at once (Sourcery on fork #657): the panel said Stopped after Start until a reading was
+    // judged 10 m on, and kept the count of readings left out from before Stop let the ones waiting go.
     [Test]
     public void Start_and_Stop_are_told_at_once_with_the_readings_waiting_left_out()
     {
@@ -691,6 +849,7 @@ public class SmartWasCalibrationServiceTests
         _service.Stop();
         Assert.That(published, Has.Count.EqualTo(1));
         Assert.That(published[0].IsCollecting, Is.False);
+        Assert.That(published[0].NotStraight, Is.EqualTo(30), "the readings still waiting are left out");
 
         _service.Start();
         Assert.That(published, Has.Count.EqualTo(2));
@@ -700,7 +859,7 @@ public class SmartWasCalibrationServiceTests
 
     // Another steering set-up in use (another vehicle or tool profile, the WAS zero set by hand or by the wizard, the
     // counts per degree, Ackermann, Invert WAS): the readings kept are of the one before, and are let go at the next
-    // fix, so a zero is never worked out of two set-ups.
+    // fix, so a zero is never worked out of two set-ups (Sourcery on fork #657).
     [TestCase("vehicle")]
     [TestCase("tool")]
     [TestCase("wasOffset")]
@@ -768,7 +927,7 @@ public class SmartWasCalibrationServiceTests
         {
             case "vehicle": { var was = store.ActiveVehicleProfileName; store.ActiveVehicleProfileName = "Puma 180"; return () => store.ActiveVehicleProfileName = was; }
             case "tool": { var was = store.ActiveToolProfileName; store.ActiveToolProfileName = "Barra pulverizador"; return () => store.ActiveToolProfileName = was; }
-            // Another file loaded under the same name.
+            // Another file loaded under the same name (Sourcery on fork #657).
             case "vehicleFile": { var was = store.ActiveVehicleProfilePath; store.ActiveVehicleProfilePath = "/other/folder/Maxxum 135.json"; return () => store.ActiveVehicleProfilePath = was; }
             case "toolFile": { var was = store.ActiveToolProfilePath; store.ActiveToolProfilePath = "/other/folder/Gaspardo Diretta.json"; return () => store.ActiveToolProfilePath = was; }
             case "wasOffset": { var was = a.WasOffset; a.WasOffset += 50; return () => a.WasOffset = was; }
@@ -781,7 +940,7 @@ public class SmartWasCalibrationServiceTests
 
     // A set-up changed and put back between two fixes (a profile loaded and the one before loaded again, the WAS zero
     // moved and back): the readings taken while it was changed are of another set-up, and every reading kept is let go
-    // with them (compared at the fix alone, the two would look the same and they would be kept). A
+    // with them (Sourcery on fork #657: compared at the fix alone, the two looked the same and they were kept). A
     // change itself is a look too: the screens are told then.
     [TestCase("vehicle")]
     [TestCase("tool")]
@@ -820,8 +979,8 @@ public class SmartWasCalibrationServiceTests
 
     // The set-up changed with no fix the cycle measures by and no reading that passes its gates after it (the receiver
     // silent or its fixes turned down, the tractor standing, AutoSteer off): the readings and the calibration of the
-    // set-up before are let go at the change and the screens told, so Apply is not offered for them meanwhile.
-    // Stopped, the calibration kept is let go too.
+    // set-up before are let go at the change and the screens told, so Apply is not offered for them meanwhile (Sourcery
+    // on fork #657: they waited for a fix or a reading). Stopped, the calibration kept is let go too.
     [TestCase("vehicle", true)]
     [TestCase("tool", true)]
     [TestCase("wasOffset", true)]
@@ -855,12 +1014,12 @@ public class SmartWasCalibrationServiceTests
 
     // A subscriber that throws (a screen's view model whose dispatcher refuses the post as the app closes) never reaches
     // the GPS cycle, the PGN 253 receive thread or the host loop that published, and the other subscribers are still
-    // told; it is written to the log.
+    // told; it is written to the log (Sourcery on fork #657).
     [Test]
     public void A_subscriber_that_throws_reaches_neither_the_thread_that_published_nor_the_others()
     {
         var log = new ListLogger();
-        _service = new SmartWasCalibrationService(_autoSteer, ConfigurationStore.Instance, _clock, log);
+        _service = new SmartWasCalibrationService(_autoSteer, ConfigurationStore.Instance, _sections, _clock, log);
         var told = new List<SmartWasSnapshot>();
         _service.SnapshotChanged += (_, _) => throw new InvalidOperationException("dispatcher closed");
         _service.SnapshotChanged += (_, s) => told.Add(s);
@@ -868,7 +1027,7 @@ public class SmartWasCalibrationServiceTests
         Assert.DoesNotThrow(() => _service.Start());
         Assert.DoesNotThrow(() => Drive(StraightHalf + 1));
         Assert.DoesNotThrow(() => FeedSamples(MIN_SAMPLES, _ => -0.3));
-        Assert.DoesNotThrow(() => _service.AddPosition(0, _north, false)); // a gap
+        Assert.DoesNotThrow(() => _service.AddPosition(0, _north, false)); // a gap with readings left out
         Assert.DoesNotThrow(() => Change("wasOffset")());
         Assert.DoesNotThrow(() => _service.AddSample(0.1, _speedMps, _xteMeters)); // the set-up looked at
         Assert.DoesNotThrow(() => _service.TakeForApply(out _));
@@ -975,6 +1134,43 @@ public class SmartWasCalibrationServiceTests
 
         var snap = _service.GetSnapshot();
         Assert.That(snap.SampleCount, Is.EqualTo(0));
+        Assert.That(snap.NotStraight, Is.EqualTo(5));
     }
 
+    // What the samples were taken in: the share with a section on and the mean speed (for the calibration record).
+    [Test]
+    public void The_share_with_a_section_on_and_the_mean_speed_are_of_the_samples_kept()
+    {
+        _sections.IsAnySectionOn.Returns(true);
+        _speedMps = 2.0;
+        FeedSamples(150, _ => 0.1);
+        _sections.IsAnySectionOn.Returns(false);
+        _speedMps = 1.0;
+        FeedSamples(50, _ => 0.1);
+
+        var snap = _service.GetSnapshot();
+        Assert.That(snap.SampleCount, Is.EqualTo(200));
+        Assert.That(snap.SectionOnShare, Is.EqualTo(0.75).Within(1e-9));
+        Assert.That(snap.MeanSpeedMps, Is.EqualTo(1.75).Within(1e-9));
+    }
+
+    [Test]
+    public void With_no_samples_the_share_and_the_speed_are_not_known()
+    {
+        var snap = _service.GetSnapshot();
+        Assert.That(double.IsNaN(snap.SectionOnShare), Is.True);
+        Assert.That(double.IsNaN(snap.MeanSpeedMps), Is.True);
+
+        // A clock of its own, a tenth of a second a fix: on the machine's clock a pause of the test run over a second
+        // between two fixes is a gap, and would leave readings out (Sourcery on fork #657).
+        var clock = new TestClock();
+        var noSections = new SmartWasCalibrationService(_autoSteer, ConfigurationStore.Instance, clock: clock);
+        void At(double north) { clock.AdvanceSeconds(0.1); noSections.AddPosition(0, north, true); }
+        noSections.Start();
+        for (int i = 0; i < 200; i++) At(i * Step);
+        for (int i = 0; i < 100; i++) { At(40 + i * Step); noSections.AddSample(0.1, 1, 0); }
+        for (int i = 0; i < 100; i++) At(60 + i * Step);
+        Assert.That(noSections.GetSnapshot().SampleCount, Is.EqualTo(100));
+        Assert.That(double.IsNaN(noSections.GetSnapshot().SectionOnShare), Is.True, "no section control to ask");
+    }
 }

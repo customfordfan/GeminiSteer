@@ -21,11 +21,14 @@ public static class TrackFile
     /// <summary>
     /// The field's tracks from its field.geojson (opening the field imported any AgOpenGPS track
     /// files), as the view model shows them: a recorded path saved more than once only once,
-    /// every track inactive, curves migrated, an AgOpenGPS pivot's centre made its circle.
-    /// Throws when the file cannot be read.
+    /// every track inactive, curves migrated, an AgOpenGPS pivot's centre made its circle, and a track saved with no
+    /// pass width kept given the width its pass was counted in when its number tells it (the width in use,
+    /// <paramref name="passWidth"/>, or one of the <paramref name="implementWidths"/>: <see cref="Models.Track.TrackPassPosition.CountedWidth"/>),
+    /// so another implement reads no nudge nobody made, and the next save keeps it. Throws when the file cannot be read.
     /// </summary>
-    public static List<Models.Track.Track> Load(string fieldDirectory, double passWidth)
+    public static List<Models.Track.Track> Load(string fieldDirectory, double passWidth, IEnumerable<double>? implementWidths = null)
     {
+        var otherWidths = implementWidths?.ToList() ?? new List<double>();
         var loaded = new List<Models.Track.Track>();
         // field.geojson (opening the field imported any AgOpenGPS track files).
         var tracks = Services.GeoJson.GeoJsonFieldService.LoadTracks(fieldDirectory);
@@ -40,6 +43,7 @@ public static class TrackFile
             // Ensure all tracks start inactive (SelectedTrack setter will activate)
             track.IsActive = false;
             MigrateCurveTrack(track);
+            track.PassWidth = Models.Track.TrackPassPosition.CountedWidth(track, passWidth, otherWidths);
             // A pivot imported from AgOpenGPS has only its centre: its reference circle is a
             // pass width out, so its passes are AgOpenGPS's (half a width, then whole widths).
             if (track.IsPivot && track.Points.Count < 3 && track.Points.Count > 0)

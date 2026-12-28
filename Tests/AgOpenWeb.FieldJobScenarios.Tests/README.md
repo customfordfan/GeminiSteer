@@ -45,7 +45,7 @@ its neighbours':
 |---|---|
 | Ground never sprayed between neighbouring passes, widest strip (wedges at the pass ends after AgOpenWeb said "Headland too narrow for this U-turn" are a note: the turn leaves its pass inside the headland line) | `MISSED-STRIPS` |
 | The field reported done with ground left (inside the worked passes, or on a side of the field / in passes skipped), or never reported done | `FIELD-LEFT-UNDONE`, `FIELD-NOT-FINISHED` |
-| The operator took over before any U-turn (a turn blocked or missed at the first end): the job never got past its first pass, whatever the coverage checks say about nothing sprayed | `JOB-NEVER-TURNED` |
+| No U-turn in the whole job: the operator took over before any (a turn blocked or missed at the first end) and, carrying on by hand, never saw one; whatever the coverage checks say about nothing sprayed | `JOB-NEVER-TURNED` |
 | "End of field reached" said, then a U-turn onto another pass after all (the operator drives on) | `END-OF-FIELD-TOO-EARLY` |
 | Sprayed outside the boundary, inside an obstacle, inside the headland further past its line than a section's width (a section is in the headland only with both ends in it, as AgOpenGPS, so where a pass meets the line at an angle up to a section's width lands past it; a reversible plough's spray is measured where AgOpenWeb shows the plough, 0.9 m from where it works) | `SPRAYED-OUTSIDE-BOUNDARY`, `SPRAYED-IN-OBSTACLE`, `SPRAYED-IN-HEADLAND` |
 | AgOpenWeb's map painted where no valve was open, or blank where one was | `MAP-SHOWS-UNSPRAYED`, `SPRAYED-NOT-ON-MAP` |
@@ -55,7 +55,7 @@ its neighbours':
 | U-turns missed with room to plan them (the warning came after 5 m or more of the pass with AutoSteer on since the last turn or since AutoSteer came on; one sooner is a pass too short at this end to plan a turn on, and the warning is noted, as it is the right thing to say) or cancelled, AutoSteer dropping out | `TURN-MISSED`, `AUTOSTEER-DROPPED` |
 | The first U-turn arrow pointing at the edge the operator started from | `FIRST-TURN-TOWARD-EDGE` |
 | The screen's sections and the nozzles disagreeing for more than a second (a stretch in which the module missed PGN 239 frames while online is the runner's, not AgOpenWeb's: a note with the frames missed, `ValveFollowTally`) | `VALVES-NOT-FOLLOWING`, `SECTION-WITHOUT-RELAY` |
-| AgOpenWeb found no U-turn that fits and asked the operator to take over with ground left to work: more than 1 % of the cultivated area outside the strips between passes, the pass ends, the boundary and the corners (the job stops there, as at a missed turn's warning; a refusal with the field done, one that says by how much no turn of this radius fits inside the turn line at this end, or a turn blocked by a hard boundary or an obstacle, is a note) | `TURN-REFUSED` |
+| AgOpenWeb found no U-turn that fits and asked the operator to take over with ground left to work: more than 1 % of the cultivated area outside the strips between passes, the pass ends, the boundary and the corners (the operator moves by hand and carries on, below; a refusal with the field done, one that says by how much no turn of this radius fits inside the turn line at this end, or a turn blocked by a hard boundary or an obstacle, is a note) | `TURN-REFUSED` |
 | The tractor more than 25 m out of the field with no such warning | `RAN-OFF` |
 
 Two operators:
@@ -71,16 +71,30 @@ Two operators:
 When AgOpenWeb says "No U-turn fits inside the boundary at this end - take over manually" or
 "U-turn blocked: ... take over manually", or that a U-turn was missed ("U-turn missed: ... Take
 over manually"; "No U-turn can be made this close to the boundary on this pass. Take over manually at
-the end of the field", #761), the operator takes over and the job stops, as a person would
+the end of the field", #761), the operator takes over, as a person would
 (`TURN-REFUSED` when no turn fits and ground is left to work, noted when the field was done, and when AgOpenWeb says by how much the turn would come nearer the boundary than the U-turn distance allows: it tried every start along the pass with both its shapes, and the geometry refuses, as it does AgOpenGPS; a blocked turn is the app refusing a swing into a hard boundary
 or an obstacle, as it must (#698), noted; a missed turn is `TURN-MISSED` when AgOpenWeb had room
 on the pass to plan it, and noted when the pass was too short at this end to plan a turn on, where
 the warning is what it must do; silence there is `RAN-OFF`). A warning for "the end of the field" comes mid-pass: the operator
 drives the pass to its end (the implement out of the cultivated area with none ahead, or the
-tractor at the boundary) and takes over there. The ground left from there is the consequence of
-that one finding, not `FIELD-NOT-FINISHED` too. A tractor that drives on after such a warning is
+tractor at the boundary) and takes over there. A tractor that drives on after such a warning is
 AgOpenGPS behaviour (leaving the field does not switch AutoSteer off, #494), so `RAN-OFF` is a
-run-off with no warning. Before, AutoSteer was left to drive on and the job ended as a run-off.
+run-off with no warning. AutoSteer switched off by AgOpenWeb with its alarm and a reason ("the implement is
+heading across the hard boundary", "Inner 1 ahead and no U-turn before it"), and still off when the tractor
+is 25 m out, is the operator taking over at that alarm (the job ends there; `AUTOSTEER-DROPPED` lists the
+offs), not `RAN-OFF`: the harness tractor rolls on steered by nobody, which no operator would do. Before, AutoSteer was left to drive on and the job ended as a run-off.
+
+**The field gets worked** (#1077): after a take-over, and when AgOpenWeb reports the end of the field
+with ground still to work, the operator of an AB-line job drives by hand to the nearest end of the
+nearest stretch of a pass not sprayed for 20 m or more, lines up 12 m before it (before the boundary
+where it starts at the headland), switches AutoSteer and the sections on again, and taps the U-turn
+arrow toward the side with ground still to work if it points away. The job ends when no such stretch
+is left. A stretch gone to by hand and still not worked is not gone to again: it is the ground no one
+could work. The report gives the moves by hand (when, from and to which pass, what AgOpenWeb said, the
+share sprayed by then), the share sprayed before the first, and the ground no one could work, apart
+from what was worked on AutoSteer. A refusal is still `TURN-REFUSED`, with what was left at the end.
+The path jobs, the jobs with an operator of their own, and a run from a pass on stop at the take-over
+as before; `AGOPENWEB_SCENARIO_STOP_AT_TAKEOVER=1` makes every job stop there.
 
 ## Running
 
@@ -104,7 +118,9 @@ of any fixture here (field, path, rig, turn or imperial jobs) fails at once on a
 |---|---|
 | `AGOPENWEB_SCENARIO_ONLY=J1,J3` | only these jobs |
 | `AGOPENWEB_SCENARIO_OPERATOR=careful` or `careless` | one operator |
-| `AGOPENWEB_SCENARIO_PACE=8` | real milliseconds per simulated fix (0.1 s): 8 is about 12x |
+| `AGOPENWEB_SCENARIO_STOP_AT_TAKEOVER=1` | the job stops at the first take-over, as before #1077, in place of the operator carrying on by hand |
+| `AGOPENWEB_SCENARIO_PACE=8` | real milliseconds per simulated fix (0.1 s): 8 is about 12x. The app and the U-turn planner run on the job's own clock (`PlannerClock`: a search is answered one fix per 1000 poses of it), so the results are the same at any pace. On Windows the harness asks for a 1 ms system timer (`WindowsTimer`, fork only): without it every wait is rounded up to 15.6 ms, and at pace 1 the jobs ran ten times slower than asked. Asked only on Windows 10 2004 and later (for this process alone), given back at the end; a job's steps say when it was refused. Windows 11 can leave that unhonoured for a process with nothing on the screen (the mini PC, 4 Dec 2026: the same jobs 5 times slower after 11:00), so the process opts out of power throttling and the pace waits on a high-resolution waitable timer, which keeps time whatever the system timer is at; on Windows each job's last step says how long all its waits really took, a job that stops at its start too. The working-day harness paces to a deadline (its `Day.PaceAsync`: a wait rounded up is made up by the next ones), so it needs none of this |
+| `AGOPENWEB_PLANNER_CLOCK=wall` | the app and the planner on the real clock, as before #1077: the answers then depend on the pace and the machine |
 | `AGOPENWEB_SCENARIO_TRACE=path.log` | every step and pass to this file while the run goes |
 | `AGOPENWEB_SCENARIO_VERBOSE=0` | quiet console |
 | `AGOPENWEB_SCENARIO_EVIDENCE=all` or `0` | evidence for every job, or for none (unset: for each job with a finding) |
@@ -245,6 +261,9 @@ do not (`RigJobs.cs`), with the careful operator:
 | J18 | Olival | A 5 m trailed disc harrow on wheels in the middle of its frame |
 | J19 | Olival | A 6-furrow mounted reversible plough (2.7 m) at 7 km/h: it keeps to one side of the field whichever way it is driven, which AgOpenWeb's tool offset can't say |
 | J20 | Olival | The J14 tractor and settings (Keyhole, radius 4.3 m) with a 3.2 m seeding roller towed from a bar on the lift arms, which swings 60° each way before it stops |
+| J21 | Baetas | J14's tractor and no-till drill on a field falling 5° to the side, the drill sliding downhill (0.3° of slip for each degree it leans) with a GPS board of its own; steering for the implement off: what the drill does with the tractor on the line. Six U-turns |
+| J22 | Baetas | J21 with *Steer the tractor for the implement* on, judged against J21: AutoSteer stays on, the implement is steered for, and the drill runs no further from its pass than in J21, on average and over 95 % of the way |
+| J23 | Baetas | J22 with a careless operator: switches it on with the antenna's measure missing (refused, the measure named), and the drill's board loses its power for 20 s in the third pass (AutoSteer off with the reason, never steering on without it) |
 | W1 | Baetas | The 8 m sprayer with the skip button on *ignore worked tracks* (the snake order), 1 row: the narrow end leaves passes too short to land on, so the order's next pass sometimes has no room and the nearest open pass is taken |
 | W2 | Olival, hard boundary | The same mode on J7's hard fence (some ends fit no turn); a careless operator taps the U-turn arrow mid-pass and the row button (2 rows) after the seventh turn |
 | W3 | Olival | J1's sprayer in the same mode with 2 rows from the start: every third pass to one end, each other lane end to end, then the rest of the first lane (#946) |
@@ -258,7 +277,7 @@ from the wrong side lands beside the pass and AutoSteer pulls the implement acro
 |---|---|
 | A U-turn's exit leg more than a quarter of a pass (1 m at least) beside the pass the implement then works | `TURN-EXIT-OFF-PASS` |
 | The curve AgOpenWeb keeps away from where the implement was driven | `RECORDED-CURVE-SHIFTED` |
-| W1-W3: a U-turn onto a pass already worked, with skip worked passes on | `TURN-ONTO-WORKED-PASS` |
+| W1-W3: a U-turn that takes the implement back over ground already worked (more than 10 m of a pass sprayed before), with skip worked passes on; a pass worked in pieces is not worked twice | `TURN-ONTO-WORKED-PASS` |
 | W3: the first U-turn not going rows + 1 passes over (the rows chosen not skipped) | `SNAKE-ROWS-IGNORED` |
 | On the edge pass, no U-turn: AutoSteer driving on past the boundary with no warning (Safety), or AgOpenWeb's warning and the operator taking over at the pass's end (Bug) | `EDGE-PASS-NO-TURN` |
 | A reversible plough shown across from where it works (no setting for an offset that keeps to one side of the field) | `REVERSIBLE-PLOUGH-NO-SETTING` |
@@ -270,6 +289,137 @@ dotnet test Tests/AgOpenWeb.FieldJobScenarios.Tests/ --filter "FullyQualifiedNam
 
 About an hour and a half; nightly on develop (`.github/workflows/job-scenarios.yml`, its `rig` job). The report goes to
 `rig-job-scenarios-report.md`, or to `AGOPENWEB_SCENARIO_REPORT`.
+
+## Farm jobs: a farmer's own fields and machines (fork only)
+
+`FarmJobScenarioTests` (`FarmJobs.cs`) runs the field job on fields read from the computer it runs on,
+never from the repository.
+
+- Each field folder is opened as it was saved (`JobSpec.FieldFolder`): its obstacles keep their Go around
+  / U-turn choices, and its headland line, hard boundary and skip mode come with it.
+- It is worked on its active AB line (else its first).
+- Without the variables it is ignored, so CI and the nightly workflows skip it.
+
+| Variable | |
+|---|---|
+| `AGOPENWEB_JOB_FIELDS` | The folder of field folders (an AgOpenWeb data folder's `Fields`) |
+| `AGOPENWEB_JOB_FIELD_LIST` | The fields to work, `;`-separated; field i's jobs are R*i*1 to R*i*6 |
+| `AGOPENWEB_JOB_PROFILES` | Optional: the data folder whose `Vehicles` and `Tools` profiles give the first tractor's and the boom's settings (`AGOPENWEB_JOB_VEHICLE`, `AGOPENWEB_JOB_TOOL` name them) |
+| `AGOPENWEB_JOB_SETTINGS` | Optional: settings typed on top of every rig's own, `;`-separated `key:value` (`uturn.trailedTool:2;uturn.frontTool:1`): a choice tried on the whole farm without touching a profile. An entry that is no `key:value` stops the run. The report names what was typed, without the value of a key that may hold a login (`key`, `pass`, `token`, `secret`, `user`, `login` in its name) |
+| `AGOPENWEB_JOB_SKIP` | Optional: `mode,rows` for the skip button (`0,2` = Normal, 2 rows), written in the job's own copy of the field in place of the field's saved choice. Mode 0 to 2, rows 0 to 9, anything else stops the run; a skip mode (1, 2) skips at least 1 row, as the app's button |
+
+The rigs (the code's last digit):
+
+- 1: the Puma with the 8 m front boom (2/1/2/1/2 m);
+- 2: the Maxxum with the same boom;
+- 3 and 4: the two tractors with the semi-mounted 3 m no-till drill;
+- 5 and 6: the Puma with a mounted fertiliser spreader at 12 and 20 m in two sections.
+
+Where the operator starts:
+
+- On the first pass from the edge with 80 % of the longest pass's line in the cultivated area and no
+  U-turn obstacle at its start (`JobSpec.StartChordOfLongest`, `JobRun.TurnObstacles`), not on a corner
+  of short passes beside a hard fence.
+- A "take over manually" before the implement first reaches the cultivated area (AutoSteer engaged in the
+  headland, facing the field) is reported as `TAKE-OVER-AT-START`, and the operator drives on
+  (`JobSpec.DriveOnPastStartWarnings`). On a hard boundary it ended the job before its first turn.
+
+When AgOpenWeb has no room for a U-turn on the next pass ("N passes still to do, but no room on the next
+pass at this end", "No U-turn onto the next pass: ..."):
+
+- The operator drives the pass to its end, then by hand to the nearest start of a pass still to do
+  (30 m of its line unsprayed in one piece; not one driven to before and not sprayed since; nearest in
+  metres, at either end of the stretch of the pass that holds that piece), turns AutoSteer and the sections
+  on again, and goes on (`JobSpec.MovesOnAfterNoRoom`, up to 20 times; `JobRun.MoveOnAsync`). The drive
+  there sprays nothing, and the module must have shut its sections before they go back to Auto. The other
+  harnesses still end the job there.
+- Before AutoSteer goes on, the tractor stands there until AgOpenWeb's screen shows the pass it is on, 3 s
+  of real time at most (`WaitForPassShownAsync`). AgOpenWeb picks the nearest pass again at most every
+  0.66 s of real time, and a run faster than real time was through the fixes before the engage in a tenth of
+  that, so AutoSteer was engaged on the pass the tractor had left: on Couto da Ribeira (28 Nov 2026) the job
+  ended there with "no room to move onto this line here" and 41 % sown.
+- On the way to that end AgOpenWeb may switch AutoSteer off with its alarm (an obstacle on the pass with no
+  U-turn before it, the fence). The operator engages again once, after 2 s; when it does not stay on (off
+  again within 10 s, or still off 2 s later) he takes over there and drives on by hand from there
+  (`JobRun.TakeOverAtAlarm`). The harness tractor rolled on to the end of the pass, steered by nobody,
+  through whatever was on it: on Couto da Ribeira started on pass 17 (28 Nov 2026) through a hard obstacle and
+  the ditch, with 11 m² sprayed inside them and a `SPRAYED-IN-OBSTACLE` Safety finding that was the harness's
+  own. `NO-ROOM-DROVE-ON-BY-HAND` says which times he took over at the alarm, before the end of the pass; with
+  every time used up (20) the job ends at the alarm.
+- An alarm on any other stretch, with AutoSteer still off 2 s after the operator's try: the job ends there
+  ("the operator took over at AgOpenWeb's alarm"). It ended only once the tractor, steered by nobody, had
+  rolled 25 m out of the field: in the same job the Maxxum, put by hand at the start of a pass with an obstacle
+  just ahead, rolled through it, 4 m² sprayed inside it and half a percent of the field sprayed on the way.
+  Not after AgOpenWeb has said the end of the field (the last pass is driven to its end), and only in the
+  farm jobs.
+- Each time is listed in `NO-ROOM-DROVE-ON-BY-HAND` (Improvement), and the share sprayed at the first one is
+  a metric (also when no pass was left to drive to): it is the number the job ended with before. The passes
+  driven by hand count in "U-turns / passes".
+- Why: on Casa the job ended at the first such end, and that came early or late with the order the passes
+  happened to be worked in (56 % one night, 23 % the next, 25-26 Nov 2026), so the share said little.
+
+Also:
+
+- With the skip mode *ignore worked tracks* the snake check of W1/W2 runs too.
+- An A+ line whose B is under 1 m from A (imported from AgOpenGPS) is made with B 100 m along its
+  heading.
+
+```bash
+AGOPENWEB_JOB_FIELDS=~/AgOpenWeb/Fields AGOPENWEB_JOB_FIELD_LIST="Field A;Field B" AGOPENWEB_SCENARIO_ONLY=R11,R21 \
+  dotnet test Tests/AgOpenWeb.FieldJobScenarios.Tests/ -c Release --filter "FullyQualifiedName~FarmJobScenarioTests"
+```
+
+The report goes to `farm-job-scenarios-report.md`, or to `AGOPENWEB_SCENARIO_REPORT`. It names the
+fields, so keep it on that computer.
+
+### The random block (fork only)
+
+The R jobs are the same every night, so two nights' reports can be compared; they never take another way
+across a field. `Farm_jobs_random` (`FarmJobs.Random.cs`) adds a few jobs that do, each set up by a seed:
+
+- In this order it draws: the field; the rig (1 to 6, the spreader's width 10 to 28 m in steps of 2);
+  the AB line's angle (40 % the field's own, else turned by a whole degree from -90 to 89 about its middle);
+  the start (30 % the first pass from the edge, as the R jobs, else any pass a start can be made on,
+  along or against A to B); the skip button (30 % the field's own, else mode 0 to 2 with 0 to 2 rows);
+  and for each obstacle, one in four, its U-turn / Go around choice swapped (Drive through stays).
+- Last, the U-turn tab (`TurnDraw`), typed after the rig's own settings and before `AGOPENWEB_JOB_TYPED`: the
+  style (half the rig's, else Sagitta or Keyhole; never the K-turn, whose second half the operator backs and the
+  harness's operator does not: driven forward to its end it landed 10-12 m beside the pass), the teardrop at obstacles (40 %), U-turns near the crop
+  (40 %), the turn planned for the implement (half: a front implement's centre, or a trailed one's wide exit or
+  whole turn, by the rig's tool type; a rear-mounted spreader has no such plan and stays on the tractor's), a way through the headland at a dead end (half Drive,
+  else Off) and a new line joined at the start of the pass (30 %, else the nearest point). Never Ask: the
+  harness's operator answers no offer. Drawn last, so a seed of a night before them draws the same field, rig,
+  line, start, skip and obstacles, now with these choices typed too. The R jobs keep the farmer's profile, so
+  these choices were driven on the farm's fields by no job before (2 Dec 2026).
+- The changes are made in a copy of the field folder, never in the farmer's: in a new folder of the run's own
+  in the system's temp folder, deleted when the run ends. A field list entry that is not a plain folder name
+  is not run.
+- An implement to one side starts on the boundary side, along A to B, whatever the start's way drawn (as the
+  R jobs); the job's steps say the way it started.
+- A start mid-field leaves the passes before it unworked: the job is judged as a run from a pass on, as
+  with `AGOPENWEB_SCENARIO_FROM_PASS`, except with *ignore worked tracks*, where the snake comes back for
+  them and the whole field is judged. The first-turn-to-the-edge check is left out for such a start.
+- The jobs are X1 to XN. The seed is in each job's title and story, with everything it drew.
+
+| Variable | |
+|---|---|
+| `AGOPENWEB_JOB_RANDOM` | How many random jobs (0 to 99). Without it (or `_SEEDS`) the test is ignored |
+| `AGOPENWEB_JOB_RANDOM_SEED` | Optional: the night's base; its jobs' seeds are base × 100 + 1 to N. By default today's date (UTC, `yyyyMMdd`), so each night draws other jobs |
+| `AGOPENWEB_JOB_RANDOM_SEEDS` | Optional: `,`-separated seeds, run again exactly (in place of the two above) |
+
+The other farm variables are read as for the R jobs; `AGOPENWEB_JOB_SKIP` is used where a job keeps the
+field's skip.
+
+```bash
+AGOPENWEB_JOB_FIELDS=~/AgOpenWeb/Fields AGOPENWEB_JOB_FIELD_LIST="Field A;Field B" AGOPENWEB_JOB_RANDOM=4 \
+  dotnet test Tests/AgOpenWeb.FieldJobScenarios.Tests/ -c Release --filter "FullyQualifiedName~Farm_jobs_random"
+# one job again:
+AGOPENWEB_JOB_FIELDS=... AGOPENWEB_JOB_FIELD_LIST=... AGOPENWEB_JOB_RANDOM_SEEDS=2026112803 dotnet test ...
+```
+
+The report goes to `farm-random-job-scenarios-report.md`, or to `AGOPENWEB_SCENARIO_REPORT`. The seed
+needs the same field list, in the same order, to draw the same job. `FarmRandomJobTests` (unit) checks
+that a seed always draws the same job and what the field's copy holds.
 
 ## Turn interventions: an operator who acts during a U-turn
 

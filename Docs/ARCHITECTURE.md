@@ -302,6 +302,9 @@ public class GuidanceConfig : ReactiveObject
     public double UTurnRadius { get; set; }
     public double UTurnExtension { get; set; }
     public double UTurnDistanceFromBoundary { get; set; }
+    public double UTurnCrossGap { get; set; }   // drive across a headland gap up to this many metres; 0 = turn
+    public LineEntryMode LineEntryMode { get; set; } // joining a new line in the headland: Nearest, Ask, PassStart (fork only)
+    public double LineEntryStraight { get; set; }    // straight on the pass before the headland line, m
     public double UTurnSmoothing { get; set; }
     public double MaxTurnLength { get; set; }   // the search planner's longest turn (planner switch)
 
@@ -460,7 +463,9 @@ info, the network watcher and network info, the VT service). Every service is a 
 2. **Subscribe.** The view model is made on the host loop; its constructor only subscribes to the
    events it shows. It starts nothing.
 3. **Start.** `WebBackend.StartServices` starts them in a stated order: battery, AutoSteer, the GPS
-   pipeline, the 100 Hz control loop, chart data, `RenderPose`, then the view model's own start
+   pipeline, the 100 Hz control loop, chart data, `RenderPose`, the fork's `LowObstacleService` (what the
+   operator is told about a ditch, its notice joined to the view model's toast) and `ImplementGpsService` (the
+   GPS on a trailed implement: its 5 Hz look at its setting), then the view model's own start
    once the UDP port is open. A service started before the view model subscribed would send its
    first events to nobody.
 4. **Stop.** `WebBackend.StopServices`, when the web server stops: the reverse order.
@@ -662,6 +667,81 @@ steerAngle = atan(2 * wheelbase * sin(α) / lookAheadDistance)
 |------|-----------|---------|
 | 9999 | Receive | GPS/PANDA sentences from AiO board |
 | 8888 | Send | PGN messages to modules (broadcast 192.168.5.255) |
+| 9990 | Receive | Fork only, off by default: `$PANDA` / `$PAOGI` from a GPS on a trailed implement, shown and recorded, never steered by (GPS_RECEIVERS.md) |
+
+### A module heard on two network links
+
+The module sockets are bound to every address, so a host with two links to the modules' subnet (a tablet cabled
+to the router that has also joined the router's Wi-Fi) gets every broadcast once per link. The Wi-Fi copy comes
+late, because the router holds broadcasts for the Wi-Fi beacon and sends a few at each. Taken as news, a late copy
+of a fix put the tractor 0.3-0.5 m back (the dual reverse test read a reverse and paused the steering), and a late
+PGN 253 looked like the steer switch going off. AgIO binds the same way (`UDP.designer.cs`, `Bind(IPAddress.Any, 9999)`)
+and takes every copy; refusing to work is ours.
+
+How late: about 0.3 s in the app's GPS log the day it was found (a tester's tractor, 20 Nov 2026). Measured on
+the same router two days later, 10 minutes with the app closed and a listener on port 9999 that asks for each
+datagram's link, the module answering a hello 20 times a second on top of its position:
+
+| | Cable | Wi-Fi |
+|---|---|---|
+| Datagrams a second | 79 | 39 |
+| How they arrive | as sent | 8 every 205 ms (every second beacon) |
+| Behind the cable | | 1.49 to 1.73 s, median 1.56 s |
+
+The router sent 8 held broadcasts at every second beacon and no more, so about 60 stayed waiting and the rest
+were dropped. Linux's driver for MediaTek MT7603/MT7628 Wi-Fi does exactly that (`mt7603/beacon.c`, at most 8
+after a beacon) and Linux keeps up to 128 waiting (`AP_MAX_BC_BUFFER`): 128 at that pace is 3.3 s. A router holds
+broadcasts only while a device on its Wi-Fi is in power save, so the delay comes and goes; why it was shorter on
+the 20th is not known.
+
+**The rule: two links to the modules are an installation fault, and the app does not work with it.** Nothing
+is compared, dropped selectively or chosen between the links:
+- `UdpCommunicationService` asks each socket except the loopback one for the link a datagram came in on
+  (IP_PKTINFO, `BeginReceiveMessageFrom`), and `TwoLinkDetector` (`Services/Network`) watches each sender's
+  address. A module is on two links when it is heard on both, on each at least 10 datagrams in a row with no
+  gap over 1 s (`Repeats`, `GapMs`). One stray datagram, or a few, never is: a detection stops the app.
+- One detector serves every socket that gives the link (the module port and the GPS ports), and only what the app
+  uses counts: a PGN with its header (0x80 0x81) or a GPS text line (`TwoLinkDetector.IsModuleData`). A sender is
+  followed on up to 4 links (`MaxLinks`); a run counts up to `Repeats` and stays there. At most 64 senders are
+  followed (`MaxSenders`): the next one takes the place of the quietest one never found on two links, and with
+  none such it is not followed (a module found is never forgotten while it is still heard). After Sourcery's
+  review of fork #328 (6 Dec 2026): one detector per socket missed a module heard through two sockets, a stranger's
+  datagrams could stop the app, a third link shared a record with another, and the list was cleared when full.
+- While it is, nothing from that module is used, from either link: no position, no guidance, no steering.
+  `MainViewModel.UpdateSecondLinks` holds the state the app goes to when control ends (`OnBrowserControlEnded`:
+  AutoSteer, Free Drive, the sections, a section On by hand too, and the steer wizard off), again at the next
+  status tick if anything is turned on. A failure of that hold is logged and tried again at the next tick: it
+  never leaves the 100 ms module loop, whose catch is outside its loop.
+- The operator is told over the map, in place of GPS lost, until it clears (`#twolinks`, `IsOnTwoLinks` in the
+  status frame): the module, both links by name and as cable or Wi-Fi (`LinkKind`), and the fix. On cable and
+  Wi-Fi that is only "turn the Wi-Fi off (or take the tablet off that network) and keep the cable", never the
+  cable: module data needs a cable (on the Wi-Fi it comes 1.5 s late, in bursts, half lost, a transport fault
+  the app cannot fix), and with one link left there is nothing to detect, so the app would guide on the Wi-Fi
+  unwarned. Two cables, or links of a kind not known: "disconnect one of the two". Network IO names both links; the bug
+  report's `system_info.txt` has a `Two network links:` line with how often it was found and how many datagrams
+  were not used. The log has `[UDP] ... is heard on two network links` with both links, and its end.
+- It clears by itself when one link has been quiet for 1 s, and the module is used again. Nothing comes back
+  on by itself.
+- On the tester's router it is found within half a second of both links carrying the module (10 in a row on
+  the Wi-Fi by its second beacon); up to then the second link's first datagrams are used, as before.
+- Checked on Linux setups where a datagram might come twice for an innocent reason (network namespaces, the
+  module's broadcast to 192.168.5.255 and to 255.255.255.255): a bridge `br0` with the cable and a VM's tap,
+  `docker0` and `virbr0` beside the cable, two addresses on one interface: one link. A macvlan interface on the
+  cable with its own address on the modules' subnet is two links: every datagram really comes twice there.
+  macOS and Windows virtual adapters are not checked here.
+- **Where the system does not give the link, nothing can be detected and every datagram is used, as before**
+  (the socket is asked once; if it can't, a warning is logged and receiving goes on without it).
+
+Tests: `TwoLinkDetectorTests` (the tester's router replayed: found, nothing used, cleared when the cable is
+pulled, found when it is plugged in; stray datagrams never found; three links, a stranger, a full list, one detector
+for every socket, nothing allocated with none found), `TwoLinksTests` (the stop and its hold, a hold that fails).
+
+**Fork only.** This is the code of official PR #900, which was closed (25 Nov 2026) in favour of official #944
+(*Data quality: one monitor, many sensors*): there `FixTimeSensor` only warns (a toast and a `[Data]` log line)
+when positions come a second time or late, and nothing is stopped. The fork keeps the stop and runs #944's sensors
+beside it: a module on two links is held by `TwoLinkDetector` first, so the data quality sensors see only the
+datagrams that are used. In the fork's status frame the two-link fields come after `LineTune`, and #944's
+`DataQuality` after them, last.
 
 ### PGN Message Format
 

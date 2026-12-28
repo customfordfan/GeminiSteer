@@ -174,6 +174,7 @@ public class TrackManagementTests
             Points = new List<Vec3> { new(0, 0, north), new(0, 100, north) },
         };
         vm.SelectedTrack = track;
+        vm.State.Guidance.ActiveTrack = track;   // the cycle has run on it: its mirror
         vm.State.Guidance.HowManyPathsAway = 3;
         vm.State.Guidance.NudgeOffset = 0.2;
         builder.GpsPipelineService.ClearReceivedCalls();

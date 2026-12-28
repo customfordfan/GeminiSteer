@@ -234,6 +234,17 @@ What changed from the spike, each for a reason:
   a line only where it is known already, and is kept as a quick turn is; the filling of the table
   settles the lines with nothing waiting on it. The longest wait is then 4 s as before, and the
   turns settled are the same.
+- *A turn that leaves its pass early says what it left* (#1113, a tester's drive of 2026-12-19): an
+  obstacle over the end of the next pass puts the landing past it, so the turn begins in the crop,
+  well before the headland line. The tool works the pass into the turn's first metres; the ground
+  between there and the headland line is never worked (the headland laps stop at the line), and the
+  stretch counts as worked (all but the landing room, `WorkedStretches.LeftOver`). The early turn is
+  the cost's trade and stays; the operator is now told, once, as the turn ends: which pass and how
+  many metres at its end are not worked (`WorkedStretches.LeftUnworked`: from the job's coverage,
+  between the end of `WorkedPart` and where the coverage begins, when the turn left over 5 m before
+  that end). The stretch is not offered again: a stretch is driven whole, from one end, and a
+  pass driven again for a few metres at its end is not what an operator does; that piece is worked
+  by hand.
 
 **The two long turns of the round, run again as unit tests on their fields.**
 - *Olival, pass 3 onto 4* (the round: 133 m, "16 m the wrong way, then 85 m across worked
@@ -344,6 +355,18 @@ pattern to lose (the snake's order thrown away after a turn off it was the spike
   offered. Measured both ways on 47 fields: without the rule 687 moves by hand in place of 695,
   and the turns longer (99 % under 127 m in place of 117 m, the longest 398 m in place of 368 m).
   The rule stays; it decides little.
+- *A stretch in the headland is not ground left* (#1145): with a work area, a stretch with nothing of it
+  inside (sampled every 5 m along the tool's line and both edges of the pass's width, 1 m in) is not ground
+  to work. The passes along a side fence that runs with the track lie in the headland band, worked by the
+  passes round the field; offered at the last pass (J1, Olival), the turn across the field to them was
+  searched until the time ran out, and the operator was told "No turn was found in the time allowed" with the
+  field done. Now, once no stretch with ground is left, they are not offered and it is "End of field reached".
+  - While ground is left they are offered as before: driven, they are the way to pieces otherwise too far
+    off (J14, Baetas: passes 29 to 33, then back to the far ends of passes 0 to 14). Left out at once, the
+    order from pass 28 had only a pass across the field, and the field ended 4.5 points short.
+  - The edges count: a 21 m cultivator's edge pass has its line in the headland and its inner half on
+    cultivated ground no other pass covers (J11). 1 m in: a sliver along the edge beside the next pass (J1,
+    0.5 m deep) is covered by the implement on that pass.
 
 The plain walk now runs on the planner (`PlannerWalkTests`: 47 fields in the test run, one case
 in thirteen by hand). 426 fields, all four modes, with the order and the landing as 1.8 left

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using AgOpenWeb.Models.State;
 using AgOpenWeb.Services.Interfaces;
 using Microsoft.Extensions.Logging;
 
@@ -56,6 +57,33 @@ public partial class MainViewModel
         if (SwitchAllSectionsOff())
             _audioService.Play(SoundEffect.SectionOff);
     }
+
+    /// <summary>A module heard on two network links (<c>TwoLinkDetector</c>: nothing from it is used): the app holds the
+    /// state control ends in (AutoSteer, Free Drive, the sections, the steer wizard off) until one link is disconnected,
+    /// again at each tick if anything is turned on; a failure is logged and tried again at the next one.</summary>
+    internal void UpdateSecondLinks(IReadOnlyList<SecondLink> links)
+    {
+        if (links.Count > 0 || State.Connections.SecondLinks.Count > 0) State.Connections.SecondLinks = links;
+        bool now = false;
+        foreach (var l in links) now |= l.Now;
+
+        if (now != State.Connections.IsOnTwoLinks)
+        {
+            State.Connections.IsOnTwoLinks = now;
+            if (now) _logger.LogWarning("Modules heard on two network links: AutoSteer, Free Drive and the sections held off");
+            else _logger.LogInformation("Modules heard on one network link again");
+        }
+        // Never out of the 100 ms module loop: it stopped for good, this hold and the GPS-lost check with it (fork #328).
+        try
+        {
+            if (now && (IsAutoSteerEngaged || IsSectionMasterOn || IsManualSectionMode || AnySectionNotOff()
+                        || _autoSteerService.IsInFreeDriveMode || AutoSteerConfigViewModel?.IsFreeDriveMode == true || IsSteerWizardOpen))
+                OnBrowserControlEnded(TwoLinksReason);
+        }
+        catch (Exception ex) { _logger.LogError(ex, "[Control] Holding off for two network links failed; tried again in 100 ms"); }
+    }
+
+    internal const string TwoLinksReason = "the modules are heard on two network links";
 
     /// <summary>
     /// Both masters off and every section button Off, at once: the module gets no on bit from

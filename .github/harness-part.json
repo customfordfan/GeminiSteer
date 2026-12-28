@@ -1,0 +1,9 @@
+{
+ "head": "b911f0f7df50e60057d73b446613627eefcd3a94",
+ "base": "e4311b62bad69552db92b53ef79a1509e36d626c",
+ "runs": {
+  "job": [ { "side": "fix-1", "only": "path" } ],
+  "vehicle-tool": [ { "side": "fix-1", "only": "careless" } ],
+  "web-client": [ { "side": "fix-1", "only": "" } ]
+ }
+}

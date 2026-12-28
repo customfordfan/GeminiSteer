@@ -11,9 +11,9 @@ namespace AgOpenWeb.ViewModels.Tests;
 
 /// <summary>
 /// A track keeps the pass width its pass and nudge were counted in, so another implement reads no nudge nobody made
-/// (<c>TrackPassPositionTests</c> in Models for the reading). A tester's track was saved on pass -16 with
+/// (fork only; <c>TrackPassPositionTests</c> in Models for the reading). A tester's track was saved on pass -16 with
 /// an 8 m boom and opened with a 3 m drill: the pass label read "100 cm&gt;" and the whole day ran 1 m right of the
-/// line (3 Dec 2026).
+/// line (Eucaliptal, 3 Dec 2026).
 /// </summary>
 [TestFixture, NonParallelizable] // the static configuration store's implement
 public class TrackPassWidthTests
@@ -47,9 +47,9 @@ public class TrackPassWidthTests
         config.Tool.Overlap = 0;
     }
 
-    private static Track AB(double nudgeDistance = 0, double passWidth = 0) => new()
+    private static Track AB(double nudgeDistance = 0, double passWidth = 0, string name = "A+ 15:45") => new()
     {
-        Name = "A+ 15:45",
+        Name = name,
         Points = new List<Vec3> { new(0, 0, 0), new(0, 100, 0) },
         NudgeDistance = nudgeDistance,
         PassWidth = passWidth,
@@ -84,9 +84,7 @@ public class TrackPassWidthTests
             vm.SavedTracks.Add(track);
             vm.SelectedTrack = track;
             // the cycle's mirror for this track: pass -16 and a nudge of 0.2 m right, with the 8 m boom
-            vm.State.Guidance.ActiveTrack = track;
-            vm.State.Guidance.HowManyPathsAway = -16;
-            vm.State.Guidance.NudgeOffset = 0.2;
+            CycleRanOn(vm, track, -16, 0.2);
 
             vm.SaveTracksToFile();
             Assert.That(track.NudgeDistance, Is.EqualTo(-127.8).Within(1e-9));
@@ -123,10 +121,154 @@ public class TrackPassWidthTests
         Assert.That(nudge, Is.EqualTo(-0.5).Within(1e-9));
     }
 
+    // A line chosen anew goes to the pipeline with its own pass and nudge, and keeps them until a cycle has taken it:
+    // State.Guidance is the cycle's and holds the last line's until then. The cycle button pushed the line a second time
+    // with the last line's pass and nudge: a tester's A+300 opened with the Boundary Curve's -0.656 m, and A+351 after it
+    // (Couto da Ribeira, 5 Dec 2026).
+
+    /// <summary>
+    /// What a GPS cycle on <paramref name="track"/> leaves in the view model's mirror, through the one door the rules
+    /// allow (<c>ApplyGpsCycleResult</c>), not written into <c>State.Guidance</c> (Sourcery on the review copy of
+    /// official #1043).
+    /// </summary>
+    private static void CycleRanOn(MainViewModel vm, Track track, int pass, double nudge) =>
+        vm.ApplyGpsCycleResult(new AgOpenWeb.Models.State.GpsCycleResult
+        {
+            Guidance = new AgOpenWeb.Models.Pipeline.GuidanceSnapshot { ActiveTrack = track, HowManyPathsAway = pass, NudgeOffset = nudge },
+        });
+
+    /// <summary>The last track, pass and nudge the view model gave the pipeline.</summary>
+    private static (object? Track, int Pass, double Nudge) LastPush(MainViewModelBuilder builder)
+    {
+        var args = builder.GpsPipelineService.ReceivedCalls()
+            .Last(c => c.GetMethodInfo().Name == "SetActiveTrack").GetArguments();
+        return (args[0], (int)args[1]!, (double)args[2]!);
+    }
+
+    /// <summary>The Boundary Curve driven on pass 10, 0.6 m left, and a line left on pass 12, 0.4 m right, in 3 m passes.</summary>
+    private static (MainViewModel Vm, Track Curve, Track Next) DrivingTheCurve(MainViewModelBuilder builder)
+    {
+        UseImplement(3);
+        var vm = builder.Build();
+        var curve = AB(nudgeDistance: 10 * 3 - 0.6, passWidth: 3, name: "Boundary Curve");
+        var next = AB(nudgeDistance: 12 * 3 + 0.4, passWidth: 3, name: "A+300");
+        vm.SavedTracks.Add(curve);
+        vm.SavedTracks.Add(next);
+        vm.SelectedTrack = curve;
+        CycleRanOn(vm, curve, 10, -0.6);   // the cycle has run on the curve
+        builder.GpsPipelineService.ClearReceivedCalls();
+        return (vm, curve, next);
+    }
+
+    [Test]
+    public void The_cycle_button_gives_the_next_line_its_own_pass_and_nudge_not_the_last_lines()
+    {
+        var builder = new MainViewModelBuilder();
+        var (vm, _, next) = DrivingTheCurve(builder);
+
+        vm.CycleABLinesCommand!.Execute(null);
+
+        Assert.That(vm.SelectedTrack, Is.SameAs(next));
+        var (track, pass, nudge) = LastPush(builder);
+        Assert.That(track, Is.SameAs(next));
+        Assert.That(pass, Is.EqualTo(12));
+        Assert.That(nudge, Is.EqualTo(0.4).Within(1e-9));
+        builder.GpsPipelineService.DidNotReceive().SetActiveTrack(next, 10, Arg.Any<double>());
+    }
+
+    [Test]
+    public void A_push_before_the_cycle_has_run_keeps_the_chosen_lines_own_pass_and_nudge_and_after_it_the_cycles()
+    {
+        var builder = new MainViewModelBuilder();
+        var (vm, _, next) = DrivingTheCurve(builder);
+
+        vm.SelectedTrack = next;                    // chosen from the list
+        // Only Offset Fix's own push counts: the choice pushed the same pair, so a zero that pushed nothing passed
+        // (Sourcery on fork #576).
+        builder.GpsPipelineService.ClearReceivedCalls();
+        vm.OffsetFixZeroCommand!.Execute(null);    // the guidance pushed again before any cycle has run
+
+        var (track, pass, nudge) = LastPush(builder);
+        Assert.That(track, Is.SameAs(next));
+        Assert.That(pass, Is.EqualTo(12));
+        Assert.That(nudge, Is.EqualTo(0.4).Within(1e-9));
+
+        // the cycle has run on it, and a lateral move took it to pass 13: that is what is pushed again
+        CycleRanOn(vm, next, 13, 0.4);
+        builder.GpsPipelineService.ClearReceivedCalls();
+        vm.OffsetFixZeroCommand!.Execute(null);
+
+        (track, pass, nudge) = LastPush(builder);
+        Assert.That(track, Is.SameAs(next));
+        Assert.That(pass, Is.EqualTo(13));
+        Assert.That(nudge, Is.EqualTo(0.4).Within(1e-9));
+    }
+
+    [Test]
+    public void Swap_AB_of_a_line_just_chosen_mirrors_its_own_pass_not_the_last_lines()
+    {
+        var builder = new MainViewModelBuilder();
+        var (vm, _, next) = DrivingTheCurve(builder);
+        vm.SelectedTrack = next;
+
+        vm.SwapTrackABAt(1);   // before any cycle has run on it
+
+        // pass 12 right of A->B, 0.4 m nudged, is pass -13 left of B->A with -0.4
+        var (track, pass, nudge) = LastPush(builder);
+        Assert.That(track, Is.SameAs(next));
+        Assert.That(pass, Is.EqualTo(-13));
+        Assert.That(nudge, Is.EqualTo(-0.4).Within(1e-9));
+    }
+
+    [Test]
+    public async Task A_line_saved_before_the_width_was_kept_opens_with_the_drill_without_the_sprayers_nudge()
+    {
+        // A tester's A+300, saved on pass 12 of the 8 m sprayer with no width kept (96 m), opened with the 2.956 m drill
+        // nudged +1.408 m (Couto da Ribeira, 5 Dec 2026). The 8 m is his sprayer's tool profile.
+        string root = Path.Combine(Path.GetTempPath(), "aow-oldline-" + Guid.NewGuid().ToString("N"));
+        string dir = Path.Combine(root, "F"), tools = Path.Combine(root, "ToolProfiles");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var sprayer = new ConfigurationStore { NumSections = 1 };
+            sprayer.Tool.SetSectionWidth(0, 800);
+            sprayer.Tool.Overlap = 0;
+            AgOpenWeb.Services.Profile.ToolProfileJsonService.Save(tools, "Sprayer", sprayer);
+            var outer = new AgOpenWeb.Models.BoundaryPolygon();
+            foreach (var (e, n) in new[] { (-200.0, -200.0), (200.0, -200.0), (200.0, 200.0), (-200.0, 200.0) })
+                outer.Points.Add(new AgOpenWeb.Models.BoundaryPoint(e, n, 0));
+            outer.UpdateBounds();
+            AgOpenWeb.Services.GeoJson.GeoJsonFieldService.Save(new AgOpenWeb.Models.Field
+            {
+                Name = "F", DirectoryPath = dir, Origin = new AgOpenWeb.Models.Position { Latitude = 39.42, Longitude = -7.53 },
+                Boundary = new AgOpenWeb.Models.Boundary { OuterBoundary = outer },
+            }, tracks: null);
+            AgOpenWeb.Services.GeoJson.GeoJsonFieldService.SaveTracks(dir, new[] { AB(nudgeDistance: 96, name: "A+300") });
+
+            UseImplement(2.956);
+            var builder = new MainViewModelBuilder { FieldService = new AgOpenWeb.Services.FieldService() };
+            builder.SettingsService.Settings.Returns(new AgOpenWeb.Models.AppSettings { FieldsDirectory = root });
+            builder.ConfigurationService.ToolsDirectory.Returns(tools);
+            var vm = builder.Build();
+            await vm.OpenFieldAsync(dir, "F");
+            var track = vm.SavedTracks.Single(t => t.Name == "A+300");
+            builder.GpsPipelineService.ClearReceivedCalls();
+
+            vm.SelectedTrack = track;
+
+            Assert.That(track.PassWidth, Is.EqualTo(8).Within(1e-9));
+            var (pushed, pass, nudge) = LastPush(builder);
+            Assert.That(pushed, Is.SameAs(track));
+            Assert.That(nudge, Is.EqualTo(0).Within(1e-9), "read in 2.956 m it was +1.408 m");
+            Assert.That(pass, Is.EqualTo(33), "pass 12 of 8 m runs 100 m right; the drill's pass nearest it");
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+    }
+
     [Test]
     public void Swap_AB_of_a_track_with_a_width_not_kept_mirrors_it_in_the_implements_width()
     {
-        // A width the field file does not keep (1.5 km) is no width for the track: mirrored in it, the
+        // Sourcery on fork #615. A width the field file does not keep (1.5 km) is no width for the track: mirrored in it, the
         // swapped track was 1.5 km off and kept no width, and the next read put it on another pass.
         UseImplement(3);
         var vm = new MainViewModelBuilder().Build();

@@ -196,6 +196,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private int _lastPersistedGpFitCount;
     private bool _pairingDirty;
     private bool _borrowedRollWarnedThisSession;
+    private bool _engagedWithDedicatedImplementRoll;
     private volatile bool _rigConfigDirty = true;
     private string _lastDisengageReason = string.Empty;
 
@@ -473,6 +474,9 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         }
     }
 
+    private bool IsPassiveSteerActive =>
+        _configStore.Connections.ImplementSteerEnabled || _configStore.Tool.IsPassiveSteerEnabled;
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void UpdateCycle(
         GpsData tractorData,
@@ -488,9 +492,14 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         bool autoSteerEngaged,
         bool isInYouTurn = false)
     {
-        if (!_configStore.Tool.IsPassiveSteerEnabled)
+        if (!IsPassiveSteerActive)
         {
             return;
+        }
+
+        if (_implementReceiverService is Implement.ClaudesteerImplementReceiverBridge bridge)
+        {
+            bridge.IngestFromLink();
         }
 
         bool shouldFlushAfterDisengage = false;
@@ -508,6 +517,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 _lastCommandedSteerDeg = 0.0;
                 _lastMpcSolveEpochMs = 0;
                 _borrowedRollWarnedThisSession = false;
+                _engagedWithDedicatedImplementRoll = false;
                 _pendingFreshAcquisition = true;
                 _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
                 _latestLeadInRefOffsetM = 0.0;
@@ -643,6 +653,14 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
 
             var snap = _estimator.Current;
+            if (!autoSteerEngaged)
+            {
+                _engagedWithDedicatedImplementRoll = false;
+            }
+            else if (snap.ActiveRollSource == ImplementRollSource.Sensor)
+            {
+                _engagedWithDedicatedImplementRoll = true;
+            }
             RecordRollCycleAndTransitionLocked(in snap);
             if (!isReverse && !isInYouTurn)
             {
@@ -1236,7 +1254,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         out double workingPointCrossTrackM)
     {
         workingPointCrossTrackM = 0.0;
-        if (!_configStore.Tool.IsPassiveSteerEnabled)
+        if (!IsPassiveSteerActive)
         {
             return false;
         }
@@ -1530,7 +1548,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         out double workingPointCrossTrackM)
     {
         workingPointCrossTrackM = 0.0;
-        if (!_configStore.Tool.IsPassiveSteerEnabled || recordedPath == null)
+        if (!IsPassiveSteerActive || recordedPath == null)
         {
             return false;
         }
@@ -1658,7 +1676,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         out double workingPointCrossTrackM)
     {
         workingPointCrossTrackM = 0.0;
-        if (!_configStore.Tool.IsPassiveSteerEnabled)
+        if (!IsPassiveSteerActive)
         {
             return false;
         }
@@ -2021,6 +2039,10 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private static long NormalizeImplementEpochMsLocked(in ImplementGpsPacket pkt, long referenceTractorEpochMs)
     {
         long implEpochMs = pkt.UtcEpochMs;
+        if (implEpochMs <= 0 && referenceTractorEpochMs > 0)
+        {
+            return referenceTractorEpochMs;
+        }
         if (!pkt.HasLocalCoordinates && referenceTractorEpochMs > 0)
         {
             long diffMs = implEpochMs - referenceTractorEpochMs;
@@ -2275,6 +2297,14 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             return true;
         }
 
+        if (_engagedWithDedicatedImplementRoll &&
+            isJointed &&
+            snap.ActiveRollSource != ImplementRollSource.Sensor)
+        {
+            reason = LostDedicatedImplementRollReason;
+            return true;
+        }
+
         // 6. Estimator tractor RTK loss
         if (snap.HealthStatus == EstimatorHealthStatus.TractorFixOrRtkLost)
         {
@@ -2388,6 +2418,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _turnTrackingInitialized = false;
         _lastSolvedRecordedGuide = null;
         _lastGuidanceMode = PassiveSteerGuidanceMode.None;
+        _engagedWithDedicatedImplementRoll = false;
         _autoSteerService.Disengage();
     }
 
@@ -2618,6 +2649,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
         _latestLeadInRefOffsetM = 0.0;
         _borrowedRollWarnedThisSession = false;
+        _engagedWithDedicatedImplementRoll = false;
 
         LoadActivePairingLocked();
         PublishLocked();
@@ -2661,7 +2693,29 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     {
         var v = store.Vehicle;
         var t = store.Tool;
+        var c = store.Connections;
         var linkage = ImplementLinkageTypeResolver.FromToolConfig(t);
+
+        double implHitchLen = Math.Max(0.1, Math.Abs(t.TrailingHitchLength));
+        double tankHitchLen = Math.Max(0.1, Math.Abs(t.TankTrailingHitchLength));
+        double tankRearHitch = Math.Max(0.0, t.TankRearHitchLength);
+        double implAntBehindAxle = t.ImplementAntennaBehindAxle;
+        double implAntOffset = t.ImplementAntennaOffset;
+        double implAntHeight = Math.Max(0.0, t.ImplementAntennaHeight);
+
+        if (c.ImplementSteerEnabled)
+        {
+            implAntHeight = Math.Max(0.0, c.ImplementGpsAntennaHeight);
+            implAntOffset = c.ImplementGpsAntennaRight;
+            if (linkage is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor)
+            {
+                implAntBehindAxle = c.ImplementGpsAntennaBehindHitch - implHitchLen;
+            }
+            if (linkage == ImplementLinkageType.TowBetweenTractor && tankRearHitch <= 0.0)
+            {
+                tankRearHitch = tankHitchLen;
+            }
+        }
 
         double tractorHitch = linkage switch
         {
@@ -2684,15 +2738,15 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             TractorAntennaOffset = v.AntennaOffset,
             TractorAntennaHeight = Math.Max(0.0, v.AntennaHeight),
             MaxSteerAngleDeg = Math.Clamp(v.MaxSteerAngle, 5.0, 75.0),
-            ImplementHitchLength = Math.Max(0.1, Math.Abs(t.TrailingHitchLength)),
+            ImplementHitchLength = implHitchLen,
             ToolToPivot = t.TrailingToolToPivotLength,
             ImplementOffset = t.Offset,
             WorkingWidth = Math.Max(0.5, store.ActualToolWidth),
-            ImplementAntennaBehindAxle = t.ImplementAntennaBehindAxle,
-            ImplementAntennaOffset = t.ImplementAntennaOffset,
-            ImplementAntennaHeight = Math.Max(0.0, t.ImplementAntennaHeight),
-            TankHitchLength = Math.Max(0.1, Math.Abs(t.TankTrailingHitchLength)),
-            TankRearHitch = Math.Max(0.0, t.TankRearHitchLength)
+            ImplementAntennaBehindAxle = implAntBehindAxle,
+            ImplementAntennaOffset = implAntOffset,
+            ImplementAntennaHeight = implAntHeight,
+            TankHitchLength = tankHitchLen,
+            TankRearHitch = tankRearHitch
         };
     }
 
@@ -2724,7 +2778,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
     private PassiveImplementSteerTelemetry BuildTelemetryLocked()
     {
-        bool enabled = _configStore.Tool.IsPassiveSteerEnabled;
+        bool enabled = IsPassiveSteerActive;
         var snap = _estimator.Current;
         var learn = _learner.Current;
         var linkage = _chainConfig.LinkageType;
@@ -2824,6 +2878,17 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
             FlushEvictedPairingIfAny();
         }
+        else if (e.PropertyName == nameof(ConnectionConfig.ImplementSteerEnabled))
+        {
+            lock (_syncLock)
+            {
+                if (!IsPassiveSteerActive)
+                {
+                    _engagedWithDedicatedImplementRoll = false;
+                }
+                PublishLocked();
+            }
+        }
     }
 
     private void FlushEvictedPairingIfAny()
@@ -2895,6 +2960,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _recordedProgressSegHint = 0;
         _lastGuidanceMode = PassiveSteerGuidanceMode.None;
         _borrowedRollWarnedThisSession = false;
+        _engagedWithDedicatedImplementRoll = false;
         _lastDisengageReason = string.Empty;
         ResetDiagnosticSessionLocked();
 
@@ -2985,6 +3051,14 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             {
                 _logger.LogWarning("[PassiveImplementSteer] Periodic pairing save failed: {Message}", ex.Message);
             }
+        }
+    }
+
+    public int CopyPredictedWorkingPath(Span<float> east, Span<float> north)
+    {
+        lock (_syncLock)
+        {
+            return _mpcController.CopyPredictedWorkingPath(east, north);
         }
     }
 

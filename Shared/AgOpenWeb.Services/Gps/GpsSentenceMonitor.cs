@@ -128,7 +128,7 @@ public sealed class GpsSentenceMonitor
             Whole.Record(result is NmeaParseResult.BadChecksum or NmeaParseResult.BadFields,
                 result == NmeaParseResult.BadChecksum, timestamp);
             if (slot.Timed >= 0 && (accepted || member))
-                Times.Record(slot.Timed, DataQuality.FixTimeSensor.TimeOfDayMs(data), timestamp);
+                Times.Record(slot.Timed, DataQuality.FixTimeSensor.TimeOfDay(data), timestamp);
 
             // A member of an open epoch is kept for the card but is not a fix: the rate and
             // the missed count follow emitted fixes.

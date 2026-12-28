@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2025 AgOpenWeb Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using AgOpenWeb.Services.Interfaces;
@@ -22,6 +23,23 @@ public class SteerWizardViewModel : WizardViewModel
     /// Persistent status bar showing live hardware data across all wizard steps.
     /// </summary>
     public override WizardStatusBarViewModel? StatusBar { get; }
+
+    /// <summary>
+    /// Where the tests that move the wheels (motor test, maximum steering angle, tune the wheel
+    /// response) write their start and result, one call a line. Set by MainViewModel after the
+    /// wizard is made, so the steps read it when they write.
+    /// </summary>
+    public Action<string>? Log { get; set; }
+
+    private readonly RollCalibrationStepViewModel _rollCal;
+
+    /// <summary>The tractor's roll zero by turning round for the Roll step (fork only): set by the backend as the wizard
+    /// opens, before that step is shown.</summary>
+    public AgOpenWeb.Services.AutoSteer.TractorRollTurnZeroService? RollTurn
+    {
+        get => _rollCal.RollTurn;
+        set => _rollCal.RollTurn = value;
+    }
 
     public SteerWizardViewModel(IConfigurationService configService,
         IUiDispatcher dispatcher, IAutoSteerService? autoSteerService = null)
@@ -45,12 +63,15 @@ public class SteerWizardViewModel : WizardViewModel
         // Step 5: Antenna Position (pivot + height + offset)
         AddStep(new AntennaSetupStepViewModel(configService));
 
+        // Step 5b: the implement GPS's antenna and roll zero (fork only; skipped unless Implement GPS is on)
+        AddStep(new ImplementGpsStepViewModel(configService));
+
         // Steps 6-10: AutoSteer-only steps (skipped when GPS Only)
         var hwConfig = new HardwareConfigStepViewModel(configService);
         hwConfig.SetHardwareStep(hardwareStep);
         AddStep(hwConfig);
 
-        var rollCal = new RollCalibrationStepViewModel(configService, autoSteerService);
+        var rollCal = _rollCal = new RollCalibrationStepViewModel(configService, autoSteerService);
         rollCal.SetHardwareStep(hardwareStep);
         AddStep(rollCal);
 
@@ -77,9 +98,17 @@ public class SteerWizardViewModel : WizardViewModel
         ackermannTest.SetHardwareStep(hardwareStep);
         AddStep(ackermannTest);
 
+        // Tune the wheel response (Minimum To Move, Max Limit, Proportional Gain) by
+        // measuring it; optional, before the page where the same values are typed by hand.
+        var tuneSteering = new TuneSteeringStepViewModel(configService, dispatcher, autoSteerService);
+        tuneSteering.SetHardwareStep(hardwareStep);
+        AddStep(tuneSteering);
+
         var steerGains = new SteeringGainsStepViewModel(configService, autoSteerService);
         steerGains.SetHardwareStep(hardwareStep);
         AddStep(steerGains);
+
+        autoCal.Log = maxSteer.Log = tuneSteering.Log = line => Log?.Invoke(line);
 
         // Step 11: Speed Limits + Sensors
         AddStep(new SpeedAndSensorsStepViewModel(configService));

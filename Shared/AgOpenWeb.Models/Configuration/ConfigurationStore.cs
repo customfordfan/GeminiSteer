@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
-using AgOpenWeb.Models.ImplementSteer;
 using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace AgOpenWeb.Models.Configuration;
@@ -20,8 +19,9 @@ public class ConfigurationStore : SettingsObject
     public ConfigurationStore()
     {
         Store = this;
-        foreach (var part in new SettingsObject[] { Vehicle, Tool, Guidance, Display, Simulator, Connections, Ahrs, Machine, Tram, AutoSteer })
+        foreach (var part in new SettingsObject[] { Vehicle, Tool, Guidance, Display, Simulator, Connections, Ahrs, Machine, Tram, AutoSteer, ForkExtras })
             part.Store = this;
+        Calibrations = new Calibration.CalibrationLog(() => ActiveVehicleProfileName);
     }
 
     private static ConfigurationStore? _instance;
@@ -54,6 +54,12 @@ public class ConfigurationStore : SettingsObject
     public TramConfig Tram { get; } = new();
     public AutoSteerConfig AutoSteer { get; } = new();
     public HotkeyConfig Hotkeys { get; } = new();
+    /// <summary>The fork's extras switched off on this computer (fork only; AppSettings).</summary>
+    public ForkExtrasConfig ForkExtras { get; } = new();
+
+    /// <summary>What the calibrations measured on the vehicle profile in use, kept in its history file by
+    /// <c>CalibrationHistoryService</c> (fork only).</summary>
+    public Calibration.CalibrationLog Calibrations { get; }
 
     // Profile management — split into vehicle and tool sides per the
     // AgOpenGPS 6.8.2-style vehicle/tool split (#346). The pre-split
@@ -124,12 +130,6 @@ public class ConfigurationStore : SettingsObject
         get => _activeToolProfilePath;
         set => SetProperty(ref _activeToolProfilePath, value);
     }
-
-    /// <summary>
-    /// Learned steering and slip model profile for the active (Vehicle + Tool) pairing.
-    /// Null before a profile pair is loaded; managed by <c>IConfigurationService</c>.
-    /// </summary>
-    public ImplementPairingProfile? ActiveImplementPairingProfile { get; set; }
 
     // Dirty tracking for save prompts
     private bool _hasUnsavedChanges;
@@ -214,6 +214,14 @@ public class ConfigurationStore : SettingsObject
     {
         get => _sectionPositions;
         set => Set(ref _sectionPositions, value);
+    }
+
+    private ImplementSteer.ImplementPairingProfile? _activeImplementPairingProfile;
+    /// <summary>Learned slip/GP pairing profile for the active (Vehicle, Tool) pair.</summary>
+    public ImplementSteer.ImplementPairingProfile? ActiveImplementPairingProfile
+    {
+        get => _activeImplementPairingProfile;
+        set => SetProperty(ref _activeImplementPairingProfile, value);
     }
 
     // Events for significant changes

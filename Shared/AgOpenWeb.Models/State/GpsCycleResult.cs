@@ -102,6 +102,14 @@ public record GpsCycleResult
     public LocalPlane? FirstFixLocalPlane { get; init; }
 
     /// <summary>
+    /// The plane this fix's metres are in (the one committed, the first fix's or the re-anchored one; null with none).
+    /// A cycle that started before another field's plane was pushed finishes in the last one's metres, and its result
+    /// reaches the host loop after the push: a reader that keeps positions across fixes leaves out a result of another
+    /// plane than its own (fork only: the implement's GPS, Sourcery on fork #654).
+    /// </summary>
+    public LocalPlane? Plane { get; init; }
+
+    /// <summary>
     /// Non-null on the single cycle where the cycle worker re-anchors the
     /// temporary local plane because the live GPS source has moved beyond
     /// the configured threshold from the existing origin (no field loaded).
@@ -127,10 +135,84 @@ public record GpsCycleResult
     public string? StatusMessage { get; init; }
 
     /// <summary>
+    /// Non-null on the cycle where the pass steered first runs into obstacles chosen as Go
+    /// around with no room to go round them (a U-turn is made before them): shown to the operator.
+    /// </summary>
+    public string? ObstacleNotice { get; init; }
+
+    /// <summary>
     /// Non-null on the cycle where a manual U-turn was refused, or a turn could not be made or
-    /// was missed (once, with its sound): why, shown to the operator.
+    /// was missed (once, with its sound): why, shown to the operator. And with the approach alarm, when
+    /// the tractor comes to the turn faster than it is comfortable to sit through: the speed to slow to.
     /// </summary>
     public string? YouTurnNotice { get; init; }
+
+    /// <summary>
+    /// Non-null on the cycle where RTK fixed was lost and the position's step taken out, the hold
+    /// reached its limit, or RTK fixed came back with an offset to let go (fork only): shown to the
+    /// operator.
+    /// </summary>
+    public string? RtkHoldNotice { get; init; }
+
+    /// <summary>
+    /// Non-null on the cycle where a bend round a Go around obstacle, or an automatic U-turn,
+    /// comes within a few seconds ahead with AutoSteer on and the tractor faster than it can be
+    /// followed at (fork only): the speed to slow down to, shown to the operator with a sound.
+    /// </summary>
+    public string? SlowDownNotice { get; init; }
+
+    /// <summary>How far the position is held off the receiver's, m (0 when not held; fork only).</summary>
+    public double RtkHoldM { get; init; }
+
+    /// <summary>The receiver's time of day on this fix (UTC, hundredths of a second; -1 none): pairs a GPS on the
+    /// implement with the tractor's fix of the same instant (fork only, <c>ImplementGpsService</c>).</summary>
+    public int FixTimeCentiseconds { get; init; } = -1;
+
+    /// <summary>The Offset Fix added to this fix's plane position (m): another GPS's position is moved by the same
+    /// to sit on this one's map (fork only).</summary>
+    public double DriftEasting { get; init; }
+    public double DriftNorthing { get; init; }
+
+    /// <summary>The fix is the simulator's, not a receiver's: its ground is made up, and the field's own ground map
+    /// is never written from it (fork only). The app's simulator, not the label on a fix:
+    /// a receiver's fixes fed under the simulator's sentence name with the simulator off are a receiver's.</summary>
+    public bool Simulated { get; init; }
+
+    /// <summary>The tractor's antenna on the field's plane, the Offset Fix added (as <see cref="Easting"/> has it): the
+    /// terrain map takes the ground under it from here (fork only).</summary>
+    public double AntennaEasting { get; init; } = double.NaN;
+    public double AntennaNorthing { get; init; } = double.NaN;
+
+    /// <summary>Whether <see cref="RollDegrees"/> is a reading (an IMU's, or a dual receiver's), not the 0 of a receiver
+    /// that sends none (fork only).</summary>
+    public bool RollValid { get; init; }
+
+    /// <summary>The tractor's pitch, degrees, + nose up; NaN with no IMU reading (fork only).</summary>
+    public double PitchDegrees { get; init; } = double.NaN;
+
+    /// <summary>
+    /// The way to the start of the pass through the headland (GuidanceConfig.LineEntryMode; fork
+    /// only): being driven, or offered to the operator when <see cref="LineEntryOfferPass"/> is set.
+    /// Null without one.
+    /// </summary>
+    public IReadOnlyList<Models.Base.Vec3>? LineEntryPath { get; init; }
+
+    /// <summary>While <see cref="LineEntryPath"/> is offered and not driven: the pass it leads to
+    /// ("26R"); null otherwise.</summary>
+    public string? LineEntryOfferPass { get; init; }
+
+    /// <summary>
+    /// Non-null on the cycle where AutoSteer joined a line at the nearest point because no way to
+    /// the start of the pass fits through the headland (fork only): shown to the operator.
+    /// </summary>
+    public string? LineEntryNotice { get; init; }
+
+    /// <summary>
+    /// Non-null on the cycle of a lateral move (fork only): the pass the line moved to, or why it
+    /// stayed (the pass lies wholly outside the hard outer boundary, a U-turn is being driven).
+    /// Shown to the operator.
+    /// </summary>
+    public string? PassNotice { get; init; }
 }
 
 /// <summary>

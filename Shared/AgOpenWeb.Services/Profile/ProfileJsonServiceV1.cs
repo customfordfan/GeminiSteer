@@ -182,8 +182,19 @@ public static class ProfileJsonServiceV1
                 TurnRadius = store.Guidance.UTurnRadius,
                 ExtensionLength = store.Guidance.UTurnExtension,
                 DistanceFromBoundary = store.Guidance.UTurnDistanceFromBoundary,
+                CrossGap = store.Guidance.UTurnCrossGap,
+                EntryMode = (int)store.Guidance.LineEntryMode,
+                EntryStraight = store.Guidance.LineEntryStraight,
+                ForFrontTool = store.Guidance.UTurnForFrontTool,
+                ForTrailedTool = store.Guidance.UTurnForTrailedTool,
+                TrailedOpen = store.Guidance.UTurnTrailedOpen,
+                DeadEndWay = (int)store.Guidance.DeadEndWay,
+                Teardrop = store.Guidance.UTurnTeardrop,
+                NearCrop = store.Guidance.UTurnNearCrop,
                 Style = store.Guidance.UTurnStyle,
                 Smoothing = store.Guidance.UTurnSmoothing,
+                GoAroundRadius = store.Guidance.GoAroundRadius,
+                GoAroundMargin = store.Guidance.GoAroundMargin,
             },
             General = new GeneralDto
             {
@@ -216,6 +227,16 @@ public static class ProfileJsonServiceV1
         store.Vehicle.Wheelbase = dto.Vehicle?.Wheelbase ?? 2.5;
         store.Vehicle.TrackWidth = dto.Vehicle?.TrackWidth ?? 1.8;
         store.Vehicle.Type = (VehicleType)(dto.Vehicle?.Type ?? 0);
+        // This format is older than the vehicle's colour, wheels, tyres and cab roof on the map (fork only): the
+        // picture as drawn, single wheels and its own tyres and roof, not the ones of the vehicle open before.
+        store.Vehicle.Color = VehicleConfig.DefaultColor;
+        store.Vehicle.DualWheels = 0;
+        store.Vehicle.FrontTyre = "";
+        store.Vehicle.RearTyre = "";
+        store.Vehicle.CabWidth = 0;
+        store.Vehicle.CabLength = 0;
+        store.Vehicle.CabBack = 0;
+        store.Vehicle.ImportedPicture = ""; // the app's own picture (fork only)
         store.Vehicle.MaxSteerAngle = dto.Vehicle?.MaxSteerAngle ?? 35.0;
         store.Vehicle.MaxAngularVelocity = dto.Vehicle?.MaxAngularVelocity ?? 35.0;
 
@@ -235,18 +256,38 @@ public static class ProfileJsonServiceV1
         store.Guidance.TramPasses = dto.Guidance?.TramPasses ?? 3;
         store.Guidance.TramDisplay = dto.Guidance?.TramDisplay ?? true;
         store.Guidance.TramLine = dto.Guidance?.TramLine ?? 1;
+        store.Tram.HighlightPasses = false; // v1 had no tram passes highlighted (fork only)
+        store.Tram.HighlightFirstPass = 1;
 
         // U-Turn settings
         store.Guidance.UTurnRadius = dto.YouTurn?.TurnRadius ?? 8.0;
         store.Guidance.UTurnExtension = dto.YouTurn?.ExtensionLength ?? 20.0;
         store.Guidance.UTurnDistanceFromBoundary = dto.YouTurn?.DistanceFromBoundary ?? 2.0;
+        store.Guidance.UTurnCrossGap = dto.YouTurn?.CrossGap ?? 0.0;
+        store.Guidance.LineEntryMode = dto.YouTurn?.EntryMode is int em && Enum.IsDefined(typeof(LineEntryMode), em)
+            ? (LineEntryMode)em : LineEntryMode.Nearest;
+        store.Guidance.LineEntryStraight = dto.YouTurn?.EntryStraight ?? GuidanceConfig.DefaultLineEntryStraight;
+        store.Guidance.UTurnForFrontTool = dto.YouTurn?.ForFrontTool ?? false;
+        store.Guidance.SetUTurnForTrailedTool(dto.YouTurn?.ForTrailedTool ?? false, dto.YouTurn?.TrailedOpen ?? false);
+        store.Guidance.DeadEndWay = dto.YouTurn?.DeadEndWay is int dw && Enum.IsDefined(typeof(DeadEndWayMode), dw)
+            ? (DeadEndWayMode)dw : GuidanceConfig.DefaultDeadEndWay;
+        store.Guidance.UTurnTeardrop = dto.YouTurn?.Teardrop ?? false;
+        store.Guidance.UTurnNearCrop = dto.YouTurn?.NearCrop ?? false;
         store.Guidance.UTurnStyle = dto.YouTurn?.Style ?? (int)Models.YouTurn.YouTurnType.SagittaStyle;
         store.Guidance.UTurnSmoothing = dto.YouTurn?.Smoothing ?? 14;
+        var dgo = new GuidanceConfig();
+        store.Guidance.GoAroundRadius = dto.YouTurn?.GoAroundRadius ?? dgo.GoAroundRadius;
+        store.Guidance.GoAroundMargin = dto.YouTurn?.GoAroundMargin ?? dgo.GoAroundMargin;
 
         // Tool config
         store.Tool.Width = dto.Tool?.Width ?? 6.0;
         store.Tool.Overlap = dto.Tool?.Overlap ?? 0.0;
+        // Held to the settings page's range; a value that is no number is 0 (a file edited by hand: fork only).
         store.Tool.Offset = dto.Tool?.Offset ?? 0.0;
+        store.Tool.TrailingMaxAngle = 0; // v1 had no largest angle to the tractor: no limit (fork only)
+        store.Tool.SteerTrimInWork = 0; // v1 had no steer angle in work: nothing added (fork only)
+        store.Tool.ImportedPicture = ""; // the app's own picture (fork only)
+        store.Tool.PassesOverLowObstacles = false; // v1 had no low obstacles: the implement keeps out of them (fork only)
         // v1 stored one hitch length under Tool: the tractor's hitch, and a fixed tool's working
         // point at it. It is the vehicle's drawbar and 3-point; the tool's distance is converted
         // after its type (below).
@@ -442,6 +483,25 @@ public static class ProfileJsonServiceV1
         public double TurnRadius { get; set; }
         public double ExtensionLength { get; set; }
         public double DistanceFromBoundary { get; set; }
+        // Going around obstacles; absent in profiles from before it.
+        public double? GoAroundRadius { get; set; }
+        public double? GoAroundMargin { get; set; }
+        public double? CrossGap { get; set; }
+        // Joining a new line in the headland (fork only): 0 nearest point, 1 ask, 2 start of the pass.
+        public int? EntryMode { get; set; }
+        public double? EntryStraight { get; set; }
+        // U-turns and the way onto a pass planned for a front implement's centre (fork only).
+        public bool? ForFrontTool { get; set; }
+        // A U-turn's exit swung wide for a trailed implement (fork only).
+        public bool? ForTrailedTool { get; set; }
+        // With it, the whole turn sized for the trailed implement where the passes are far enough apart (fork only).
+        public bool? TrailedOpen { get; set; }
+        // The way through the headland at a dead end (fork only): 0 off, 1 ask, 2 drive without asking.
+        public int? DeadEndWay { get; set; }
+        // The teardrop U-turn where an obstacle stops the pass (fork only).
+        public bool? Teardrop { get; set; }
+        // U-turns at the field's edge moved towards the crop, with the sections off in the headland (fork only).
+        public bool? NearCrop { get; set; }
         public int Style { get; set; }
         public int Smoothing { get; set; }
     }

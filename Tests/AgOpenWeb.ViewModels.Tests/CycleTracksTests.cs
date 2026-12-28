@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using AgOpenWeb.Models.Base;
+using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Track;
+using AgOpenWeb.Services.Interfaces;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace AgOpenWeb.ViewModels.Tests;
@@ -22,6 +25,9 @@ public class CycleTracksTests
         Name = name, Type = TrackType.ABLine, IsVisible = visible,
         Points = new() { new Vec3(e, 0, 0), new Vec3(e, 100, 0) },
     };
+
+    [TearDown]
+    public void TearDown() => ConfigurationStore.SetInstance(new ConfigurationStore());
 
     private static MainViewModel WithTracks(params Track[] tracks)
     {
@@ -81,6 +87,120 @@ public class CycleTracksTests
         Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("B"));
         Assert.That(vm.IsAutoSteerEngaged, Is.False);
         Assert.That(vm.IsYouTurnEnabled, Is.False);
+    }
+
+    private static Track Loop(string name) => new()
+    {
+        Name = name, Type = TrackType.Curve, IsClosed = true,
+        Points = new() { new Vec3(0, 0, 0), new Vec3(100, 0, 0), new Vec3(100, 100, 0), new Vec3(0, 100, 0), new Vec3(0, 0, 0) },
+    };
+
+    // Eucaliptal in the simulator (25 Nov 2026, hand test 55): U-turns on, the AB line, the
+    // Boundary Curve and the AB line again by the cycle button, and U-turns stayed off. The
+    // button turned them off before the closed track was chosen, so the closed track never
+    // knew they were on.
+    [Test]
+    public void Cycle_OntoAClosedTrackAndBack_GivesUTurnsBack()
+    {
+        var vm = WithTracks(Line("A+ 15:45", 0), Loop("Boundary Curve"));
+        vm.ActivateTrackAt(0);
+        vm.IsYouTurnEnabled = true;
+        var toasts = new List<string>();
+        vm.FailureReported += toasts.Add;
+
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("Boundary Curve"));
+        Assert.That(vm.IsYouTurnEnabled, Is.False, "no U-turns on a closed track (#421)");
+
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.Multiple(() =>
+        {
+            Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("A+ 15:45"));
+            Assert.That(vm.IsYouTurnEnabled, Is.True);
+            Assert.That(toasts, Has.Some.StartsWith("Automatic U-turns on again"));
+        });
+
+        // Back and forth again, as in the test: every time back on the AB line they are on.
+        vm.CycleABLinesBackCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("Boundary Curve"));
+        Assert.That(vm.IsYouTurnEnabled, Is.False);
+        vm.CycleABLinesBackCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("A+ 15:45"));
+        Assert.That(vm.IsYouTurnEnabled, Is.True);
+    }
+
+    [Test]
+    public void Cycle_OntoAClosedTrack_WithUTurnsOff_LeavesThemOff()
+    {
+        var vm = WithTracks(Line("A", 0), Loop("Boundary Curve"));
+        vm.ActivateTrackAt(0);
+
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("Boundary Curve"));
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("A"));
+
+        Assert.That(vm.IsYouTurnEnabled, Is.False);
+    }
+
+    [Test]
+    public void Cycle_OntoAnotherOpenTrack_StillTurnsUTurnsOff()
+    {
+        var vm = WithTracks(Line("A", 0), Loop("Boundary Curve"), Line("B", 20));
+        vm.ActivateTrackAt(0);
+        vm.IsYouTurnEnabled = true;
+
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("Boundary Curve"));
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("B"));
+        Assert.That(vm.IsYouTurnEnabled, Is.True, "back, as after a pick from the list");
+
+        vm.CycleABLinesCommand!.Execute(null);
+        Assert.That(vm.SelectedTrack?.Name, Is.EqualTo("A"));
+        Assert.That(vm.IsYouTurnEnabled, Is.False, "open to open: off, as AgOpenGPS");
+    }
+
+    /// <summary>
+    /// The next line opens with its own pass and nudge (its NudgeDistance), not the last line's.
+    /// The pipeline keeps the pair of the last SetActiveTrack until its next cycle; the mirror
+    /// (State.Guidance) still holds the last line's pair until that cycle's snapshot, so a second
+    /// push after the SelectedTrack setter's sent the next line out on the last one's pass and
+    /// nudge (a tester's line opened 66 cm off, 5 Dec 2026).
+    /// </summary>
+    [Test]
+    public void Cycle_OpensTheNextLineWithItsOwnPassAndNudge()
+    {
+        var store = new ConfigurationStore();
+        ConfigurationStore.SetInstance(store);
+        store.NumSections = 1;
+        store.Tool.SetSectionWidth(0, 300); // 3 m passes
+        store.Tool.Overlap = 0;
+        var builder = new MainViewModelBuilder();
+        var vm = builder.Build();
+        var a = Line("A", 0);
+        a.NudgeDistance = 10 * 3 + 0.5;  // pass 10, nudged 0.5 m
+        var b = Line("B", 20);
+        b.NudgeDistance = -4 * 3 - 0.2;  // pass -4, nudged -0.2 m
+        vm.SavedTracks.Add(a);
+        vm.SavedTracks.Add(b);
+        vm.ActivateTrackAt(0);
+        // The cycle has taken line A and mirrored its pair.
+        vm.State.Guidance.HowManyPathsAway = 10;
+        vm.State.Guidance.NudgeOffset = 0.5;
+        builder.GpsPipelineService.ClearReceivedCalls();
+
+        vm.CycleABLinesCommand!.Execute(null);
+
+        var last = builder.GpsPipelineService.ReceivedCalls()
+            .Last(c => c.GetMethodInfo().Name == nameof(IGpsPipelineService.SetActiveTrack))
+            .GetArguments();
+        Assert.Multiple(() =>
+        {
+            Assert.That(last[0], Is.SameAs(b));
+            Assert.That(last[1], Is.EqualTo(-4), "line B's own pass");
+            Assert.That((double)last[2]!, Is.EqualTo(-0.2).Within(1e-9), "line B's own nudge");
+        });
     }
 
     [Test]

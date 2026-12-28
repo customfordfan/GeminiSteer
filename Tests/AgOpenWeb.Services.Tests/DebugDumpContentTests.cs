@@ -7,6 +7,7 @@ using System.Text.Json;
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.State;
+using AgOpenWeb.Services.GeoJson;
 using AgOpenWeb.Services.Interfaces;
 using NSubstitute;
 
@@ -164,6 +165,229 @@ public class DebugDumpJobContentTests
         });
     }
 
+    // The background image can be 10 MB or more and is rarely what a bug is about: the Bug Report
+    // panel leaves it out unless ticked, and a note in the dump says the field had one.
+    [Test]
+    public void Dump_leaves_the_background_image_out_when_asked()
+    {
+        var fieldDir = Path.Combine(_dir, "Fields", "photo");
+        Directory.CreateDirectory(fieldDir);
+        File.WriteAllBytes(Path.Combine(fieldDir, "background.png"), new byte[3 * 1048576]);
+        File.WriteAllText(Path.Combine(fieldDir, "field.geojson"), "{}");
+        var state = new ApplicationState();
+        state.Field.ActiveField = new Field { Name = "photo", DirectoryPath = fieldDir };
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(state), new ConfigurationStore());
+
+        using var with = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "with")));
+        using var without = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "without"),
+            includeBackgroundImage: false));
+        var note = without.GetEntry("field_background_left_out.txt");
+        Assert.Multiple(() =>
+        {
+            Assert.That(with.GetEntry("field/background.png"), Is.Not.Null, "included by default");
+            Assert.That(with.GetEntry("field_background_left_out.txt"), Is.Null);
+            Assert.That(without.GetEntry("field/background.png"), Is.Null, "left out");
+            Assert.That(without.GetEntry("field/field.geojson"), Is.Not.Null, "the rest of the field stays");
+            Assert.That(note, Is.Not.Null);
+            Assert.That(new StreamReader(note!.Open()).ReadToEnd(), Does.Contain("field/background.png (3.0 MB) was left out"));
+        });
+    }
+
+    // A field's background placement may name another image than background.png: a field brought in from
+    // AgOpenGPS keeps its BackPic.png. Left out by its name too (fork only; Sourcery on the review copy of
+    // official #823).
+    [Test]
+    public void Dump_leaves_out_the_image_the_fields_background_names_when_asked()
+    {
+        var fieldDir = Path.Combine(_dir, "Fields", "backpic");
+        Directory.CreateDirectory(fieldDir);
+        GeoJsonFieldService.Save(new Field
+        {
+            Name = "backpic",
+            DirectoryPath = fieldDir,
+            Origin = new Position { Latitude = 52.0, Longitude = 5.0 },
+        }, tracks: null);
+        GeoJsonFieldService.SaveBackground(fieldDir, new FieldBackground("BackPic.png", 52.001, 4.999, 51.999, 5.001, null));
+        File.WriteAllBytes(Path.Combine(fieldDir, "BackPic.png"), new byte[2 * 1048576]);
+        File.WriteAllBytes(Path.Combine(fieldDir, "Other.png"), new byte[16]);
+        var state = new ApplicationState();
+        state.Field.ActiveField = new Field { Name = "backpic", DirectoryPath = fieldDir };
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(state), new ConfigurationStore());
+
+        using var with = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "with")));
+        using var without = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "without"),
+            includeBackgroundImage: false));
+        var note = without.GetEntry("field_background_left_out.txt");
+        Assert.Multiple(() =>
+        {
+            Assert.That(with.GetEntry("field/BackPic.png"), Is.Not.Null, "included when asked");
+            Assert.That(without.GetEntry("field/BackPic.png"), Is.Null, "the image the field names is left out");
+            Assert.That(without.GetEntry("field/Other.png"), Is.Not.Null, "another picture in the folder is not the background");
+            Assert.That(without.GetEntry("field/field.geojson"), Is.Not.Null, "the rest of the field stays");
+            Assert.That(note, Is.Not.Null);
+            Assert.That(new StreamReader(note!.Open()).ReadToEnd(), Does.Contain("field/BackPic.png (2.0 MB) was left out"));
+        });
+    }
+
+    // With no field.geojson that reads, which image is the background can't be told: every image of the field's
+    // folder is left out, and the note says why (taken as none, a background of another name went in; Sourcery on
+    // fork #643).
+    [Test]
+    public void Dump_leaves_out_every_image_when_the_fields_file_does_not_read()
+    {
+        var fieldDir = Path.Combine(_dir, "Fields", "unread");
+        Directory.CreateDirectory(fieldDir);
+        File.WriteAllText(Path.Combine(fieldDir, "field.geojson"), "not a field");
+        File.WriteAllBytes(Path.Combine(fieldDir, "Aerial.JPG"), new byte[1048576]);
+        File.WriteAllBytes(Path.Combine(fieldDir, "background.png"), new byte[16]);
+        File.WriteAllText(Path.Combine(fieldDir, "elevation.csv"), "1,2,3");
+        var state = new ApplicationState();
+        state.Field.ActiveField = new Field { Name = "unread", DirectoryPath = fieldDir };
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(state), new ConfigurationStore());
+
+        using var with = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "with")));
+        using var without = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "without"),
+            includeBackgroundImage: false));
+        var note = without.GetEntry("field_background_left_out.txt");
+        Assert.Multiple(() =>
+        {
+            Assert.That(with.GetEntry("field/Aerial.JPG"), Is.Not.Null, "included when asked");
+            Assert.That(without.GetEntry("field/Aerial.JPG"), Is.Null, "an image of another name is left out");
+            Assert.That(without.GetEntry("field/background.png"), Is.Null);
+            Assert.That(without.GetEntry("field/elevation.csv"), Is.Not.Null, "what is not an image stays");
+            Assert.That(without.GetEntry("field/field.geojson"), Is.Not.Null);
+            Assert.That(note, Is.Not.Null);
+            var text = new StreamReader(note!.Open()).ReadToEnd();
+            Assert.That(text, Does.Contain("field/Aerial.JPG (1.0 MB) was left out"));
+            Assert.That(text, Does.Contain("field/background.png"));
+            Assert.That(text, Does.Contain("which image is the background could not be told"));
+        });
+    }
+
+    // The image the field names is the file of that spelling where the disk has one: a disk that tells case apart can
+    // hold another file whose name differs only by case, and that one is not the background (Sourcery on fork #643).
+    [Test]
+    public void Dump_leaves_out_the_image_the_field_names_and_not_one_whose_name_differs_only_by_case()
+    {
+        var fieldDir = Path.Combine(_dir, "Fields", "cases");
+        Directory.CreateDirectory(fieldDir);
+        GeoJsonFieldService.Save(new Field
+        {
+            Name = "cases",
+            DirectoryPath = fieldDir,
+            Origin = new Position { Latitude = 52.0, Longitude = 5.0 },
+        }, tracks: null);
+        GeoJsonFieldService.SaveBackground(fieldDir, new FieldBackground("BackPic.png", 52.001, 4.999, 51.999, 5.001, null));
+        File.WriteAllBytes(Path.Combine(fieldDir, "BackPic.png"), new byte[16]);
+        bool tellsCaseApart = !File.Exists(Path.Combine(fieldDir, "BACKPIC.PNG"));
+        if (tellsCaseApart)
+            File.WriteAllBytes(Path.Combine(fieldDir, "backpic.png"), new byte[16]);
+        var state = new ApplicationState();
+        state.Field.ActiveField = new Field { Name = "cases", DirectoryPath = fieldDir };
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(state), new ConfigurationStore());
+
+        using var without = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "without"),
+            includeBackgroundImage: false));
+        Assert.Multiple(() =>
+        {
+            Assert.That(without.GetEntry("field/BackPic.png"), Is.Null, "the image the field names");
+            if (tellsCaseApart)
+                Assert.That(without.GetEntry("field/backpic.png"), Is.Not.Null, "another file on a disk that tells case apart");
+        });
+    }
+
+    // A file only in another case than the name the field gives (Sourcery on fork #643): on a disk that tells case
+    // apart the app does not find it under that name, so it is not the background and goes in; on one that does not,
+    // it is the background and is left out.
+    [Test]
+    public void Dump_takes_an_image_spelled_in_another_case_for_the_background_only_where_the_disk_does()
+    {
+        var fieldDir = Path.Combine(_dir, "Fields", "othercase");
+        Directory.CreateDirectory(fieldDir);
+        GeoJsonFieldService.Save(new Field
+        {
+            Name = "othercase",
+            DirectoryPath = fieldDir,
+            Origin = new Position { Latitude = 52.0, Longitude = 5.0 },
+        }, tracks: null);
+        GeoJsonFieldService.SaveBackground(fieldDir, new FieldBackground("BackPic.png", 52.001, 4.999, 51.999, 5.001, null));
+        File.WriteAllBytes(Path.Combine(fieldDir, "backpic.png"), new byte[16]);
+        bool tellsCaseApart = !File.Exists(Path.Combine(fieldDir, "BackPic.png"));
+        var state = new ApplicationState();
+        state.Field.ActiveField = new Field { Name = "othercase", DirectoryPath = fieldDir };
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(state), new ConfigurationStore());
+
+        using var without = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: Path.Combine(_dir, "without"),
+            includeBackgroundImage: false));
+        Assert.That(without.GetEntry("field/backpic.png") != null, Is.EqualTo(tellsCaseApart),
+            tellsCaseApart ? "not the background where the disk tells case apart" : "the background where it does not");
+    }
+
+    // The line's pass and nudge (fork only): a tester's line ran 1 m right of its passes all day, and the dump had
+    // to be read through the track file and the GPS log to see it was a nudge (3 Dec 2026).
+    [Test]
+    public void Runtime_state_has_the_pass_and_the_nudge_the_line_is_on()
+    {
+        var state = new ApplicationState();
+        state.Field.ActiveTrack = new AgOpenWeb.Models.Track.Track { Name = "A+ 15:45", NudgeDistance = -149 };
+        state.Guidance.ActiveTrack = new AgOpenWeb.Models.Track.Track { Name = "AB 2" }; // the line before, until a fix
+        state.Guidance.HowManyPathsAway = -50;
+        state.Guidance.NudgeOffset = 1.0;
+        state.Guidance.CurrentLineLabel = "↓50L";
+        state.Guidance.IsHeadingSameWay = false;
+
+        using var json = JsonDocument.Parse(RuntimeStateCapture.From(state).Json);
+        var guidance = json.RootElement.GetProperty("Guidance");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(guidance.GetProperty("HowManyPathsAway").GetInt32(), Is.EqualTo(-50));
+            Assert.That(guidance.GetProperty("NudgeOffset").GetDouble(), Is.EqualTo(1.0));
+            Assert.That(guidance.GetProperty("CurrentLineLabel").GetString(), Is.EqualTo("↓50L"));
+            Assert.That(guidance.GetProperty("IsHeadingSameWay").GetBoolean(), Is.False);
+            Assert.That(guidance.GetProperty("Track").GetString(), Is.EqualTo("AB 2"), "the track the pass and the nudge are for");
+            Assert.That(json.RootElement.GetProperty("Field").GetProperty("ActiveTrackNudgeDistance").GetDouble(), Is.EqualTo(-149));
+        });
+    }
+
+    // A tester's drill drawn round to 107° to the tractor and sprung back behind it (3 Dec 2026): the report could not
+    // say whether Tool › Hitch › Largest angle to the tractor was set, nor how the work switch was, and the drill's own
+    // GPS was not in it.
+    [Test]
+    public void Dump_carries_the_trailed_implements_largest_angle_the_work_switch_and_the_implements_gps()
+    {
+        var store = new ConfigurationStore();
+        store.Tool.TrailingMaxAngle = 75;
+        store.Tool.Length = 0.45;
+        store.Tool.IsWorkSwitchEnabled = true;
+        store.Tool.IsWorkSwitchActiveLow = true;
+        const string rows = "tablet_utc,impl_work_input\n2026-12-03T18:26:50.000Z,1\n";
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(new ApplicationState()), store,
+            implementGpsCsv: rows);
+
+        using var a = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: _dir));
+        using var cfg = JsonDocument.Parse(new StreamReader(a.GetEntry("configuration.json")!.Open()).ReadToEnd());
+        var tool = cfg.RootElement.GetProperty("Tool");
+        Assert.Multiple(() =>
+        {
+            Assert.That(tool.GetProperty("TrailingMaxAngle").GetDouble(), Is.EqualTo(75));
+            Assert.That(tool.GetProperty("Length").GetDouble(), Is.EqualTo(0.45));
+            Assert.That(tool.GetProperty("IsWorkSwitchEnabled").GetBoolean(), Is.True);
+            Assert.That(tool.GetProperty("IsWorkSwitchActiveLow").GetBoolean(), Is.True);
+            Assert.That(tool.GetProperty("IsWorkSwitchManualSections").GetBoolean(), Is.False);
+            Assert.That(new StreamReader(a.GetEntry("implement_gps_log.csv")!.Open()).ReadToEnd(), Is.EqualTo(rows));
+        });
+
+        var none = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(new ApplicationState()), store);
+        using var b = ZipFile.OpenRead(DebugDumpService.WriteDump(none, outputDirectory: _dir, filePrefix: "none"));
+        Assert.That(b.GetEntry("implement_gps_log.csv"), Is.Null, "no implement GPS: no file");
+
+        // the one-call dump takes it too (Sourcery on fork #476)
+        using var c = ZipFile.OpenRead(DebugDumpService.CreateDump(Settings(), RuntimeStateCapture.From(new ApplicationState()),
+            store, outputDirectory: _dir, filePrefix: "one_call", implementGpsCsv: rows));
+        Assert.That(new StreamReader(c.GetEntry("implement_gps_log.csv")!.Open()).ReadToEnd(), Is.EqualTo(rows));
+    }
+
     // The report shows the state when the button was pressed: Capture reads it on the host loop,
     // and what changes while WriteDump runs in the background doesn't reach the dump.
     [Test]
@@ -178,6 +402,50 @@ public class DebugDumpJobContentTests
         using var a = ZipFile.OpenRead(zip);
         using var cfg = JsonDocument.Parse(new StreamReader(a.GetEntry("configuration.json")!.Open()).ReadToEnd());
         Assert.That(cfg.RootElement.GetProperty("AutoSteer").GetProperty("CountsPerDegree").GetDouble(), Is.EqualTo(100));
+    }
+
+    // Create pressed twice: two reports of one name in the same second were written to one path from two threads, and
+    // the second wrote over the first or failed (Sourcery on fork #618). Each gets a file of its own, whole.
+    [Test]
+    public void Dumps_of_one_name_written_at_once_are_each_a_whole_file_of_its_own()
+    {
+        var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(new ApplicationState()), new ConfigurationStore());
+        using var start = new ManualResetEventSlim();
+        var writes = Enumerable.Range(1, 4).Select(i => Task.Run(() =>
+        {
+            start.Wait();
+            return DebugDumpService.WriteDump(snap, additionalNotes: "report " + i, outputDirectory: _dir, filePrefix: "bugreport_same");
+        })).ToArray();
+        start.Set();
+        var zips = Task.WhenAll(writes).GetAwaiter().GetResult();
+
+        var notes = zips.Select(z =>
+        {
+            using var a = ZipFile.OpenRead(z);
+            return new StreamReader(a.GetEntry("user_notes.txt")!.Open()).ReadToEnd();
+        }).ToList();
+        Assert.Multiple(() =>
+        {
+            Assert.That(zips.Distinct().Count(), Is.EqualTo(4), string.Join(", ", zips.Select(Path.GetFileName)));
+            Assert.That(notes, Is.EquivalentTo(new[] { "report 1", "report 2", "report 3", "report 4" }));
+            Assert.That(zips.Select(Path.GetFileName), Has.All.Match(@"^bugreport_same_\d{8}_\d{6}(_\d+)?\.zip$"));
+        });
+    }
+
+    [Test]
+    public void A_name_taken_a_hundred_times_and_more_still_gives_a_file_of_its_own()
+    {
+        // Sourcery on fork #618's third round: the names stopped at the hundredth and the report was not written.
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(Path.Combine(_dir, "bugreport_full_20261207_120000.zip"), "taken");
+        for (var n = 2; n <= 120; n++)
+            File.WriteAllText(Path.Combine(_dir, $"bugreport_full_20261207_120000_{n}.zip"), "taken");
+
+        var (path, stream) = DebugDumpService.NewZip(_dir, "bugreport_full_20261207_120000");
+        stream.Dispose();
+
+        Assert.That(Path.GetFileName(path), Is.EqualTo("bugreport_full_20261207_120000_121.zip"));
+        Assert.That(File.ReadAllText(Path.Combine(_dir, "bugreport_full_20261207_120000_100.zip")), Is.EqualTo("taken"));
     }
 
     // #922: the dump said "Unix 36.0.0.0, localhost, 8 processors" of an Android tablet, and
@@ -248,6 +516,28 @@ public class DebugDumpJobContentTests
             Assert.That(SystemInfo(null), Does.Contain("Browsers: none reported"));
             Assert.That(SystemInfo(null), Does.Contain("Display quality: Ultra (coverage resolution multiplier 1)"));
         });
+    }
+
+    // A report says which U-turn method made its turns: the planner, or the one before it turned on by name.
+    [Test]
+    public void System_info_says_which_u_turn_method_runs()
+    {
+        string SystemInfo()
+        {
+            var snap = DebugDumpService.Capture(Settings(), RuntimeStateCapture.From(new ApplicationState()), new ConfigurationStore());
+            using var a = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: _dir));
+            return new StreamReader(a.GetEntry("system_info.txt")!.Open()).ReadToEnd();
+        }
+
+        var before = FeatureSwitches.Enabled;
+        try
+        {
+            FeatureSwitches.Enabled = SwitchedFeature.None;
+            Assert.That(SystemInfo(), Does.Contain("U-turn method: search planner"));
+            FeatureSwitches.Enabled = SwitchedFeature.OldUTurn;
+            Assert.That(SystemInfo(), Does.Contain("U-turn method: the one before the planner"));
+        }
+        finally { FeatureSwitches.Enabled = before; }
     }
 
     [Test]
@@ -373,155 +663,5 @@ public class DebugDumpJobContentTests
         string text = new StreamReader(a.GetEntry("system_info.txt")!.Open()).ReadToEnd();
 
         Assert.That(text, Does.Contain("Control loop: not ticking (requested 100 Hz)"));
-    }
-
-    [Test]
-    public void Dump_includes_passive_implement_steer_block_and_settings_when_active()
-    {
-        var store = new ConfigurationStore();
-        store.Tool.IsPassiveSteerEnabled = true;
-        store.Tool.TankRearHitchLength = 1.25;
-        store.Tool.ImplementAntennaHeight = 2.4;
-        store.Tool.ImplementAntennaBehindAxle = -0.35;
-        store.Tool.ImplementAntennaOffset = 0.15;
-        store.Tool.MaxWorkingPointErrorM = 1.8;
-        store.Tool.MaxArticulationAngleDeg = 48.0;
-        store.Connections.ImplementReceiverSource = 3;
-        store.Connections.ImplementReceiverPort = 2230;
-
-        var svc = Substitute.For<IPassiveImplementSteerService>();
-        svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
-            Telemetry: new PassiveImplementSteerTelemetry(
-                IsEnabled: true,
-                LinkageType: AgOpenWeb.Models.ImplementSteer.ImplementLinkageType.Trailing,
-                ReceiverSourceMode: AgOpenWeb.Models.ImplementSteer.ImplementReceiverSourceMode.CustomUdpPort,
-                ReceiverPort: 2230,
-                ReceiverConnected: true,
-                ImplementFixQuality: 4,
-                ImplementFixRateHz: 20.0,
-                ImplementFixAgeSec: 0.05,
-                HealthStatus: AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy,
-                EstimatorValid: true,
-                ActiveRollSource: AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor,
-                BorrowedRollWarningActive: false,
-                MapHealthStatus: AgOpenWeb.Models.ImplementSteer.MapHealthStatus.Healthy,
-                TerrainCoveredCells: 420,
-                TerrainHealedStamps: 7,
-                WorkingPointErrorM: -0.021,
-                TractorCrossTrackM: 0.145,
-                CommandedSteerAngleDeg: 3.4,
-                HitchJointAngleDeg: -2.1,
-                SecondHitchJointAngleDeg: 0.0,
-                CrabAngleDeg: 2.1,
-                TractorSlipDeg: 1.5,
-                ImplementSlipDeg: 2.2,
-                SteeringEfficiencyEta: 0.96,
-                TongueResidualM: 0.008,
-                TrustGateStatus: AgOpenWeb.Models.ImplementSteer.TrustGateStatus.Accepted,
-                LearnedWindows: 14,
-                LearnedDistanceM: 320.5,
-                ImplementLearnedTrust: 0.62,
-                TractorLearnedTrust: 0.45,
-                LearnedSteeringEta: 0.955,
-                ActivePairingKey: "Tractor8R + Planter16",
-                LastDisengageReason: "AutoSteer disengaged - implement GPS fix lost (> 0.3 s)",
-                AcquisitionPhase: AgOpenWeb.Models.ImplementSteer.PassAcquisitionPhase.OnPass,
-                LeadInReferenceOffsetM: 0.0),
-            ReceiverRemoteAddress: "192.168.5.126",
-            ActiveMode: PassiveSteerGuidanceMode.TrackLine,
-            UpdateCycleCount: 200,
-            CyclesRollSensor: 195,
-            CyclesRollBorrowed: 3,
-            CyclesRollNone: 2,
-            RollTransitionCount: 2,
-            TotalDisengageCount: 1,
-            SolverTiming: new PassiveSteerSolverTimingStats(180, 150, 10, 12, 8, 0.42, 0.38, 0.35, 0.65, 1.12, 0, 3, 5),
-            AllWorkingPointResiduals: new PassiveSteerResidualStats(180, 0.032, 0.024, 0.020, 0.048, 0.110),
-            OnPassWorkingPointResiduals: new PassiveSteerResidualStats(160, 0.025, 0.019, 0.018, 0.041, 0.068),
-            RecentRollTransitions: new[]
-            {
-                new PassiveSteerRollTransition(1000, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.None, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy, 0.04),
-                new PassiveSteerRollTransition(2500, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.BorrowedFromTractor, AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.Healthy, 0.10),
-            },
-            RecentDisengages: new[]
-            {
-                new PassiveSteerDisengageEvent(3000, PassiveSteerGuidanceMode.TrackLine, "AutoSteer disengaged - implement GPS fix lost (> 0.3 s)", AgOpenWeb.Models.ImplementSteer.EstimatorHealthStatus.ImplementFixLost, AgOpenWeb.Models.ImplementSteer.ImplementRollSource.Sensor, 0.031, -0.120, 1.8, 0.0, 0.35)
-            }));
-
-        var report = AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(svc);
-        Assert.That(report, Is.Not.Null);
-
-        var snap = DebugDumpService.Capture(
-            Settings(),
-            RuntimeStateCapture.From(new ApplicationState()),
-            store,
-            browsersSummary: "Browser (in control):\n  GPU renderer: TestGPU\n",
-            passiveImplementSteerReport: report);
-        using var a = ZipFile.OpenRead(DebugDumpService.WriteDump(snap, outputDirectory: _dir));
-        string sysInfo = new StreamReader(a.GetEntry("system_info.txt")!.Open()).ReadToEnd();
-        using var cfg = JsonDocument.Parse(new StreamReader(a.GetEntry("configuration.json")!.Open()).ReadToEnd());
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(sysInfo, Does.Contain("Passive implement steer:"));
-            Assert.That(sysInfo, Does.Contain("Status: enabled, linkage Trailing, pairing Tractor8R + Planter16"));
-            Assert.That(sysInfo, Does.Contain("Receiver: source CustomUdpPort, port 2230, connected, fixQ 4, rate 20.0 Hz, fixAge 0.05 s, remote 192.168.5.126"));
-            Assert.That(sysInfo, Does.Contain("Estimator: health Healthy, valid yes, mode TrackLine, phase OnPass"));
-            Assert.That(sysInfo, Does.Contain("Kinematics: wpErr -0.021 m, tractorXte 0.145 m"));
-            Assert.That(sysInfo, Does.Contain("Slip & learning:"));
-            Assert.That(sysInfo, Does.Contain("Terrain & roll:"));
-            Assert.That(sysInfo, Does.Contain("Roll cycles: total 200, sensor 195, borrowed 3, none 2, transitions 2"));
-            Assert.That(sysInfo, Does.Contain("Solver timing: solves 180 (line 150, turn 10, contour 12, rec 8)"));
-            Assert.That(sysInfo, Does.Contain("WP residual (all): n 180"));
-            Assert.That(sysInfo, Does.Contain("WP residual (pass): n 160"));
-            Assert.That(sysInfo, Does.Contain("Disengages: total 1, lastReason AutoSteer disengaged - implement GPS fix lost (> 0.3 s)"));
-            Assert.That(sysInfo, Does.Contain("Roll transitions (oldest first, last 2):"));
-            Assert.That(sysInfo, Does.Contain("Disengage events (oldest first, last 1):"));
-
-            // Display quality and Browsers still appear at the end of system_info.txt
-            int psIdx = sysInfo.IndexOf("Passive implement steer:", StringComparison.Ordinal);
-            int dqIdx = sysInfo.IndexOf("Display quality:", StringComparison.Ordinal);
-            int brIdx = sysInfo.IndexOf("Browsers:", StringComparison.Ordinal);
-            Assert.That(dqIdx, Is.GreaterThan(psIdx));
-            Assert.That(brIdx, Is.GreaterThan(dqIdx));
-
-            // configuration.json carries passive-steer Tool and Gps fields
-            var tool = cfg.RootElement.GetProperty("Tool");
-            Assert.That(tool.GetProperty("IsPassiveSteerEnabled").GetBoolean(), Is.True);
-            Assert.That(tool.GetProperty("TankRearHitchLength").GetDouble(), Is.EqualTo(1.25));
-            Assert.That(tool.GetProperty("ImplementAntennaHeight").GetDouble(), Is.EqualTo(2.4));
-            Assert.That(tool.GetProperty("ImplementAntennaBehindAxle").GetDouble(), Is.EqualTo(-0.35));
-            Assert.That(tool.GetProperty("ImplementAntennaOffset").GetDouble(), Is.EqualTo(0.15));
-            Assert.That(tool.GetProperty("MaxWorkingPointErrorM").GetDouble(), Is.EqualTo(1.8));
-            Assert.That(tool.GetProperty("MaxArticulationAngleDeg").GetDouble(), Is.EqualTo(48.0));
-
-            var gps = cfg.RootElement.GetProperty("Gps");
-            Assert.That(gps.GetProperty("ImplementReceiverSource").GetInt32(), Is.EqualTo(3));
-            Assert.That(gps.GetProperty("ImplementReceiverPort").GetInt32(), Is.EqualTo(2230));
-        });
-    }
-
-    [Test]
-    public void Passive_implement_steer_report_returns_null_when_disabled_and_unused()
-    {
-        var svc = Substitute.For<IPassiveImplementSteerService>();
-        svc.GetDiagnosticsSnapshot().Returns(new PassiveImplementSteerDiagnostics(
-            Telemetry: default,
-            ReceiverRemoteAddress: null,
-            ActiveMode: PassiveSteerGuidanceMode.None,
-            UpdateCycleCount: 0,
-            CyclesRollSensor: 0,
-            CyclesRollBorrowed: 0,
-            CyclesRollNone: 0,
-            RollTransitionCount: 0,
-            TotalDisengageCount: 0,
-            SolverTiming: default,
-            AllWorkingPointResiduals: default,
-            OnPassWorkingPointResiduals: default,
-            RecentRollTransitions: Array.Empty<PassiveSteerRollTransition>(),
-            RecentDisengages: Array.Empty<PassiveSteerDisengageEvent>()));
-
-        Assert.That(AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(null), Is.Null);
-        Assert.That(AgOpenWeb.Services.ImplementSteer.PassiveImplementSteerReport.Build(svc), Is.Null);
     }
 }

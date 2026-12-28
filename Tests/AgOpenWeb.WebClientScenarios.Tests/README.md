@@ -26,8 +26,8 @@ read where a module reads it: **PGN 254 on 127.0.0.1:8888** (`ModuleListener.cs`
 AgOpenWeb's UDP service always sends (the status byte the steer module steers on, the steer
 angle, the speed, sections 1-16). The rig gives the UDP service no network interfaces, so its
 PGNs, module scans and subnet commands go to the loopback only, never to the LAN's broadcast.
-On the simulator AgOpenWeb tells the steer module "don't steer" unless the bench choice is on (no
-button for it yet), so the rig sets it at the start (`IsSimulatorDrivingSteering`, and fails
+On the simulator AgOpenWeb tells the steer module "don't steer" unless the operator chose the
+bench test, so the rig makes that choice at the start (`IsSimulatorDrivingSteering`, and fails
 if it was refused): the status byte then says what it says on a receiver's fix.
 
 Each screen that loses its link does so through **its own Wi-Fi** (`LinkRelay.cs`), a TCP relay
@@ -51,7 +51,10 @@ the bar scrolls); buttons under 40 px are listed; the role, speed, heading, fix,
 cross-track are on the screen and not cut; AutoSteer and the section master work by touch; eleven
 menus open by their own buttons (File, Screen & Alerts, Tools, Vehicle & Tool, Vehicle settings,
 Tool settings, AutoSteer and its full view, Field Operations, Field Tools, Network) and every
-control in them can be reached; no script errors.
+control in them can be reached; no script errors. S3: the tick boxes whose choice the host keeps
+(the sim bar's realistic roll, pitch and side draft; Network IO's Steer the tractor for the
+implement) are tapped on and off, and each must show the choice tapped from the tap on, and the
+host's once it has it.
 
 **O, a second screen** (`ObserverScenarios.cs`). O1 a second tablet joins as observer and sees what the
 operator does; O2 from the second tablet, every button of its bars tapped and every command id in the

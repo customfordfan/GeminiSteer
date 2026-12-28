@@ -122,12 +122,25 @@ public interface IGpsPipelineService
     /// then, and the steer module is not asked to steer (PGN 254 status stays 0).</summary>
     void SetSimulatorEnabled(bool enabled);
 
+    /// <summary>Whether the internal simulator is the GPS source now (<see cref="SetSimulatorEnabled"/>). Any thread.</summary>
+    bool IsSimulatorEnabled { get; }
+
     /// <summary>Whether the simulator may steer the module on the network (a bench test). Off by
     /// default: PGN 254 status stays 0 while the simulator is the GPS source.</summary>
     void SetSimulatorSteersModule(bool steers);
 
+    /// <summary>The simulator runs in time-lapse (the sim bar's 10x): each of its fixes is
+    /// processed at once, on the caller's thread, so its steer angle is known before the next
+    /// one. Never dropped as "busy" either: the simulator waits for the cycle instead of
+    /// running ahead of the guidance. Fork only.</summary>
+    void SetSimulatorTimeLapse(bool on);
+
     /// <summary>The headland toggle: the headland distance HUD and the hydraulic lift follow it.</summary>
     void SetHeadlandOn(bool on);
+
+    /// <summary>Gains a tuning run on the line tries in place of the operator's (Steer Response,
+    /// the Stanley gains), from the next cycle; <c>null</c> steers by the settings again.</summary>
+    void SetGuidanceGainsOverride(Models.Pipeline.GuidanceGainsOverride? gains);
 
     // ── Read-back state the ViewModel needs for commands ─────────────────
 

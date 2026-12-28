@@ -38,6 +38,90 @@ public class UdpGpsPortsTests
             new[] { new LocalNetworkAddress(IPAddress.Loopback, 8, "lo0") };
     }
 
+    /// <summary>What a scenario harness gives the service: no network, only this computer's own programs.</summary>
+    private sealed class HarnessNetwork : ILocalNetworkInfoProvider
+    {
+        public IReadOnlyList<LocalNetworkAddress> GetIPv4Addresses() => Array.Empty<LocalNetworkAddress>();
+        public bool LoopbackOnly => true;
+    }
+
+    /// <summary>
+    /// A board left on near the harness computer sent its positions into a night's jobs (23 Dec 2026: the
+    /// field jobs did 0 to 6 %). In a harness the ports are open on 127.0.0.1 alone; the app hears every
+    /// address of the computer. 127.0.0.2 stands for the computer's address on the network here.
+    /// </summary>
+    [TestCase(UdpCommunicationService.ModulePort, true)]
+    [TestCase(UdpCommunicationService.Gps1Port, true)]
+    [TestCase(UdpCommunicationService.Gps2Port, true)]
+    [TestCase(UdpCommunicationService.ModulePort, false)]
+    [TestCase(UdpCommunicationService.Gps1Port, false)]
+    [TestCase(UdpCommunicationService.Gps2Port, false)]
+    public async Task A_harness_does_not_hear_the_network_and_the_app_does(int port, bool harness)
+    {
+        if (OperatingSystem.IsMacOS()) Assert.Ignore("macOS has no 127.0.0.2");
+        try
+        {
+            using var probe = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            probe.Bind(new IPEndPoint(IPAddress.Any, port));
+        }
+        catch (SocketException)
+        {
+            Assert.Ignore($"port {port} is held by another process on this machine");
+        }
+
+        var udp = new UdpCommunicationService(harness ? new HarnessNetwork() : new Loopback());
+        int fromNetwork = 0, fromHere = 0;
+        udp.DataReceived += (_, e) =>
+        {
+            if (Encoding.ASCII.GetString(e.Data).StartsWith("$NET")) Interlocked.Increment(ref fromNetwork);
+            else Interlocked.Increment(ref fromHere);
+        };
+        await udp.StartAsync();
+        try
+        {
+            using var sender = new UdpClient();
+            byte[] network = Encoding.ASCII.GetBytes("$NET\r\n"), here = Encoding.ASCII.GetBytes("$HERE\r\n");
+            // The network's goes first each time, so once the other is heard it has had its chance.
+            for (int attempt = 0; attempt < 40 && Volatile.Read(ref fromHere) < 3; attempt++)
+            {
+                try { sender.Send(network, network.Length, new IPEndPoint(IPAddress.Parse("127.0.0.2"), port)); }
+                catch (SocketException) { /* Windows says nobody listens there: right, in a harness */ }
+                sender.Send(here, here.Length, new IPEndPoint(IPAddress.Loopback, port));
+                await Task.Delay(50);
+            }
+
+            Assert.That(fromHere, Is.GreaterThanOrEqualTo(3), "the harness's own modules are heard");
+            Assert.That(fromNetwork, harness ? Is.Zero : Is.GreaterThan(0));
+        }
+        finally
+        {
+            await udp.StopAsync();
+            udp.Dispose();
+        }
+    }
+
+    /// <summary>Every harness that says it has no network must not hear it either.</summary>
+    [Test]
+    public void Every_scenario_harness_hears_this_computer_only()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "AgOpenWeb.sln"))) dir = dir.Parent;
+        Assert.That(dir, Is.Not.Null, "the solution's folder");
+
+        var harnesses = Directory.GetDirectories(Path.Combine(dir!.FullName, "Tests"), "*Scenarios.Tests");
+        Assert.That(harnesses, Is.Not.Empty);
+        Assert.Multiple(() =>
+        {
+            foreach (string harness in harnesses)
+            {
+                var networks = Directory.GetFiles(harness, "*.cs").Select(File.ReadAllText)
+                    .Where(text => text.Contains(": ILocalNetworkInfoProvider")).ToArray();
+                Assert.That(networks, Has.Length.EqualTo(1), Path.GetFileName(harness));
+                Assert.That(networks, Has.All.Contains("bool LoopbackOnly => true;"), Path.GetFileName(harness));
+            }
+        });
+    }
+
     /// <summary>A receiver that prints only Unicore '#' logs (a UM981) is a GPS source too.</summary>
     [Test]
     public async Task A_hash_log_marks_the_GPS_source_address()

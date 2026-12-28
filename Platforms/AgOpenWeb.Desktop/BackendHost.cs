@@ -37,6 +37,10 @@ internal sealed class BackendHost
     private IHost? _host;
     private AgOpenWeb.RemoteServer.RemoteServerHost? _remoteServer;
 
+    /// <summary>The services of the running backend (null until started); the launcher takes the
+    /// update service from it.</summary>
+    public IServiceProvider? Services => _host?.Services;
+
     /// <summary>True once <see cref="StartAsync"/> has completed and before <see cref="StopAsync"/>.</summary>
     public bool IsRunning { get; private set; }
 

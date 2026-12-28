@@ -28,9 +28,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaAcres = 0.056
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaHectares = 0.022
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaSquareMeters = 225
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].OutlineStamp = 2208066781813784463
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Heading = 1.571
@@ -44,13 +50,19 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Heading = 3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Northing = 35
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaAcres = 0.025
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaHectares = 0.01
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaSquareMeters = 100
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].OutlineStamp = -2470865420374730985
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Heading = 1.571
@@ -64,15 +76,22 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Heading = -3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Northing = 50
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.IsActive = True
   vm.State.Field.ActiveField.Boundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.ObstaclesNowUTurn = 0
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaAcres = 9.884
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaHectares = 4
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaSquareMeters = 40000
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Circle = null
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsFinite = True
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsHard = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsLow = False
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Level = Soft
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.OutlineStamp = -4233208190479059952
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points = count 17 #7af406f5
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Easting = -100
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Heading = 1.571
@@ -166,13 +185,17 @@
   vm.State.Field.Tracks[0].IsGuidanceTrack = True
   vm.State.Field.Tracks[0].IsPivot = False
   vm.State.Field.Tracks[0].IsRecordedPath = False
+  vm.State.Field.Tracks[0].IsRow = False
   vm.State.Field.Tracks[0].IsVisible = True
   vm.State.Field.Tracks[0].Name = AB 1
   vm.State.Field.Tracks[0].NoPassOffset = False
+  vm.State.Field.Tracks[0].Nudge = null
   vm.State.Field.Tracks[0].NudgeDistance = 0
+  vm.State.Field.Tracks[0].PassWidth = 0
   vm.State.Field.Tracks[0].PointA = (-60.000, -100.000, 0.000)
   vm.State.Field.Tracks[0].PointB = (-60.000, 100.000, 0.000)
   vm.State.Field.Tracks[0].Points = count 2 #944bd552
+  vm.State.Field.Tracks[0].RowMeta = null
   vm.State.Field.Tracks[0].Type = ABLine
   vm.State.Field.Tracks[0].UnknownProperties = null
   vm.State.Field.Tracks[0].WorkedPaths = count 0 #00000011
@@ -186,13 +209,17 @@
   vm.State.Field.Tracks[1].IsGuidanceTrack = True
   vm.State.Field.Tracks[1].IsPivot = False
   vm.State.Field.Tracks[1].IsRecordedPath = False
+  vm.State.Field.Tracks[1].IsRow = False
   vm.State.Field.Tracks[1].IsVisible = True
   vm.State.Field.Tracks[1].Name = Curve 1
   vm.State.Field.Tracks[1].NoPassOffset = False
+  vm.State.Field.Tracks[1].Nudge = null
   vm.State.Field.Tracks[1].NudgeDistance = 0
+  vm.State.Field.Tracks[1].PassWidth = 0
   vm.State.Field.Tracks[1].PointA = (-20.000, -100.000, 0.133)
   vm.State.Field.Tracks[1].PointB = (-18.503, 100.000, 0.124)
   vm.State.Field.Tracks[1].Points = count 201 #382cd4d0
+  vm.State.Field.Tracks[1].RowMeta = null
   vm.State.Field.Tracks[1].Type = Curve
   vm.State.Field.Tracks[1].UnknownProperties = null
   vm.State.Field.Tracks[1].WorkedPaths = count 0 #00000011
@@ -206,13 +233,17 @@
   vm.State.Field.Tracks[2].IsGuidanceTrack = True
   vm.State.Field.Tracks[2].IsPivot = False
   vm.State.Field.Tracks[2].IsRecordedPath = False
+  vm.State.Field.Tracks[2].IsRow = False
   vm.State.Field.Tracks[2].IsVisible = True
   vm.State.Field.Tracks[2].Name = AB 2
   vm.State.Field.Tracks[2].NoPassOffset = False
+  vm.State.Field.Tracks[2].Nudge = null
   vm.State.Field.Tracks[2].NudgeDistance = 0
+  vm.State.Field.Tracks[2].PassWidth = 0
   vm.State.Field.Tracks[2].PointA = (-100.000, 0.000, 1.422)
   vm.State.Field.Tracks[2].PointB = (100.000, 30.000, 1.422)
   vm.State.Field.Tracks[2].Points = count 2 #91bc916b
+  vm.State.Field.Tracks[2].RowMeta = null
   vm.State.Field.Tracks[2].Type = ABLine
   vm.State.Field.Tracks[2].UnknownProperties = null
   vm.State.Field.Tracks[2].WorkedPaths = count 0 #00000011
@@ -235,6 +266,8 @@
   vm.HeadlandSegments[0].Name = Boundary 1
   vm.HeadlandSegments[0].Offset = 12
   vm.HeadlandSegments[0].OffsetPoints = count 8 #dcf13269
+  vm.HeadlandSegments[0].PassHeading = 0
+  vm.HeadlandSegments[0].SideOffset = 0
   vm.HeadlandSegments[0].StartExtension = 50
   vm.HeadlandSegments[0].Type = Boundary
   vm.HeadlandStatusText = 3.10 ha (1 lines)
@@ -244,7 +277,7 @@
   vm.State.Field.HeadlandLine = count 9 #06cef1e8
   vm.State.FieldTools.IsHeadlandOn = True
   vm.StatusMessage = Headland modified (1 cuts, 9 points)
-  files: HeadlandSegments.json#1c0b142a field.geojson#be56de1d
+  files: HeadlandSegments.json#1c0b142a field.geojson#90d4e59d
 == its offset to 20 m
   vm.CurrentHeadlandLine = count 9 #6077c072
   vm.CurrentHeadlandLineForPreview = count 9 #6077c072
@@ -252,10 +285,10 @@
   vm.HeadlandSegments[0].OffsetPoints = count 8 #3b6ac16b
   vm.HeadlandStatusText = 2.56 ha (1 lines)
   vm.State.Field.HeadlandLine = count 9 #6077c072
-  files: HeadlandSegments.json#e07e4aab field.geojson#b4e790d5
+  files: HeadlandSegments.json#e07e4aab field.geojson#f4f2b955
 == rename it
   vm.HeadlandSegments[0].Name = Outer ring
-  files: HeadlandSegments.json#cdf5f925 field.geojson#b4e790d5
+  files: HeadlandSegments.json#cdf5f925 field.geojson#f4f2b955
 == a whole-boundary piece is not point-edited
 == a line piece along the south edge
   vm.HeadlandSegments = count 2 #b13c2351
@@ -269,11 +302,13 @@
   vm.HeadlandSegments[1].Name = Line 2
   vm.HeadlandSegments[1].Offset = 15
   vm.HeadlandSegments[1].OffsetPoints = count 2 #805db889
+  vm.HeadlandSegments[1].PassHeading = 0
+  vm.HeadlandSegments[1].SideOffset = 0
   vm.HeadlandSegments[1].StartExtension = 282.843
   vm.HeadlandSegments[1].Type = Line
   vm.HeadlandStatusText = 2.56 ha (2 lines)
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[1]
-  files: HeadlandSegments.json#aa1d9825 field.geojson#b4e790d5
+  files: HeadlandSegments.json#aa1d9825 field.geojson#f4f2b955
 == a curve piece along the east edge
   vm.HeadlandSegments = count 3 #c58ae557
   vm.HeadlandSegments[2].BoundaryEndIndex = 9
@@ -286,23 +321,25 @@
   vm.HeadlandSegments[2].Name = Curve 3
   vm.HeadlandSegments[2].Offset = 10
   vm.HeadlandSegments[2].OffsetPoints = count 5 #02307249
+  vm.HeadlandSegments[2].PassHeading = 0
+  vm.HeadlandSegments[2].SideOffset = 0
   vm.HeadlandSegments[2].StartExtension = 282.843
   vm.HeadlandSegments[2].Type = Curve
   vm.HeadlandStatusText = 2.56 ha (3 lines)
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[2]
-  files: HeadlandSegments.json#ff8c081c field.geojson#b4e790d5
+  files: HeadlandSegments.json#ff8c081c field.geojson#f4f2b955
 == re-point the line piece
   vm.HeadlandSegments[1].BoundaryEndIndex = 2
   vm.HeadlandSegments[1].BoundaryPoints = count 2 #dfb6ff2c
   vm.HeadlandSegments[1].OffsetPoints = count 2 #85f12f18
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[1]
-  files: HeadlandSegments.json#b03346ab field.geojson#b4e790d5
+  files: HeadlandSegments.json#b03346ab field.geojson#f4f2b955
 == re-point the curve piece
   vm.HeadlandSegments[2].BoundaryEndIndex = 7
   vm.HeadlandSegments[2].BoundaryPoints = count 3 #8f5a9c1c
   vm.HeadlandSegments[2].OffsetPoints = count 3 #5ba7332b
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[2]
-  files: HeadlandSegments.json#6f0ffebd field.geojson#b4e790d5
+  files: HeadlandSegments.json#6f0ffebd field.geojson#f4f2b955
 == headland on and off
   vm.StatusMessage = Headland ON
 == close the field
@@ -330,6 +367,8 @@
   vm.HeadlandSegments[0].Name = (gone)
   vm.HeadlandSegments[0].Offset = (gone)
   vm.HeadlandSegments[0].OffsetPoints = (gone)
+  vm.HeadlandSegments[0].PassHeading = (gone)
+  vm.HeadlandSegments[0].SideOffset = (gone)
   vm.HeadlandSegments[0].StartExtension = (gone)
   vm.HeadlandSegments[0].Type = (gone)
   vm.HeadlandSegments[1].BoundaryEndIndex = (gone)
@@ -342,6 +381,8 @@
   vm.HeadlandSegments[1].Name = (gone)
   vm.HeadlandSegments[1].Offset = (gone)
   vm.HeadlandSegments[1].OffsetPoints = (gone)
+  vm.HeadlandSegments[1].PassHeading = (gone)
+  vm.HeadlandSegments[1].SideOffset = (gone)
   vm.HeadlandSegments[1].StartExtension = (gone)
   vm.HeadlandSegments[1].Type = (gone)
   vm.HeadlandSegments[2].BoundaryEndIndex = (gone)
@@ -354,6 +395,8 @@
   vm.HeadlandSegments[2].Name = (gone)
   vm.HeadlandSegments[2].Offset = (gone)
   vm.HeadlandSegments[2].OffsetPoints = (gone)
+  vm.HeadlandSegments[2].PassHeading = (gone)
+  vm.HeadlandSegments[2].SideOffset = (gone)
   vm.HeadlandSegments[2].StartExtension = (gone)
   vm.HeadlandSegments[2].Type = (gone)
   vm.HeadlandStatusText = No headland lines
@@ -371,9 +414,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Circle = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Level = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Heading = (gone)
@@ -391,9 +440,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Circle = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Level = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Heading = (gone)
@@ -410,12 +465,19 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = (gone)
   vm.State.Field.ActiveField.Boundary.IsActive = (gone)
   vm.State.Field.ActiveField.Boundary.IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.ObstaclesNowUTurn = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Circle = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Level = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Heading = (gone)
@@ -507,13 +569,17 @@
   vm.State.Field.Tracks[0].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[0].IsPivot = (gone)
   vm.State.Field.Tracks[0].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[0].IsRow = (gone)
   vm.State.Field.Tracks[0].IsVisible = (gone)
   vm.State.Field.Tracks[0].Name = (gone)
   vm.State.Field.Tracks[0].NoPassOffset = (gone)
+  vm.State.Field.Tracks[0].Nudge = (gone)
   vm.State.Field.Tracks[0].NudgeDistance = (gone)
+  vm.State.Field.Tracks[0].PassWidth = (gone)
   vm.State.Field.Tracks[0].PointA = (gone)
   vm.State.Field.Tracks[0].PointB = (gone)
   vm.State.Field.Tracks[0].Points = (gone)
+  vm.State.Field.Tracks[0].RowMeta = (gone)
   vm.State.Field.Tracks[0].Type = (gone)
   vm.State.Field.Tracks[0].UnknownProperties = (gone)
   vm.State.Field.Tracks[0].WorkedPaths = (gone)
@@ -527,13 +593,17 @@
   vm.State.Field.Tracks[1].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[1].IsPivot = (gone)
   vm.State.Field.Tracks[1].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[1].IsRow = (gone)
   vm.State.Field.Tracks[1].IsVisible = (gone)
   vm.State.Field.Tracks[1].Name = (gone)
   vm.State.Field.Tracks[1].NoPassOffset = (gone)
+  vm.State.Field.Tracks[1].Nudge = (gone)
   vm.State.Field.Tracks[1].NudgeDistance = (gone)
+  vm.State.Field.Tracks[1].PassWidth = (gone)
   vm.State.Field.Tracks[1].PointA = (gone)
   vm.State.Field.Tracks[1].PointB = (gone)
   vm.State.Field.Tracks[1].Points = (gone)
+  vm.State.Field.Tracks[1].RowMeta = (gone)
   vm.State.Field.Tracks[1].Type = (gone)
   vm.State.Field.Tracks[1].UnknownProperties = (gone)
   vm.State.Field.Tracks[1].WorkedPaths = (gone)
@@ -547,13 +617,17 @@
   vm.State.Field.Tracks[2].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[2].IsPivot = (gone)
   vm.State.Field.Tracks[2].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[2].IsRow = (gone)
   vm.State.Field.Tracks[2].IsVisible = (gone)
   vm.State.Field.Tracks[2].Name = (gone)
   vm.State.Field.Tracks[2].NoPassOffset = (gone)
+  vm.State.Field.Tracks[2].Nudge = (gone)
   vm.State.Field.Tracks[2].NudgeDistance = (gone)
+  vm.State.Field.Tracks[2].PassWidth = (gone)
   vm.State.Field.Tracks[2].PointA = (gone)
   vm.State.Field.Tracks[2].PointB = (gone)
   vm.State.Field.Tracks[2].Points = (gone)
+  vm.State.Field.Tracks[2].RowMeta = (gone)
   vm.State.Field.Tracks[2].Type = (gone)
   vm.State.Field.Tracks[2].UnknownProperties = (gone)
   vm.State.Field.Tracks[2].WorkedPaths = (gone)
@@ -561,7 +635,7 @@
   vm.State.UI.BusyMessage = Saving field...
   vm.StatusMessage = Headland OFF
   vm.StatusStripRotatingLine = No field
-  files: HeadlandSegments.json#6f0ffebd TramConfig.json#cc8c5326 field.geojson#48e53fe4
+  files: HeadlandSegments.json#6f0ffebd TramConfig.json#cc8c5326 field.geojson#88fe8224
 == open it again
   vm.ActiveField = same as vm.State.Field.ActiveField
   vm.ActiveFieldName = <field>
@@ -586,6 +660,8 @@
   vm.HeadlandSegments[0].Name = Outer ring
   vm.HeadlandSegments[0].Offset = 20
   vm.HeadlandSegments[0].OffsetPoints = count 8 #3b6ac16b
+  vm.HeadlandSegments[0].PassHeading = 0
+  vm.HeadlandSegments[0].SideOffset = 0
   vm.HeadlandSegments[0].StartExtension = 50
   vm.HeadlandSegments[0].Type = Boundary
   vm.HeadlandSegments[1].BoundaryEndIndex = 2
@@ -598,6 +674,8 @@
   vm.HeadlandSegments[1].Name = Line 2
   vm.HeadlandSegments[1].Offset = 15
   vm.HeadlandSegments[1].OffsetPoints = count 2 #85f12f18
+  vm.HeadlandSegments[1].PassHeading = 0
+  vm.HeadlandSegments[1].SideOffset = 0
   vm.HeadlandSegments[1].StartExtension = 282.843
   vm.HeadlandSegments[1].Type = Line
   vm.HeadlandSegments[2].BoundaryEndIndex = 7
@@ -610,6 +688,8 @@
   vm.HeadlandSegments[2].Name = Curve 3
   vm.HeadlandSegments[2].Offset = 10
   vm.HeadlandSegments[2].OffsetPoints = count 3 #5ba7332b
+  vm.HeadlandSegments[2].PassHeading = 0
+  vm.HeadlandSegments[2].SideOffset = 0
   vm.HeadlandSegments[2].StartExtension = 282.843
   vm.HeadlandSegments[2].Type = Curve
   vm.HeadlandStatusText = 2.56 ha (3 lines)
@@ -626,9 +706,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaAcres = 0.056
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaHectares = 0.022
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaSquareMeters = 225
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].OutlineStamp = 2208066781813784463
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Heading = 1.571
@@ -642,13 +728,19 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Heading = 3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Northing = 35
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaAcres = 0.025
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaHectares = 0.01
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaSquareMeters = 100
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].OutlineStamp = -2470865420374730985
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Heading = 1.571
@@ -662,15 +754,22 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Heading = -3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Northing = 50
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.IsActive = True
   vm.State.Field.ActiveField.Boundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.ObstaclesNowUTurn = 0
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaAcres = 9.884
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaHectares = 4
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaSquareMeters = 40000
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Circle = null
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsFinite = True
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsHard = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsLow = False
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Level = Soft
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.OutlineStamp = -4233208190479059952
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points = count 17 #7af406f5
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Easting = -100
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Heading = 1.571
@@ -763,13 +862,17 @@
   vm.State.Field.Tracks[0].IsGuidanceTrack = True
   vm.State.Field.Tracks[0].IsPivot = False
   vm.State.Field.Tracks[0].IsRecordedPath = False
+  vm.State.Field.Tracks[0].IsRow = False
   vm.State.Field.Tracks[0].IsVisible = True
   vm.State.Field.Tracks[0].Name = AB 1
   vm.State.Field.Tracks[0].NoPassOffset = False
+  vm.State.Field.Tracks[0].Nudge = null
   vm.State.Field.Tracks[0].NudgeDistance = 0
+  vm.State.Field.Tracks[0].PassWidth = 0
   vm.State.Field.Tracks[0].PointA = (-60.000, -100.000, 0.000)
   vm.State.Field.Tracks[0].PointB = (-60.000, 100.000, 0.000)
   vm.State.Field.Tracks[0].Points = count 2 #944bd552
+  vm.State.Field.Tracks[0].RowMeta = null
   vm.State.Field.Tracks[0].Type = ABLine
   vm.State.Field.Tracks[0].UnknownProperties = null
   vm.State.Field.Tracks[0].WorkedPaths = count 0 #00000011
@@ -783,13 +886,17 @@
   vm.State.Field.Tracks[1].IsGuidanceTrack = True
   vm.State.Field.Tracks[1].IsPivot = False
   vm.State.Field.Tracks[1].IsRecordedPath = False
+  vm.State.Field.Tracks[1].IsRow = False
   vm.State.Field.Tracks[1].IsVisible = True
   vm.State.Field.Tracks[1].Name = Curve 1
   vm.State.Field.Tracks[1].NoPassOffset = False
+  vm.State.Field.Tracks[1].Nudge = null
   vm.State.Field.Tracks[1].NudgeDistance = 0
+  vm.State.Field.Tracks[1].PassWidth = 0
   vm.State.Field.Tracks[1].PointA = (-20.000, -100.000, 0.133)
   vm.State.Field.Tracks[1].PointB = (-18.503, 100.000, 0.124)
   vm.State.Field.Tracks[1].Points = count 201 #382cd4d0
+  vm.State.Field.Tracks[1].RowMeta = null
   vm.State.Field.Tracks[1].Type = Curve
   vm.State.Field.Tracks[1].UnknownProperties = null
   vm.State.Field.Tracks[1].WorkedPaths = count 0 #00000011
@@ -803,13 +910,17 @@
   vm.State.Field.Tracks[2].IsGuidanceTrack = True
   vm.State.Field.Tracks[2].IsPivot = False
   vm.State.Field.Tracks[2].IsRecordedPath = False
+  vm.State.Field.Tracks[2].IsRow = False
   vm.State.Field.Tracks[2].IsVisible = True
   vm.State.Field.Tracks[2].Name = AB 2
   vm.State.Field.Tracks[2].NoPassOffset = False
+  vm.State.Field.Tracks[2].Nudge = null
   vm.State.Field.Tracks[2].NudgeDistance = 0
+  vm.State.Field.Tracks[2].PassWidth = 0
   vm.State.Field.Tracks[2].PointA = (-100.000, 0.000, 1.422)
   vm.State.Field.Tracks[2].PointB = (100.000, 30.000, 1.422)
   vm.State.Field.Tracks[2].Points = count 2 #91bc916b
+  vm.State.Field.Tracks[2].RowMeta = null
   vm.State.Field.Tracks[2].Type = ABLine
   vm.State.Field.Tracks[2].UnknownProperties = null
   vm.State.Field.Tracks[2].WorkedPaths = count 0 #00000011
@@ -817,7 +928,7 @@
   vm.State.UI.BusyMessage = Loading coverage...
   vm.StatusMessage = Opened field: <field>
   vm.StatusStripRotatingLine = Field: <field>
-  files: HeadlandSegments.json#6f0ffebd TramConfig.json#cc8c5326 field.geojson#c5217a0e
+  files: HeadlandSegments.json#6f0ffebd TramConfig.json#cc8c5326 field.geojson#053abc4e
 == whole boundary at 8 m
   vm.CanUndoHeadland = True
   vm.CurrentHeadlandLine = count 11 #c83c94de
@@ -835,13 +946,15 @@
   vm.HeadlandSegments[3].Name = Boundary 4
   vm.HeadlandSegments[3].Offset = 8
   vm.HeadlandSegments[3].OffsetPoints = count 8 #25ab0c8d
+  vm.HeadlandSegments[3].PassHeading = 0
+  vm.HeadlandSegments[3].SideOffset = 0
   vm.HeadlandSegments[3].StartExtension = 50
   vm.HeadlandSegments[3].Type = Boundary
   vm.HeadlandStatusText = 3.22 ha (4 lines)
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[3]
   vm.State.Field.HeadlandLine = count 11 #c83c94de
   vm.StatusMessage = Headland modified (4 cuts, 11 points)
-  files: HeadlandSegments.json#61ce1394 TramConfig.json#cc8c5326 field.geojson#4e8ab71f
+  files: HeadlandSegments.json#61ce1394 TramConfig.json#cc8c5326 field.geojson#072c3cdf
 == delete the first
   vm.HeadlandSegments = count 3 #c58ae557
   vm.HeadlandSegments[0].BoundaryEndIndex = 2
@@ -878,12 +991,14 @@
   vm.HeadlandSegments[3].Name = (gone)
   vm.HeadlandSegments[3].Offset = (gone)
   vm.HeadlandSegments[3].OffsetPoints = (gone)
+  vm.HeadlandSegments[3].PassHeading = (gone)
+  vm.HeadlandSegments[3].SideOffset = (gone)
   vm.HeadlandSegments[3].StartExtension = (gone)
   vm.HeadlandSegments[3].Type = (gone)
   vm.HeadlandStatusText = 3.22 ha (3 lines)
   vm.SelectedHeadlandSegment = same as vm.HeadlandSegments[2]
   vm.StatusMessage = Headland modified (3 cuts, 11 points)
-  files: HeadlandSegments.json#162abfa4 TramConfig.json#cc8c5326 field.geojson#4e8ab71f
+  files: HeadlandSegments.json#162abfa4 TramConfig.json#cc8c5326 field.geojson#072c3cdf
 == delete all
   vm.CurrentHeadlandLine = null
   vm.CurrentHeadlandLineForPreview = null
@@ -899,6 +1014,8 @@
   vm.HeadlandSegments[0].Name = (gone)
   vm.HeadlandSegments[0].Offset = (gone)
   vm.HeadlandSegments[0].OffsetPoints = (gone)
+  vm.HeadlandSegments[0].PassHeading = (gone)
+  vm.HeadlandSegments[0].SideOffset = (gone)
   vm.HeadlandSegments[0].StartExtension = (gone)
   vm.HeadlandSegments[0].Type = (gone)
   vm.HeadlandSegments[1].BoundaryEndIndex = (gone)
@@ -911,6 +1028,8 @@
   vm.HeadlandSegments[1].Name = (gone)
   vm.HeadlandSegments[1].Offset = (gone)
   vm.HeadlandSegments[1].OffsetPoints = (gone)
+  vm.HeadlandSegments[1].PassHeading = (gone)
+  vm.HeadlandSegments[1].SideOffset = (gone)
   vm.HeadlandSegments[1].StartExtension = (gone)
   vm.HeadlandSegments[1].Type = (gone)
   vm.HeadlandSegments[2].BoundaryEndIndex = (gone)
@@ -923,6 +1042,8 @@
   vm.HeadlandSegments[2].Name = (gone)
   vm.HeadlandSegments[2].Offset = (gone)
   vm.HeadlandSegments[2].OffsetPoints = (gone)
+  vm.HeadlandSegments[2].PassHeading = (gone)
+  vm.HeadlandSegments[2].SideOffset = (gone)
   vm.HeadlandSegments[2].StartExtension = (gone)
   vm.HeadlandSegments[2].Type = (gone)
   vm.HeadlandStatusText = No headland lines
@@ -932,7 +1053,7 @@
   vm.State.Field.HeadlandLine = null
   vm.State.FieldTools.IsHeadlandOn = False
   vm.StatusMessage = Headland OFF
-  files: HeadlandSegments.json#00004b33 TramConfig.json#cc8c5326 field.geojson#d8a62130
+  files: HeadlandSegments.json#00004b33 TramConfig.json#cc8c5326 field.geojson#7266f6f0
 == close the field
   vm.ActiveField = null
   vm.ActiveFieldName = null
@@ -956,9 +1077,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Circle = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Level = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Heading = (gone)
@@ -976,9 +1103,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Circle = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Level = (gone)
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Heading = (gone)
@@ -995,12 +1128,19 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = (gone)
   vm.State.Field.ActiveField.Boundary.IsActive = (gone)
   vm.State.Field.ActiveField.Boundary.IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.ObstaclesNowUTurn = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaAcres = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaHectares = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaSquareMeters = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.AtObstacle = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Circle = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsDriveThrough = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsFinite = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsHard = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsLow = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsValid = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Level = (gone)
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.OutlineStamp = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Easting = (gone)
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Heading = (gone)
@@ -1091,13 +1231,17 @@
   vm.State.Field.Tracks[0].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[0].IsPivot = (gone)
   vm.State.Field.Tracks[0].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[0].IsRow = (gone)
   vm.State.Field.Tracks[0].IsVisible = (gone)
   vm.State.Field.Tracks[0].Name = (gone)
   vm.State.Field.Tracks[0].NoPassOffset = (gone)
+  vm.State.Field.Tracks[0].Nudge = (gone)
   vm.State.Field.Tracks[0].NudgeDistance = (gone)
+  vm.State.Field.Tracks[0].PassWidth = (gone)
   vm.State.Field.Tracks[0].PointA = (gone)
   vm.State.Field.Tracks[0].PointB = (gone)
   vm.State.Field.Tracks[0].Points = (gone)
+  vm.State.Field.Tracks[0].RowMeta = (gone)
   vm.State.Field.Tracks[0].Type = (gone)
   vm.State.Field.Tracks[0].UnknownProperties = (gone)
   vm.State.Field.Tracks[0].WorkedPaths = (gone)
@@ -1111,13 +1255,17 @@
   vm.State.Field.Tracks[1].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[1].IsPivot = (gone)
   vm.State.Field.Tracks[1].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[1].IsRow = (gone)
   vm.State.Field.Tracks[1].IsVisible = (gone)
   vm.State.Field.Tracks[1].Name = (gone)
   vm.State.Field.Tracks[1].NoPassOffset = (gone)
+  vm.State.Field.Tracks[1].Nudge = (gone)
   vm.State.Field.Tracks[1].NudgeDistance = (gone)
+  vm.State.Field.Tracks[1].PassWidth = (gone)
   vm.State.Field.Tracks[1].PointA = (gone)
   vm.State.Field.Tracks[1].PointB = (gone)
   vm.State.Field.Tracks[1].Points = (gone)
+  vm.State.Field.Tracks[1].RowMeta = (gone)
   vm.State.Field.Tracks[1].Type = (gone)
   vm.State.Field.Tracks[1].UnknownProperties = (gone)
   vm.State.Field.Tracks[1].WorkedPaths = (gone)
@@ -1131,13 +1279,17 @@
   vm.State.Field.Tracks[2].IsGuidanceTrack = (gone)
   vm.State.Field.Tracks[2].IsPivot = (gone)
   vm.State.Field.Tracks[2].IsRecordedPath = (gone)
+  vm.State.Field.Tracks[2].IsRow = (gone)
   vm.State.Field.Tracks[2].IsVisible = (gone)
   vm.State.Field.Tracks[2].Name = (gone)
   vm.State.Field.Tracks[2].NoPassOffset = (gone)
+  vm.State.Field.Tracks[2].Nudge = (gone)
   vm.State.Field.Tracks[2].NudgeDistance = (gone)
+  vm.State.Field.Tracks[2].PassWidth = (gone)
   vm.State.Field.Tracks[2].PointA = (gone)
   vm.State.Field.Tracks[2].PointB = (gone)
   vm.State.Field.Tracks[2].Points = (gone)
+  vm.State.Field.Tracks[2].RowMeta = (gone)
   vm.State.Field.Tracks[2].Type = (gone)
   vm.State.Field.Tracks[2].UnknownProperties = (gone)
   vm.State.Field.Tracks[2].WorkedPaths = (gone)
@@ -1165,9 +1317,15 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaAcres = 0.056
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaHectares = 0.022
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AreaSquareMeters = 225
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].OutlineStamp = 2208066781813784463
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[0].Heading = 1.571
@@ -1181,13 +1339,19 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Easting = 20
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Heading = 3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].Points[3].Northing = 35
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[0].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaAcres = 0.025
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaHectares = 0.01
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AreaSquareMeters = 100
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Circle = null
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsFinite = True
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsHard = False
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsLow = False
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].IsValid = True
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Level = Soft
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].OutlineStamp = -2470865420374730985
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points = count 4 #92298511
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[0].Heading = 1.571
@@ -1201,15 +1365,22 @@
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Easting = -70
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Heading = -3.142
   vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].Points[3].Northing = 50
-  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = null
+  vm.State.Field.ActiveField.Boundary.InnerBoundaries[1].UnknownProperties = count 1 #e886878f
   vm.State.Field.ActiveField.Boundary.IsActive = True
   vm.State.Field.ActiveField.Boundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.ObstaclesNowUTurn = 0
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaAcres = 9.884
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaHectares = 4
   vm.State.Field.ActiveField.Boundary.OuterBoundary.AreaSquareMeters = 40000
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.AtObstacle = Turn
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Circle = null
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsDriveThrough = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsFinite = True
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsHard = False
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.IsLow = False
   vm.State.Field.ActiveField.Boundary.OuterBoundary.IsValid = True
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.Level = Soft
+  vm.State.Field.ActiveField.Boundary.OuterBoundary.OutlineStamp = -4233208190479059952
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points = count 17 #7af406f5
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Easting = -100
   vm.State.Field.ActiveField.Boundary.OuterBoundary.Points[0].Heading = 1.571
@@ -1299,13 +1470,17 @@
   vm.State.Field.Tracks[0].IsGuidanceTrack = True
   vm.State.Field.Tracks[0].IsPivot = False
   vm.State.Field.Tracks[0].IsRecordedPath = False
+  vm.State.Field.Tracks[0].IsRow = False
   vm.State.Field.Tracks[0].IsVisible = True
   vm.State.Field.Tracks[0].Name = AB 1
   vm.State.Field.Tracks[0].NoPassOffset = False
+  vm.State.Field.Tracks[0].Nudge = null
   vm.State.Field.Tracks[0].NudgeDistance = 0
+  vm.State.Field.Tracks[0].PassWidth = 0
   vm.State.Field.Tracks[0].PointA = (-60.000, -100.000, 0.000)
   vm.State.Field.Tracks[0].PointB = (-60.000, 100.000, 0.000)
   vm.State.Field.Tracks[0].Points = count 2 #944bd552
+  vm.State.Field.Tracks[0].RowMeta = null
   vm.State.Field.Tracks[0].Type = ABLine
   vm.State.Field.Tracks[0].UnknownProperties = null
   vm.State.Field.Tracks[0].WorkedPaths = count 0 #00000011
@@ -1319,13 +1494,17 @@
   vm.State.Field.Tracks[1].IsGuidanceTrack = True
   vm.State.Field.Tracks[1].IsPivot = False
   vm.State.Field.Tracks[1].IsRecordedPath = False
+  vm.State.Field.Tracks[1].IsRow = False
   vm.State.Field.Tracks[1].IsVisible = True
   vm.State.Field.Tracks[1].Name = Curve 1
   vm.State.Field.Tracks[1].NoPassOffset = False
+  vm.State.Field.Tracks[1].Nudge = null
   vm.State.Field.Tracks[1].NudgeDistance = 0
+  vm.State.Field.Tracks[1].PassWidth = 0
   vm.State.Field.Tracks[1].PointA = (-20.000, -100.000, 0.133)
   vm.State.Field.Tracks[1].PointB = (-18.503, 100.000, 0.124)
   vm.State.Field.Tracks[1].Points = count 201 #382cd4d0
+  vm.State.Field.Tracks[1].RowMeta = null
   vm.State.Field.Tracks[1].Type = Curve
   vm.State.Field.Tracks[1].UnknownProperties = null
   vm.State.Field.Tracks[1].WorkedPaths = count 0 #00000011
@@ -1339,13 +1518,17 @@
   vm.State.Field.Tracks[2].IsGuidanceTrack = True
   vm.State.Field.Tracks[2].IsPivot = False
   vm.State.Field.Tracks[2].IsRecordedPath = False
+  vm.State.Field.Tracks[2].IsRow = False
   vm.State.Field.Tracks[2].IsVisible = True
   vm.State.Field.Tracks[2].Name = AB 2
   vm.State.Field.Tracks[2].NoPassOffset = False
+  vm.State.Field.Tracks[2].Nudge = null
   vm.State.Field.Tracks[2].NudgeDistance = 0
+  vm.State.Field.Tracks[2].PassWidth = 0
   vm.State.Field.Tracks[2].PointA = (-100.000, 0.000, 1.422)
   vm.State.Field.Tracks[2].PointB = (100.000, 30.000, 1.422)
   vm.State.Field.Tracks[2].Points = count 2 #91bc916b
+  vm.State.Field.Tracks[2].RowMeta = null
   vm.State.Field.Tracks[2].Type = ABLine
   vm.State.Field.Tracks[2].UnknownProperties = null
   vm.State.Field.Tracks[2].WorkedPaths = count 0 #00000011

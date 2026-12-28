@@ -113,6 +113,86 @@ public class LandingLengthTests
     }
 
     [Test]
+    public void A_pass_the_notch_cuts_goes_on_past_it_inside_the_field()
+    {
+        // Heading north on pass 6 (x = 26) at y = -35: the notch's edge is 17.4 m ahead, the pass
+        // is in the notch for 35.3 m (inside the fence all the way) and inside again to the north.
+        // Not the end of the field: no turn, drive on.
+        double? gap = _pathing.GapAhead(_track, 0, 6, _boundary, _cultivated, At(26, -35), true, 17.4);
+        Assert.That(gap, Is.Not.Null);
+        Assert.That(gap!.Value, Is.EqualTo(35.3).Within(1.5));
+
+        // The ray measures along the tractor's heading: a few metres short of the line's true
+        // crossing is the same gap.
+        gap = _pathing.GapAhead(_track, 0, 6, _boundary, _cultivated, At(26, -35), true, 12);
+        Assert.That(gap, Is.Not.Null);
+        Assert.That(gap!.Value, Is.EqualTo(35.3).Within(1.5));
+    }
+
+    /// <summary>The AB line as a curve drawn by taps: a point every 20 m, at the odd tens.</summary>
+    private static Models.Track.Track SparseCurve()
+    {
+        var points = new List<Vec3>();
+        for (double n = -110; n <= 110; n += 20) points.Add(new Vec3(0, n, 0));
+        return Models.Track.Track.FromCurve("drawn", points);
+    }
+
+    [Test]
+    public void A_curve_with_a_point_every_20_m_is_measured_along_it_not_at_its_points()
+    {
+        // The same passes as the AB line's. Pass 6 (x = 26) has 22.4 m at the south end, y -40 to
+        // -17.6, with one point of the curve in them (y = -30): asked at its points only, the run
+        // back from that point was 0 m and the turn onto it was refused. Pass 7 has 18.8 m (to
+        // y = -21.2) and the same one point. A curve's run is counted in whole metres between its
+        // points, so it reads up to a metre short at each end.
+        var curve = SparseCurve();
+        Assert.Multiple(() =>
+        {
+            Assert.That(_pathing.LandingLength(curve, 0, 6, _boundary, _cultivated, At(22, -30), false, 10), Is.EqualTo(22.4).Within(2.0));
+            Assert.That(_pathing.IsPathLandable(curve, 0, 6, _boundary, _cultivated, At(22, -30), false, 10), Is.True);
+            Assert.That(_pathing.LandingLength(curve, 0, 7, _boundary, _cultivated, At(22, -30), false, 10), Is.EqualTo(18.8).Within(2.0));
+            Assert.That(_pathing.IsPathLandable(curve, 0, 7, _boundary, _cultivated, At(22, -30), false, 10), Is.False);
+            // All of pass 6 in the field: twice 22.4 m, not the 40 m of two points' stretches.
+            Assert.That(_pathing.InsideLength(curve, 0, 6, _boundary, _cultivated), Is.EqualTo(44.8).Within(4.0));
+        });
+    }
+
+    [Test]
+    public void A_gap_on_a_curve_with_a_point_every_20_m_is_measured_along_it()
+    {
+        // As the AB line's pass 6 through the notch: 35.3 m of headland, then field again.
+        double? gap = _pathing.GapAhead(SparseCurve(), 0, 6, _boundary, _cultivated, At(26, -35), true, 17.4);
+        Assert.That(gap, Is.Not.Null);
+        Assert.That(gap!.Value, Is.EqualTo(35.3).Within(2.5));
+    }
+
+    [Test]
+    public void A_sliver_of_the_headland_line_past_the_end_is_not_more_field()
+    {
+        // The square's south edge with a thin slanted sliver hanging into the headland, from
+        // (10,-40) down to (30,-46) and back to (20,-40): pass 5 (x = 22) leaves the field at
+        // y = -40 and crosses the sliver for 2.4 m (y -41.2 to -43.6), then the headland to the
+        // fence. A headland line's spike, not field the pass goes on in: it ends here. With the
+        // sliver counted, AutoSteer drove on into the headland with no turn (Tapada da Casa).
+        var sliver = new List<Vec3>
+        {
+            new(-40, -40, 0), new(10, -40, 0), new(30, -46, 0), new(20, -40, 0), new(40, -40, 0),
+            new(40, 40, 0), new(-40, 40, 0),
+        };
+        Assert.That(_pathing.GapAhead(_track, 0, 5, _boundary, sliver, At(22, -30), false, 10), Is.Null);
+    }
+
+    [Test]
+    public void A_pass_that_leaves_the_field_past_the_headland_ends_there()
+    {
+        // Pass -2 (x = -6) heading north at y = 30: the headland 10 m ahead, the fence 10 m on.
+        Assert.That(_pathing.GapAhead(_track, 0, -2, _boundary, _cultivated, At(-6, 30), true, 10), Is.Null);
+        // Pass 7 (x = 30) heading south at y = -30: the south edge 10 m ahead, the fence 10 m on
+        // (the notch, where the pass goes on, is behind the tractor).
+        Assert.That(_pathing.GapAhead(_track, 0, 7, _boundary, _cultivated, At(30, -30), false, 10), Is.Null);
+    }
+
+    [Test]
     public void The_next_line_choice_skips_a_side_whose_pass_cannot_be_landed_on()
     {
         // On pass 6 (x = 26) heading south at y = -30: pass 7 to the east has 18.8 m here, pass 5

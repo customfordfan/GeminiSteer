@@ -13,13 +13,33 @@ namespace AgOpenWeb.Services.Tests;
 [TestFixture]
 public class SteerSliderRangesTests
 {
-    // AgOpenGPS FormSteer: hsbarMinPWM 0..200, hsbarProportionalGain 1..200.
-    [TestCase("autosteer.minPwm", 200)]
+    // AgOpenGPS FormSteer: hsbarMinPWM 0..200, hsbarProportionalGain 1..200. Min PWM is set per
+    // side on the Gain tab (AutoSteerConfig.SetSideMinPwm); each side reaches AgOpenGPS's maximum.
+    [TestCase("autosteer.minPwmRight", 200)]
+    [TestCase("autosteer.minPwmLeft", 200)]
     [TestCase("autosteer.proportionalGain", 200)]
     public void Slider_ReachesAgOpenGpsMaximum(string key, int agOpenGpsMax)
     {
         var (_, max) = SliderRange(key);
-        Assert.That(max, Is.EqualTo(agOpenGpsMax), $"{key}: AgOpenGPS goes to {agOpenGpsMax}");
+        Assert.That(max, Is.GreaterThanOrEqualTo(agOpenGpsMax), $"{key}: AgOpenGPS goes to {agOpenGpsMax}");
+    }
+
+    // The side that needs more goes 50 past the lower one's 200 (AutoSteerConfig.SideMinPwmRange): the
+    // slider's top in the page, the host's limit and the model's agree (the page narrows the slider to
+    // the other side's range as it fills it, cfgSideRange).
+    [TestCase("autosteer.minPwmRight")]
+    [TestCase("autosteer.minPwmLeft")]
+    public void A_side_s_slider_reaches_the_most_a_side_can_be(string key)
+    {
+        int most = AgOpenWeb.Models.Configuration.AutoSteerConfig.MaxLowerSideMinPwm + AgOpenWeb.Models.Configuration.AutoSteerConfig.SideLimit;
+        Assert.That(SliderRange(key).Max, Is.EqualTo(most));
+        Assert.That(AgOpenWeb.Models.Configuration.AutoSteerConfig.SideMinPwmRange(AgOpenWeb.Models.Configuration.AutoSteerConfig.MaxLowerSideMinPwm).Max, Is.EqualTo(most));
+        // The host takes it beside the other side at the most the lower one can be (official #1099: a value outside
+        // the other side's range is refused, not held, so the page's narrowed slider is the only way to send it).
+        var store = new AgOpenWeb.Models.Configuration.ConfigurationStore();
+        store.AutoSteer.MinPwm = AgOpenWeb.Models.Configuration.AutoSteerConfig.MaxLowerSideMinPwm;
+        Assert.That(AgOpenWeb.Models.Configuration.VehicleToolLimits.Check(key, most.ToString(System.Globalization.CultureInfo.InvariantCulture), store), Is.Null);
+        Assert.That(AgOpenWeb.Models.Configuration.VehicleToolLimits.Check(key, (most + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), store), Is.Not.Null);
     }
 
     internal static (double Min, double Max) SliderRange(string key)

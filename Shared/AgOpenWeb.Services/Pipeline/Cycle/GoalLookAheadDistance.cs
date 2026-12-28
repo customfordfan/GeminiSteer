@@ -14,17 +14,17 @@ namespace AgOpenWeb.Services.Pipeline;
 /// </summary>
 internal static class GoalLookAheadDistance
 {
-    public static double For(ConfigurationStore configStore, double speedKmh, double lastXte)
+    /// <param name="holdOverride">A line tuning run's look-ahead hold in place of the operator's (fork only).</param>
+    public static double For(ConfigurationStore configStore, double speedKmh, double lastXte, double? holdOverride = null)
     {
         var g = configStore.Guidance;
-        double hold = g.GoalPointLookAheadHold;
-        double acquire = hold * g.GoalPointAcquireFactor;
-        double xte = Math.Abs(lastXte);
-        double h = xte <= 0.1 ? hold
-                 : xte >= 0.4 ? acquire
-                 : acquire + (1 - (xte - 0.1) / 0.3) * (hold - acquire);
-        double d = Math.Abs(speedKmh) * 0.05 * g.GoalPointLookAheadMult * h + h;
-        return Math.Max(g.MinLookAheadDistance, d);
+        return Of(holdOverride ?? g.GoalPointLookAheadHold, g.GoalPointAcquireFactor, g.GoalPointLookAheadMult,
+            g.MinLookAheadDistance, speedKmh, lastXte);
     }
+
+    /// <summary>The same from the four settings themselves: the look-ahead hold, the acquire factor, the
+    /// multiplier and the least look-ahead (the U-turn speed model's, <c>UTurnSpeed.LookAheadSettings</c>).</summary>
+    public static double Of(double hold, double acquireFactor, double mult, double min, double speedKmh, double lastXte) =>
+        new Models.ImplementSteer.PurePursuitTuning(hold, acquireFactor, mult, min).LookAheadKmh(speedKmh, lastXte);
 
 }

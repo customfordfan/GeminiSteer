@@ -301,4 +301,31 @@ public class AutoSteerConfigEmitTests
         t += 100; Heard(); // and no more while it keeps talking
         _udp.Received(1).SendToModules(Arg.Is(Pgn(0xFB)));
     }
+
+    // A PGN 253 that came off its socket before the one kept (handed over late by another receive thread) is dropped
+    // whole, and is not the module heard either: after a silence it sent the settings to a module not back yet, and
+    // the module's own first reading 100 ms later found them sent and sent nothing (Sourcery on fork #652).
+    [Test]
+    public void A_pgn253_older_than_the_one_kept_neither_sends_the_settings_nor_puts_them_off()
+    {
+        long t = 1_000_000;
+        _service.TickClock = () => t;
+        _service.Start();
+
+        var steer = new byte[] { 0x80, 0x81, 0x7E, 0xFD, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+        steer[^1] = (byte)(steer[2..^1].Sum(x => x) & 0xFF);
+        long kept = System.Diagnostics.Stopwatch.GetTimestamp();
+        void Heard(long came) => _udp.DataReceived += Raise.EventWith(new UdpDataReceivedEventArgs { Data = steer, PGN = 0xFD, ReceivedTicks = came });
+        static Expression<Predicate<byte[]>> Pgn(byte id) => b => b.Length > 4 && b[3] == id;
+
+        Heard(kept); // new
+        _udp.ClearReceivedCalls();
+
+        t += AutoSteerService.SteerModuleSilenceMs + 1; Heard(kept - 1); // older than the one kept, after a silence
+        _udp.DidNotReceive().SendToModules(Arg.Is(Pgn(0xFB)));
+
+        t += 100; Heard(kept + 1); // the module itself, back
+        _udp.Received(1).SendToModules(Arg.Is(Pgn(0xFB))); // 251 steer config
+        _udp.Received(1).SendToModules(Arg.Is(Pgn(0xFC))); // 252 steer settings
+    }
 }

@@ -65,6 +65,17 @@ public class SettingRefusalCommandTests
         Assert.That(Snapshot(), Is.EqualTo(before), rule.Path + " kept its value");
     }
 
+    [TestCase("tool.trailingHitchLength")]
+    [TestCase("tool.tankTrailingHitchLength")]
+    public void A_drawbar_of_no_length_is_refused(string key)
+    {
+        // Taken, the implement was drawn and its sections placed metres from where it is (the harness round of 24 Dec 2026).
+        string before = Snapshot();
+        Assert.That(ConfigSet(key, "0"), Does.Contain("0.1"));
+        Assert.That(Snapshot(), Is.EqualTo(before));
+        Assert.That(ConfigSet(key, "0.1"), Is.Null.Or.Empty, "the shortest there is");
+    }
+
     [Test]
     public void Config_set_takes_a_good_value()
     {

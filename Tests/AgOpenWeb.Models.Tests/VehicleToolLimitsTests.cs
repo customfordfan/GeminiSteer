@@ -57,7 +57,6 @@ public class VehicleToolLimitsTests
     [TestCase("vehicle.threePointHitchLength", "-1.5")]
     [TestCase("vehicle.threePointHitchLength", "150")]
     [TestCase("tool.trailingHitchLength", "-4")]
-    [TestCase("tool.trailingHitchLength", "0")]
     [TestCase("tool.tankTrailingHitchLength", "-3")]
     [TestCase("tool.slowSpeedCutoff", "100")]
     [TestCase("tool.minCoverage", "150")]

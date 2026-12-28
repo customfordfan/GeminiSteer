@@ -64,7 +64,9 @@ public readonly record struct SteeringSlipEstimate(
     double EffectiveYawRateRadS,
     bool IsActivelyUpdating,
     bool IsLooseGroundDetected,
-    int UpdateCount)
+    int UpdateCount,
+    double EffectiveSteerRateDegS = 45.0,
+    double EffectiveSteerLagSec = 0.10)
 {
     /// <summary>Front steering loss percentage: (1 - Eta) * 100% (+20% when Eta = 0.80).</summary>
     public double SlipPercent => SlipRatio * 100.0;
@@ -106,6 +108,9 @@ public sealed class SteeringSlipEstimator
     private int _updateCount;
     private double _learnedBaselineEta = 1.0;
     private double _learnedBaselineConfidence = 0.0;
+    private double _effectiveSteerRateDegS = 45.0;
+    private double _effectiveSteerLagSec = 0.10;
+    private double _prevCommandedSteerDeg;
     private SteeringSlipEstimate _lastEstimate;
 
     public SteeringSlipEstimator(
@@ -183,6 +188,9 @@ public sealed class SteeringSlipEstimator
         _timeSinceLastEtaUpdateSec = 0.0;
         _initialized = false;
         _updateCount = 0;
+        _effectiveSteerRateDegS = Math.Clamp(_chainConfig.SteerRateLimitDegS, 18.0, 60.0);
+        _effectiveSteerLagSec = Math.Clamp(_chainConfig.SteerLagSeconds, 0.05, 0.25);
+        _prevCommandedSteerDeg = _estimatedWheelAngleDeg;
         _lastEstimate = BuildEstimate(0.0, isUpdating: false);
     }
 
@@ -221,6 +229,7 @@ public sealed class SteeringSlipEstimator
                 _estimatedWheelAngleDeg = Math.Clamp(
                     wheelAngleSensorDeg.Value, -_chainConfig.MaxSteerAngleDeg, _chainConfig.MaxSteerAngleDeg);
             }
+            _prevCommandedSteerDeg = Math.Clamp(commandedSteerAngleDeg, -_chainConfig.MaxSteerAngleDeg, _chainConfig.MaxSteerAngleDeg);
 
             double initKinRate = (speedMs / wheelbase) * Math.Tan(_estimatedWheelAngleDeg * DegToRad);
             _lastEstimate = BuildEstimate(initKinRate, isUpdating: false);
@@ -276,6 +285,37 @@ public sealed class SteeringSlipEstimator
 
         double wheelRateDegS = Math.Abs(_estimatedWheelAngleDeg - prevWheelDeg) / dtSec;
 
+        // Online hydraulic steering actuator rate/lag identification when WAS feedback is available
+        if (wheelAngleSensorDeg.HasValue && double.IsFinite(wheelAngleSensorDeg.Value) && dtSec >= 0.02 && dtSec <= 0.25)
+        {
+            double errDeg = _prevCommandedSteerDeg - prevWheelDeg;
+            double movedDeg = _estimatedWheelAngleDeg - prevWheelDeg;
+            if (Math.Abs(errDeg) >= 5.0 && movedDeg * errDeg > 0.0)
+            {
+                double obsRate = Math.Abs(movedDeg) / dtSec;
+                if (obsRate >= 12.0 && obsRate <= 75.0)
+                {
+                    _effectiveSteerRateDegS = Math.Clamp(
+                        _effectiveSteerRateDegS + 0.15 * (obsRate - _effectiveSteerRateDegS),
+                        18.0,
+                        60.0);
+                }
+            }
+            else if (Math.Abs(errDeg) >= 1.5 && Math.Abs(errDeg) < 5.0 && movedDeg * errDeg > 0.0)
+            {
+                double frac = Math.Clamp(movedDeg / errDeg, 0.05, 0.92);
+                double obsLag = -dtSec / Math.Log(1.0 - frac);
+                if (obsLag >= 0.04 && obsLag <= 0.35)
+                {
+                    _effectiveSteerLagSec = Math.Clamp(
+                        _effectiveSteerLagSec + 0.12 * (obsLag - _effectiveSteerLagSec),
+                        0.05,
+                        0.25);
+                }
+            }
+        }
+        _prevCommandedSteerDeg = Math.Clamp(commandedSteerAngleDeg, -_chainConfig.MaxSteerAngleDeg, _chainConfig.MaxSteerAngleDeg);
+
         // 2. Unwrap tractor heading increment
         double dHeading = ImplementJointGeometry.WrapPi(tractorHeadingRad - _prevHeadingRad);
         _prevHeadingRad = tractorHeadingRad;
@@ -289,9 +329,10 @@ public sealed class SteeringSlipEstimator
         if (measuredImuYawRateRadS.HasValue && double.IsFinite(measuredImuYawRateRadS.Value))
         {
             double rImu = measuredImuYawRateRadS.Value;
+            double maxSteadyWheelRateDegS = Math.Min(12.0, _chainConfig.SteerRateLimitDegS * 0.35);
             if (speedMs >= _options.MinSpeedMs &&
                 Math.Abs(endKinYawRate) >= _options.MinKinematicYawRateRadS &&
-                wheelRateDegS <= _chainConfig.SteerRateLimitDegS * 0.85)
+                wheelRateDegS <= maxSteadyWheelRateDegS)
             {
                 double impliedRatio = rImu / endKinYawRate;
                 if (impliedRatio > -0.25 && impliedRatio < 2.25)
@@ -305,8 +346,10 @@ public sealed class SteeringSlipEstimator
                     double s = endKinYawRate * endKinYawRate * _variance + rScaled;
                     double k = (_variance * endKinYawRate) / s;
                     double innovation = rImu - _eta * endKinYawRate;
+                    double maxEtaDelta = Math.Clamp(dtSec * 0.35, 0.015, 0.08);
+                    double etaStep = Math.Clamp(k * innovation, -maxEtaDelta, maxEtaDelta);
 
-                    _eta = Math.Clamp(_eta + k * innovation, _options.MinEta, _options.MaxEta);
+                    _eta = Math.Clamp(_eta + etaStep, _options.MinEta, _options.MaxEta);
                     _variance = Math.Max(_options.MinVarianceFloor, (1.0 - k * endKinYawRate) * _variance);
                     _updateCount++;
                     updatedThisStep = true;
@@ -401,6 +444,8 @@ public sealed class SteeringSlipEstimator
             EffectiveYawRateRadS: _eta * kinematicYawRateRadS,
             IsActivelyUpdating: isUpdating,
             IsLooseGroundDetected: _updateCount >= 2 && _eta < _options.LooseGroundEtaThreshold,
-            UpdateCount: _updateCount);
+            UpdateCount: _updateCount,
+            EffectiveSteerRateDegS: _effectiveSteerRateDegS,
+            EffectiveSteerLagSec: _effectiveSteerLagSec);
     }
 }

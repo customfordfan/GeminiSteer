@@ -6,6 +6,7 @@ using System;
 using System.Threading.Tasks;
 using System.Windows.Input;
 
+using AgOpenWeb.Models.Calibration;
 using AgOpenWeb.Services.Interfaces;
 
 using CommunityToolkit.Mvvm.Input;
@@ -258,9 +259,19 @@ public class AckermannTestStepViewModel : WizardStepViewModel
     /// </summary>
     private void StopRecording()
     {
+        KeepStopped("Stopped before the circle was complete.");
         IsRecording = false;
         RestoreAckermann();
         TestResult = "Recording stopped — Ackermann not changed.";
+    }
+
+    /// <summary>A circle stopped or left before its end: what it had driven and held by then, in the history (fork
+    /// only), before the old Ackermann is put back. Nothing when no reading was taken, and nothing while Ackermann 100
+    /// settles before the circle starts: what <c>_run</c> holds then is the circle before.</summary>
+    private void KeepStopped(string why)
+    {
+        if (IsRecording && !_isSettling && _run.PathM > 0)
+            Keep(CalibrationOutcomes.Stopped, why, null, null);
     }
 
     /// <summary>Nothing was measured: put back the value Record replaced with 100.</summary>
@@ -306,6 +317,7 @@ public class AckermannTestStepViewModel : WizardStepViewModel
 
             if (CpdCircleTestStepViewModel.MeasurementError(Diameter, trackWidth, Math.Abs(_startAngle)) is { } error)
             {
+                Keep(CalibrationOutcomes.NotSet, error, null, null);
                 RestoreAckermann();
                 TestResult = error + " Ackermann not changed.";
                 return;
@@ -313,6 +325,7 @@ public class AckermannTestStepViewModel : WizardStepViewModel
             // The angle taken at Record must be the one held all the way round.
             if (_run.Error(Diameter, rightHand: false) is { } runError)
             {
+                Keep(CalibrationOutcomes.NotSet, runError, null, null);
                 RestoreAckermann();
                 TestResult = runError + " Ackermann not changed.";
                 return;
@@ -323,6 +336,9 @@ public class AckermannTestStepViewModel : WizardStepViewModel
             double calcAngle = Math.Atan(wheelbase / ((Diameter - trackWidth * 0.5) / 2)) * 180.0 / Math.PI;
             CalculatedSteerAngle = Math.Round(calcAngle, 1);
 
+            Keep(CalibrationOutcomes.Set, string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"Circle {Diameter:F1} m, sensor {Math.Abs(_startAngle):F1}°, calculated {calcAngle:F1}°: Ackermann {AckermannBefore} -> {newAckermann}."),
+                newAckermann, calcAngle);
             // Apply straight to the store (see CpdCircleTestStepViewModel): the wizard shows
             // it at once and a later edit isn't overwritten on leaving the step.
             _ackermannBeforeTest = null;
@@ -335,6 +351,34 @@ public class AckermannTestStepViewModel : WizardStepViewModel
                 + (newAckermann is <= 0 or >= 200 ? " That's the limit (0–200), so the real value is off the scale — check the steer angle sensor and the circle, then test again." : "")
                 + (_sawNonRtkWhileRecording ? " Measured without RTK Fixed — check the result." : "");
         }
+    }
+
+    /// <summary>The Ackermann the operator had before Record put 100 in its place for the measurement.</summary>
+    private int AckermannBefore => _ackermannBeforeTest ?? _configService.Store.AutoSteer.Ackermann;
+
+    /// <summary>
+    /// What the circle measured, in the vehicle's calibration history whatever became of it: the circle's diameter and
+    /// the path driven, the steer angle taken at Record and held (its mean, lowest and highest), the vehicle's measures
+    /// it was worked out with, and the Ackermann before and after (fork only). Called before the old value is put back.
+    /// </summary>
+    private void Keep(string outcome, string summary, int? newAckermann, double? calculatedAngle)
+    {
+        var store = _configService.Store;
+        var record = new CalibrationRecord(CalibrationKinds.AckermannCircle, outcome, summary)
+            .Value("diameterM", Diameter)
+            .Value("pathM", _run.PathM)
+            .Value("startAngleDeg", _startAngle)
+            .Value("meanAngleDeg", _run.MeanAngle)
+            .Value("wheelbaseM", store.Vehicle.Wheelbase)
+            .Value("trackWidthM", store.Vehicle.TrackWidth)
+            .Value("countsPerDegree", store.AutoSteer.CountsPerDegree)
+            .Value("rtkFixedThroughout", !_sawNonRtkWhileRecording)
+            .Value("ackermannBefore", AckermannBefore);
+        if (_run.MinAngle <= _run.MaxAngle)
+            record.Value("minAngleDeg", _run.MinAngle).Value("maxAngleDeg", _run.MaxAngle);
+        if (calculatedAngle is { } calc) record.Value("calculatedAngleDeg", calc);
+        if (newAckermann is { } a) record.Value("ackermann", a);
+        store.Calibrations.Add(record);
     }
 
     /// <summary>
@@ -380,6 +424,7 @@ public class AckermannTestStepViewModel : WizardStepViewModel
         // Stop recording if still in progress
         if (IsRecording)
         {
+            KeepStopped("The step was left before the circle was complete.");
             IsRecording = false;
             RestoreAckermann();
         }

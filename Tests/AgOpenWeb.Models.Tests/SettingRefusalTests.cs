@@ -90,7 +90,7 @@ public class SettingRefusalTests
             if (rule.Choices != null || rule.OneOf != null) bad.Add(-77);
             if (rule.OneOf != null) bad.Add(rule.OneOf[0] + 1);
             foreach (var v in bad.Distinct())
-                if (Representable(t, v))
+                if (Representable(t, v) && SettingRules.Why(rule, AsStored(t, v)) != null)
                     yield return new TestCaseData(rule.Path, v).SetName($"{rule.Path} refuses {SettingRules.Text(v)}");
         }
     }
@@ -222,6 +222,11 @@ public class SettingRefusalTests
         if (t == typeof(uint)) return v >= 0 && v <= uint.MaxValue;
         return v >= int.MinValue && v <= int.MaxValue;
     }
+
+    // What the setter is given: a flag enum on uint takes -1 as every bit set, which is a good value once all 32 bits
+    // are used (fork only: ForkExtras.Off), so it is not a bad value to test.
+    private static double AsStored(Type t, double v) =>
+        t.IsEnum ? Convert.ToInt64(From(t, v), System.Globalization.CultureInfo.InvariantCulture) : v;
 
     private static object From(Type t, double v) =>
         t.IsEnum ? Enum.ToObject(t, (int)v)

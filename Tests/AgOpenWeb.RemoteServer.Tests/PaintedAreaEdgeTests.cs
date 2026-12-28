@@ -15,13 +15,14 @@ using SkiaSharp;
 namespace AgOpenWeb.RemoteServer.Tests;
 
 /// <summary>
-/// The painted area's edge is cut sharp in the page (<c>js/map-layers.js</c>, <c>drawCoverageSharpSk</c>): a cell
+/// The painted area's edge is cut sharp in the page (<c>js/map-layers.js</c>, <c>COV_HALF</c> in <c>COV_WORK_SKSL</c>,
+/// drawn by <c>drawCoverageWorkSk</c> with a work's texture and <c>drawCoverageSharpSk</c> in the plain colour): a cell
 /// of the coverage image holds the share of it painted as its alpha, and the page draws the painted area where that
-/// alpha, sampled bilinearly between the cells, is at least the alpha the host gives a cell half painted
-/// (<c>COV_HALF</c>). Drawn as it was, with bilinear sampling alone, the painted area faded out over one to two
-/// cells along every edge: about half a metre on a big field (0.2 m cells and more past 25 ha). The host's alpha
-/// is not the share itself (a cell 75 % painted is sent whole, <see cref="CoverageMapService.GetDisplayCellAlpha255"/>),
-/// so the page's number must follow it; the page's own shader is run here in Skia, and its draw in node.
+/// alpha, sampled bilinearly between the cells, is at least the alpha the host gives a cell half painted. The host's
+/// alpha is not the share itself (a cell 75 % painted is sent whole, <see cref="CoverageMapService.GetDisplayCellAlpha255"/>),
+/// so the page's number must follow it: cut at another alpha, every edge would move in or out by part of a cell. The
+/// page's own shader is run here in Skia, and its draws in node. Official since #1087 in a shader of its own
+/// (<c>COV_SHARP_SKSL</c>); the fork keeps its cut in <c>COV_WORK_SKSL</c>, which also draws the work's texture.
 /// </summary>
 [TestFixture, NonParallelizable]
 public class PaintedAreaEdgeTests
@@ -63,16 +64,20 @@ public class PaintedAreaEdgeTests
     }
 
     /// <summary>
-    /// The number above is only half of it: the shader must cut there. The page's own shader (COV_SHARP_SKSL,
-    /// COV_HALF put in as the page puts it) is run in Skia, the engine the page's CanvasKit is built from: a cell
-    /// painted a little less than half comes out clear, a little more comes out whole, in the coverage colour.
+    /// The number above is only half of it: the shader must cut there, in every look. The page's own shader
+    /// (COV_WORK_SKSL, COV_HALF put in as the page puts it) is run here in Skia, the same engine the page's CanvasKit is
+    /// built from: a cell painted a little less than half comes out clear, a little more comes out whole, in the texture,
+    /// the colour with the pattern and the plain colour. A cut moved, left out or overwritten fails here, and so does a
+    /// draw that stops giving the shader its softness.
     /// </summary>
-    [Test]
-    public void The_shader_cuts_the_painted_area_at_that_alpha()
+    [TestCase(0, TestName = "The_shader_cuts_the_painted_area_at_that_alpha(texture)")]
+    [TestCase(1, TestName = "The_shader_cuts_the_painted_area_at_that_alpha(colour with pattern)")]
+    [TestCase(2, TestName = "The_shader_cuts_the_painted_area_at_that_alpha(plain colour)")]
+    public void The_shader_cuts_the_painted_area_at_that_alpha(int mode)
     {
         double cut = PageCut();
-        var sksl = Regex.Match(MapLayersJs(), @"const COV_SHARP_SKSL = `(.*?)`;", RegexOptions.Singleline);
-        Assert.That(sksl.Success, "COV_SHARP_SKSL in js/map-layers.js");
+        var sksl = Regex.Match(MapLayersJs(), @"const COV_WORK_SKSL = `(.*?)`;", RegexOptions.Singleline);
+        Assert.That(sksl.Success, "COV_WORK_SKSL in js/map-layers.js");
         string source = sksl.Groups[1].Value.Replace("${COV_HALF}", cut.ToString("R", CultureInfo.InvariantCulture));
         Assert.That(source, Does.Not.Contain("${"), "the shader uses no other value of the page");
         using var effect = SKRuntimeEffect.CreateShader(source, out string errors);
@@ -81,26 +86,63 @@ public class PaintedAreaEdgeTests
         byte below = (byte)Math.Floor((cut - 0.08) * 255), at = (byte)Math.Round(cut * 255), above = (byte)Math.Ceiling((cut + 0.08) * 255);
         Assert.Multiple(() =>
         {
-            Assert.That(Drawn(effect!, below).Alpha, Is.EqualTo(0), "a cell painted a little less than half is not drawn");
-            Assert.That(Drawn(effect!, at).Alpha, Is.InRange(64, 192), "the cut is at the host's half-painted alpha");
-            Assert.That(Drawn(effect!, above).Alpha, Is.EqualTo(255), "a cell painted a little more than half is drawn whole");
-            Assert.That(Drawn(effect!, 255).Alpha, Is.EqualTo(255), "a whole cell is drawn whole");
-            Assert.That(Drawn(effect!, 0).Alpha, Is.EqualTo(0), "an empty cell is not drawn");
-            var c = Drawn(effect!, above);
-            Assert.That(new[] { (int)c.Red, (int)c.Green, (int)c.Blue }, Is.EqualTo(new[] { 40, 160, 60 }).Within(2), "in the coverage colour");
+            Assert.That(Drawn(effect!, mode, below), Is.EqualTo(0), "a cell painted a little less than half is not drawn");
+            Assert.That(Drawn(effect!, mode, at), Is.InRange(64, 192), "the cut is at the host's half-painted alpha");
+            Assert.That(Drawn(effect!, mode, above), Is.EqualTo(255), "a cell painted a little more than half is drawn whole");
+            Assert.That(Drawn(effect!, mode, 255), Is.EqualTo(255), "a whole cell is drawn whole");
+            Assert.That(Drawn(effect!, mode, 0), Is.EqualTo(0), "an empty cell is not drawn");
         });
     }
 
+    /// <summary>Both draws give the shader its softness: the plain colour as its mode 2, the texture as the work's look.</summary>
+    [Test]
+    public void Both_painted_area_draws_go_through_the_cut()
+    {
+        var js = MapLayersJs();
+        Assert.Multiple(() =>
+        {
+            Assert.That(js, Does.Contain("covWorkFx.makeShaderWithChildren([2, 1, covEdgeSoftness()]"),
+                "the plain colour is drawn through the cut (mode 2)");
+            Assert.That(js, Does.Contain("covWorkFx.makeShaderWithChildren([look.mode, t.luma, covEdgeSoftness()]"),
+                "the texture is drawn through the cut");
+            Assert.That(js, Does.Contain("if (drawCoverageSharpSk(canvas, minE, minN, maxE, maxN)) return;"),
+                "the painted area's draw asks for the sharp one before the bilinear image");
+        });
+    }
+
+    // The alpha the shader draws for a coverage cell of this alpha (the coverage colour green, a grey tile), one pixel.
+    private static byte Drawn(SKRuntimeEffect effect, int mode, byte coverageAlpha)
+    {
+        var uniforms = new SKRuntimeEffectUniforms(effect) { ["mode"] = (float)mode, ["luma"] = 0.5f, ["soft"] = 0.02f };
+        using var cov = SKShader.CreateColor(new SKColor(40, 160, 60, coverageAlpha));
+        using var tex = SKShader.CreateColor(new SKColor(128, 128, 128));
+        var children = new SKRuntimeEffectChildren(effect) { ["cov"] = cov, ["tex"] = tex };
+        using var shader = effect.ToShader(uniforms, children);
+        using var surface = SKSurface.Create(new SKImageInfo(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul));
+        surface.Canvas.Clear(SKColors.Transparent);
+        using var paint = new SKPaint { Shader = shader, BlendMode = SKBlendMode.Src };
+        surface.Canvas.DrawRect(0, 0, 1, 1, paint);
+        using var pixmap = surface.PeekPixels();
+        return pixmap.GetPixelColor(0, 0).Alpha;
+    }
+
     /// <summary>
-    /// The page's draw (<c>drawCoverageSk</c> and <c>drawCoverageSharpSk</c> as written in js/map-layers.js) run in
-    /// node on a CanvasKit stand-in: on a GPU screen the painted area goes through the cut, with a softness of about
-    /// one screen pixel, and never through the bilinear image; the canvas and the shaders are put back.
+    /// The page's draws (<c>drawCoverageSk</c>, <c>drawCoverageWorkSk</c> and <c>drawCoverageSharpSk</c> as written in
+    /// js/map-layers.js) run in node on a CanvasKit stand-in: on a GPU screen the painted area goes through the cut, with
+    /// a softness of about one screen pixel, and never through the bilinear image; the canvas and the shaders are put back.
     /// </summary>
     [Test]
-    public void On_a_gpu_screen_the_painted_area_is_drawn_through_the_cut()
+    public void On_a_gpu_screen_the_plain_colour_is_drawn_through_the_cut()
     {
         Assert.That(Run("draw(); report();"), Is.EqualTo(
-            "sharp=true coverage=decal,decal,linear,none uniforms=0.1250 children=cov rect=0,0,300,200 bilinear=0 saves=1 alive=0 paint=none"));
+            "cut=true coverage=decal,decal,linear,none uniforms=2.0000,1.0000,0.1250 children=cov,notex rect=0,0,300,200 bilinear=0 saves=1 alive=0 paint=none edge=none"));
+    }
+
+    [Test]
+    public void On_a_gpu_screen_the_texture_is_drawn_through_the_cut()
+    {
+        Assert.That(Run("work = true; draw(); report();"), Is.EqualTo(
+            "cut=true coverage=decal,decal,linear,none uniforms=0.0000,0.5000,0.1250 children=cov,tex rect=0,0,300,200 bilinear=0 saves=1 alive=0 paint=none edge=work"));
     }
 
     [TestCase(2, "0.3333", TestName = "The_cut_is_no_softer_than_a_whole_cell_allows_zoomed_out")]
@@ -108,41 +150,44 @@ public class PaintedAreaEdgeTests
     public void The_cut_follows_the_zoom(double pxPerM, string softness)
     {
         Assert.That(Run($"pxPerM = {pxPerM.ToString(CultureInfo.InvariantCulture)}; draw(); report();"),
-            Does.Contain("uniforms=" + softness + " "));
+            Does.Contain("uniforms=2.0000,1.0000," + softness + " "));
     }
 
     [Test]
     public void A_screen_that_draws_on_the_cpu_keeps_the_bilinear_image()
     {
         Assert.That(Run("cpu = true; draw(); report();"), Is.EqualTo(
-            "sharp=false coverage= uniforms= children= rect= bilinear=1 saves=1 alive=0 paint=none"));
+            "cut=false coverage= uniforms= children= rect= bilinear=1 saves=1 alive=0 paint=none edge=none"));
     }
 
     [Test]
     public void Without_the_shader_the_painted_area_is_drawn_as_before()
     {
-        Assert.That(Run("noShader = true; draw(); report();"), Does.StartWith("sharp=false ").And.Contain(" bilinear=1 "));
+        Assert.That(Run("noShader = true; work = true; draw(); report();"), Does.StartWith("cut=false ").And.Contain(" bilinear=1 "));
     }
 
     /// <summary>
     /// A draw that throws must not end the frame: renderSkia's own save would stay on the canvas, and skFrame draws
     /// the next frame on it. The canvas and the shaders are put back, the frame gets the bilinear image, and the
-    /// failure is said once.
+    /// failure is said once (official #1087's fallback, in both of the fork's draws).
     /// </summary>
-    [Test]
-    public void A_draw_that_throws_puts_everything_back_and_draws_the_bilinear_image()
+    [TestCase(false, TestName = "A_draw_that_throws_puts_everything_back_and_draws_the_bilinear_image(plain colour)")]
+    [TestCase(true, TestName = "A_draw_that_throws_puts_everything_back_and_draws_the_bilinear_image(texture)")]
+    public void A_draw_that_throws_puts_everything_back_and_draws_the_bilinear_image(bool work)
     {
-        Assert.That(Run("failDraw = true; draw(); report(); draw(); out(' warned=' + warned);"), Is.EqualTo(
-            "sharp=false coverage=decal,decal,linear,none uniforms=0.1250 children=cov rect=0,0,300,200 bilinear=1 saves=1 alive=0 paint=none warned=1"));
+        Assert.That(Run($"work = {(work ? "true" : "false")}; failDraw = true; draw(); report(); draw(); out(' warned=' + warned);"), Is.EqualTo(
+            "cut=false coverage=decal,decal,linear,none uniforms=2.0000,1.0000,0.1250 children=cov,notex rect=0,0,300,200 bilinear=1 saves=1 alive=0 paint=none edge=none warned=1"));
     }
 
-    [TestCase("nullShader = true;", TestName = "A_shader_not_made_this_frame_leaves_the_bilinear_image")]
-    [TestCase("failShader = true;", TestName = "A_shader_that_throws_leaves_the_bilinear_image")]
-    public void A_shader_that_fails_leaves_the_bilinear_image(string failure)
+    [TestCase("nullShader = true;", false, TestName = "A_shader_not_made_this_frame_leaves_the_bilinear_image(plain colour)")]
+    [TestCase("nullShader = true;", true, TestName = "A_shader_not_made_this_frame_leaves_the_bilinear_image(texture)")]
+    [TestCase("failShader = true;", false, TestName = "A_shader_that_throws_leaves_the_bilinear_image(plain colour)")]
+    [TestCase("failShader = true;", true, TestName = "A_shader_that_throws_leaves_the_bilinear_image(texture)")]
+    public void A_shader_that_fails_leaves_the_bilinear_image(string failure, bool work)
     {
         // Drawn without its shader, the paint would fill the whole coverage image with one colour.
-        var r = Run(failure + " draw(); report();");
-        Assert.That(r, Does.StartWith("sharp=false ").And.Contain(" rect= bilinear=1 saves=1 alive=0 paint=none"));
+        var r = Run(failure + $" work = {(work ? "true" : "false")}; draw(); report();");
+        Assert.That(r, Does.StartWith("cut=false ").And.Contain(" rect= bilinear=1 saves=1 alive=0 paint=none edge=none"));
     }
 
     [TestCase("SwiftShader Device (Subzero)", "webgl2", true, true, TestName = "SwiftShader_draws_on_the_cpu")]
@@ -163,51 +208,50 @@ public class PaintedAreaEdgeTests
         Assert.That(Node(script), Is.EqualTo(cpu ? "true" : "false"));
     }
 
-    // The colour the shader draws for a coverage cell of this alpha (the coverage colour green), one pixel.
-    private static SKColor Drawn(SKRuntimeEffect effect, byte coverageAlpha)
-    {
-        var uniforms = new SKRuntimeEffectUniforms(effect) { ["soft"] = 0.02f };
-        using var cov = SKShader.CreateColor(new SKColor(40, 160, 60, coverageAlpha));
-        var children = new SKRuntimeEffectChildren(effect) { ["cov"] = cov };
-        using var shader = effect.ToShader(uniforms, children);
-        using var surface = SKSurface.Create(new SKImageInfo(1, 1, SKColorType.Rgba8888, SKAlphaType.Premul));
-        surface.Canvas.Clear(SKColors.Transparent);
-        using var paint = new SKPaint { Shader = shader, BlendMode = SKBlendMode.Src };
-        surface.Canvas.DrawRect(0, 0, 1, 1, paint);
-        using var pixmap = surface.PeekPixels();
-        return pixmap.GetPixelColor(0, 0);
-    }
-
-    // drawCoverageSk and the sharp edge's part of js/map-layers.js, as written there, on a stand-in of CanvasKit and
-    // the canvas that logs what is made, drawn and put back. A coverage image of 300 x 200 cells of 0.2 m, at
-    // 20 px/m: 4 px a cell, so the cut is 0.5 / 4 = 0.125 either side.
+    // drawCoverageSk and the painted area's two shader draws of js/map-layers.js, as written there, on a stand-in of
+    // CanvasKit and the canvas that logs what is made, drawn and put back. A coverage image of 300 x 200 cells of 0.2 m,
+    // at 20 px/m: 4 px a cell, so the cut is 0.5 / 4 = 0.125 either side. `work` gives the tool a work's texture.
     private static string Run(string body)
     {
         var js = MapLayersJs();
         var drawCoverage = Regex.Match(js, @"\nfunction drawCoverageSk\(canvas\) \{.*?\n\}\n", RegexOptions.Singleline);
-        var sharp = Regex.Match(js, @"\n// ---- A sharp edge on the painted area ----\n.*?\nfunction drawCoverageSharpSk\(.*?\n\}\n", RegexOptions.Singleline);
+        var sharp = Regex.Match(js, @"\n// ---- A sharp edge on the painted area \(fork only\) ----\n.*?\nfunction drawCoverageSharpSk\(.*?\n\}\n", RegexOptions.Singleline);
+        var workDraw = Regex.Match(js, @"\nlet covEdgeWork = null;\nfunction drawCoverageWorkSk\(.*?\n\}\n", RegexOptions.Singleline);
         Assert.That(drawCoverage.Success, "drawCoverageSk in js/map-layers.js");
         Assert.That(sharp.Success, "the sharp edge's part of js/map-layers.js");
+        Assert.That(workDraw.Success, "drawCoverageWorkSk in js/map-layers.js");
         var script = new StringBuilder("""
-            const RENDER_DELAY = 130;
-            let pxPerM = 20, dpr = 1, camE = 0, camN = 0, cpu = false, noShader = false, failDraw = false;
+            const RENDER_DELAY = 130, WORK_TILE_M = 4;
+            let pxPerM = 20, dpr = 1, camE = 0, camN = 0, cpu = false, noShader = false, failDraw = false, work = false;
             let nullShader = false, failShader = false, warned = 0;
             console.warn = () => { warned++; };
             const perspM = [1, 0, 0, 0, 1, 0, 0, 0, 1];
-            const log = { coverage: '', uniforms: '', children: '', rect: '', bilinear: 0, sharp: '' };
+            const config = { tool: { overlap: 0 } };
+            const log = { coverage: '', uniforms: '', children: '', rect: '', bilinear: 0, cut: '' };
             let alive = 0;
             const shader = name => { alive++; return { name, delete() { alive--; } }; };
             function drawnByCpu() { return cpu; }
             function drawImageWorldSk() { log.bilinear++; }
+            function toolWidthM() { return 3; }
+            const tex = { skImg: { makeShaderOptions() { return shader('tex'); } }, canvas: { width: 300 }, width: 3, luma: 0.5 };
+            function coverageWork() { return work ? { mode: 0, tex, way: 0 } : null; }
+            function coverageWorkFrame() { return { e: 0, n: 0, dE: 0, dN: 1 }; }
+            function coverageWorkShift() { return 0; }
+            function coverageWayFlip() { return 0; }
+            let covWorkFx, covWorkPaint = null;
+            function covWorkEffect() { if (covWorkFx === undefined) covWorkFx = CK.RuntimeEffect.Make(''); return covWorkFx; }
+            function clipOutsideCoverageEdges() {}
             let lastPaint = null;
             const CK = {
-              TileMode: { Decal: 'decal' }, FilterMode: { Linear: 'linear' }, MipmapMode: { None: 'none' },
+              TileMode: { Decal: 'decal', Repeat: 'repeat' }, FilterMode: { Linear: 'linear' }, MipmapMode: { None: 'none', Linear: 'linear' },
+              ColorSpace: { SRGB: 'srgb' }, Color: () => 0,
+              Shader: { MakeColor() { return { name: 'notex' }; } },
               RuntimeEffect: { Make(src) { return noShader ? null : {
                 makeShaderWithChildren(u, ch) {
                   log.uniforms = u.map(x => x.toFixed(4)).join(',');
                   log.children = ch.map(c => c.name).join(',');
                   if (failShader) throw new Error('shader');
-                  return nullShader ? null : shader('sharp');
+                  return nullShader ? null : shader('cut');
                 } }; } },
               Paint: class { constructor() { lastPaint = this; this.shader = null; } setAntiAlias() {} setShader(s) { this.shader = s; } },
               LTRBRect: (l, t, r, b) => [l, t, r, b],
@@ -225,15 +269,16 @@ public class PaintedAreaEdgeTests
               drawRect(r, p) {
                 log.rect = r.join(',');
                 if (failDraw) throw new Error('draw');
-                log.sharp = p.shader && p.shader.name === 'sharp' ? 'true' : 'false';
+                log.cut = p.shader && p.shader.name === 'cut' ? 'true' : 'false';
               },
             };
             const out = v => process.stdout.write(String(v));
             const draw = () => drawCoverageSk(canvas);
-            const report = () => out(`sharp=${log.sharp || 'false'} coverage=${log.coverage} uniforms=${log.uniforms} children=${log.children} rect=${log.rect} bilinear=${log.bilinear} saves=${canvas.saves} alive=${alive} paint=${lastPaint && lastPaint.shader ? 'shader' : 'none'}`);
+            const report = () => out(`cut=${log.cut || 'false'} coverage=${log.coverage} uniforms=${log.uniforms} children=${log.children} rect=${log.rect} bilinear=${log.bilinear} saves=${canvas.saves} alive=${alive} paint=${lastPaint && lastPaint.shader ? 'shader' : 'none'} edge=${covEdgeWork ? 'work' : 'none'}`);
 
             """);
         script.AppendLine(sharp.Value);
+        script.AppendLine(workDraw.Value);
         script.AppendLine(drawCoverage.Value);
         script.AppendLine(body);
         return Node(script.ToString());

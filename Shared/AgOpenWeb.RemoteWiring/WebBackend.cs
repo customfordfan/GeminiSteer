@@ -61,10 +61,7 @@ public sealed class WebBackend
         var vm = await CreateViewModelOnHostLoopAsync(sp).ConfigureAwait(false);
 
         // Start the embedded browser server, then wire its command handler + projectors.
-        var server = new AgOpenWeb.RemoteServer.RemoteServerHost
-        {
-            UpdateService = sp.GetService<AgOpenWeb.Services.Updates.AppUpdateService>(),
-        };
+        var server = new AgOpenWeb.RemoteServer.RemoteServerHost();
         // Browsers arriving and leaving, and why, in the app's log (the bug report dump's logs.txt).
         if (sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("AgOpenWeb.RemoteServer.Browsers") is { } browserLog)
             server.BrowserLog = line => Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(browserLog, "{Line}", line);
@@ -131,19 +128,112 @@ public sealed class WebBackend
     {
         sp.GetRequiredService<IBatteryService>().Start();
         sp.GetRequiredService<IAutoSteerService>().Start(); // Enable zero-copy GPS pipeline
-        sp.GetService<IPassiveImplementSteerService>()?.Start();
         sp.GetRequiredService<IGpsPipelineService>().Start(); // the background GPS processing pipeline
+        // The U-turn planner's code run once on a field of its own, on a thread of its own, so the first turn
+        // looked for in a field is planned as quickly as the next ones (fork only; YouTurnWarmUp). It never throws,
+        // and its one line in the log says how many turns it planned and how long it took.
+        Services.YouTurn.YouTurnWarmUp.Start(
+            sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("YouTurnWarmUp"));
         sp.GetService<ISteerMachineLoopService>()?.Start(); // the 100 Hz control loop (#313)
         // Chart data collection from the start, so a chart opened mid-session shows recent
         // history (rolling buffers of a few hundred points).
         sp.GetRequiredService<IChartDataService>().Start();
         sp.GetRequiredService<RenderPose>().Start(); // the map's pose between fixes, as the view model's start began
+        if (sp.GetService<Services.Fields.LowObstacleService>() is { } lowObstacles)
+        {   // what the operator is told about low obstacles (a ditch; fork only), as a toast like the view model's
+            lowObstacles.Notice += vm.ReportFailure;
+            lowObstacles.Start();
+        }
+        if (sp.GetService<Services.Headland.PerImplementService>() is { } perImplement)
+        {   // each implement's own headland, skip and line in a field (fork only): told as a toast, asked in the view
+            // model's dialog, read again by the view model when another implement's are put in the field's files, a
+            // headland offered once the field is loaded
+            perImplement.Notice += vm.ReportFailure;
+            perImplement.Ask += vm.ShowConfirmationDialog;
+            perImplement.Changed += vm.ReloadForImplement;
+            vm.FieldFullyLoaded += perImplement.OnFieldLoaded;
+            perImplement.Start();
+        }
+        if (sp.GetService<Services.Track.LineNudgeQuestionService>() is { } lineNudge)
+        {   // a line chosen with a nudge nobody may have made (fork only): asked in the view model's dialog once nothing
+            // else is shown (so after the headland offered above), the nudge removed by the view model's own reset
+            lineNudge.Ask += vm.ShowConfirmationDialog;
+            lineNudge.Notice += vm.ReportFailure;
+            if (vm.ResetNudgeCommand is { } resetNudge) lineNudge.ResetNudge += resetNudge.Execute;
+            lineNudge.Start();
+        }
+        // SureTrack rows (#292 / #954): picks the row under the tractor as AutoSteer goes on, follows the GPS cycle
+        if (sp.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackController>() is { } sureTrack)
+        {   // saved rows in a field that opens: "SureTrack Lines Available - Use Them?" in the view model's dialog
+            sureTrack.Ask += vm.ShowConfirmationDialog;
+            sureTrack.Start();
+        }
+        if (sp.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackAutoRecord>() is { } autoRecord)
+        {   // recording by itself with a trusted implement receiver, told as a toast
+            autoRecord.Notice += vm.ReportFailure;
+            autoRecord.Start();
+        }
+        // The implement's GPS (fork only): its 5 Hz look at its setting, after the pipeline whose fixes it is put
+        // beside and before the view model's own start, as when the view model's status tick did it.
+        var implementGps = sp.GetRequiredService<Services.Implement.ImplementGpsService>();
+        implementGps.Start();
+        // The base of corrections that come by radio (fork only), for the distance to it: its 1 Hz look at where the
+        // positions come from. A rig without it shows a dash.
+        sp.GetService<Services.Gps.RadioCorrectionsService>()?.Start();
+        if (sp.GetService<Services.Implement.ImplementSteerService>() is { } implementSteer)
+        {   // steering for the implement (fork only, phase 8): its settings to the GPS cycle, its stops told as toasts
+            implementSteer.Notice += vm.ReportFailure;
+            implementSteer.Start();
+        }
+        if (sp.GetService<Services.Implement.TemporaryTuningService>() is { } tuning)
+        {   // TEMPORARY (Docs/TEMPORARY_TUNING.md): the tuning page and the live feed
+            tuning.Notice += vm.ReportFailure;
+            tuning.Start();
+        }
+        // The simulator's implement (the sim bar's realistic roll, pitch and side draft, phase 7b; fork only): its board's
+        // sentences to the implement's GPS, as a board's on UDP 9990. A rig without the simulator has none.
+        var simulator = sp.GetService<IGpsSimulationService>();
+        if (simulator != null) simulator.ImplementSentence += implementGps.TakeSimulated;
+        // The tractor's roll zero by turning round (fork only): it follows the tractor's GPS, and looks at the fixes only
+        // while the steer wizard's Roll step or the Tractor Roll Zero card (Tools › Roll Correction, Vehicle › Roll) is
+        // shown. A rig without it has none.
+        sp.GetService<Services.AutoSteer.TractorRollTurnZeroService>()?.Start();
+        // Each implement's own steer angle in work (fork only): its 10 Hz step reads the work switch the view model sets
+        // at each GPS cycle and hands AutoSteer the angle to add. A rig without it adds none.
+        sp.GetService<Services.AutoSteer.SteerTrimService>()?.Start();
+        sp.GetService<Services.HandTests.HandTestService>()?.Start(); // reads the hand test pack and results (fork only; a rig without it has none)
+        // The machine pictures users imported (fork only): read from the data folder before the web server lists them in
+        // its first Config frame. A rig without it has none.
+        sp.GetService<Services.MachinePictures.MachinePictureService>()?.Start();
+        // The fork extras switched off on this computer (fork only): before the web server starts the virtual terminal
+        // and greets a browser with the features it runs. A rig without it runs every extra.
+        sp.GetService<Services.Extras.ForkExtrasService>()?.Start();
+        // The installer lock (fork only): its file read before a screen can send a command. A rig without it locks
+        // nothing.
+        sp.GetService<Services.InstallerLock.InstallerLockService>()?.Start();
+        // The restore points (fork only): read from the data folder, and the day's point made, after the settings and
+        // profiles are loaded. A rig without it keeps none.
+        sp.GetService<Services.RestorePoints.RestorePointService>()?.Start();
+        // The calibration history of the vehicle profile in use, after the profiles are loaded (fork only; a rig
+        // without it keeps none).
+        sp.GetService<Services.Calibration.CalibrationHistoryService>()?.Start();
+        if (sp.GetService<Services.GpsOut.GpsOutService>() is { } gpsOut)
+        {   // GPS_Out started with the app when ticked (fork only, Windows only); what it says as a toast
+            gpsOut.Notice += vm.ReportFailure;
+            gpsOut.Start();
+        }
+        // The whole day's logs (fork only): its writer takes the GPS cycles and the log's lines once a second, the log
+        // from its first line, so where it starts makes no difference. A rig without it writes none.
+        sp.GetService<Services.Logging.DayLogService>()?.Start();
         vm.Start(sp.GetRequiredService<IUdpCommunicationService>().StartAsync());
     }
 
     /// <summary>
     /// The backend's stop, when its web server stops: the reverse of <see cref="StartServices"/>.
-    /// The view model's background loops end first (the module checks), then chart collection, the control loop
+    /// The view model's background loops end first (the module checks), then a roll zero by turning round under way (the
+    /// implement's, then the tractor's), so its record reaches the calibration history before that stops (fork only), then
+    /// the fork's two: the implement's GPS
+    /// (its port and its day's file closed) and the low obstacles' notice; then chart collection, the control loop
     /// (it waits up to 1 s for its last tick), the GPS pipeline, AutoSteer and the battery
     /// reader. The UDP port is closed when the provider is disposed, as before; the control loop
     /// and the battery reader are disposed then too, a second stop that does nothing.
@@ -151,12 +241,63 @@ public sealed class WebBackend
     public static void StopServices(IServiceProvider sp, MainViewModel vm)
     {
         vm.StopBackgroundLoops();
+        // a roll zero by turning round under way ends with its record before the history stops following the store
+        sp.GetRequiredService<Services.Implement.ImplementGpsService>().EndRollZeroTurn(TimeSpan.FromSeconds(2));
+        sp.GetService<Services.AutoSteer.TractorRollTurnZeroService>()?.Stop(TimeSpan.FromSeconds(2)); // the tractor's too
+        if (sp.GetService<Services.GpsOut.GpsOutService>() is { } gpsOut)
+        {   // the GPS_Out this app started asked to close, as AgIO does on exit (fork only)
+            gpsOut.Stop();
+            gpsOut.Notice -= vm.ReportFailure;
+        }
+        sp.GetService<Services.Calibration.CalibrationHistoryService>()?.Stop();
+        sp.GetService<Services.AutoSteer.SteerTrimService>()?.Stop(); // nothing added any more (fork only)
+        sp.GetService<Services.Extras.ForkExtrasService>()?.Stop(); // no longer follows the store's choice (fork only)
+        sp.GetService<Services.RestorePoints.RestorePointService>()?.Stop(); // no day's point looked for (fork only)
+        sp.GetService<Services.Implement.TemporaryTuningService>()?.Stop(); // TEMPORARY
+        if (sp.GetService<Services.Implement.ImplementSteerService>() is { } implementSteer)
+        {   // its timer stopped, what was learned saved, its toasts let go of this view model
+            implementSteer.Stop();
+            implementSteer.Notice -= vm.ReportFailure;
+        }
+        var implementGps = sp.GetRequiredService<Services.Implement.ImplementGpsService>();
+        var simulator = sp.GetService<IGpsSimulationService>();
+        if (simulator != null) simulator.ImplementSentence -= implementGps.TakeSimulated;
+        implementGps.Stop();
+        sp.GetService<Services.Gps.RadioCorrectionsService>()?.Stop(); // its port let go (fork only)
+        sp.GetService<Services.Fields.FieldProgressService>()?.Stop(); // its 1 s timer (fork only)
+        if (sp.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackAutoRecord>() is { } autoRecord)
+        {   // its 1 s timer stopped and its notice let go of this view model
+            autoRecord.Stop();
+            autoRecord.Notice -= vm.ReportFailure;
+        }
+        sp.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackController>()?.Stop(); // lets go of this view model and the GPS cycle
+        if (sp.GetService<Services.Track.LineNudgeQuestionService>() is { } lineNudge)
+        {   // let go of this view model, which StartServices joined it to
+            lineNudge.Stop();
+            if (vm.ResetNudgeCommand is { } resetNudge) lineNudge.ResetNudge -= resetNudge.Execute;
+            lineNudge.Notice -= vm.ReportFailure;
+            lineNudge.Ask -= vm.ShowConfirmationDialog;
+        }
+        if (sp.GetService<Services.Headland.PerImplementService>() is { } perImplement)
+        {   // let go of this view model, which StartServices joined it to
+            perImplement.Stop();
+            vm.FieldFullyLoaded -= perImplement.OnFieldLoaded;
+            perImplement.Changed -= vm.ReloadForImplement;
+            perImplement.Ask -= vm.ShowConfirmationDialog;
+            perImplement.Notice -= vm.ReportFailure;
+        }
+        if (sp.GetService<Services.Fields.LowObstacleService>() is { } lowObstacles)
+        {   // its tick stopped and its notice let go of this view model, which StartServices joined it to
+            lowObstacles.Stop();
+            lowObstacles.Notice -= vm.ReportFailure;
+        }
         sp.GetRequiredService<IChartDataService>().Stop();
         sp.GetService<ISteerMachineLoopService>()?.Stop();
         sp.GetRequiredService<IGpsPipelineService>().Stop();
-        sp.GetService<IPassiveImplementSteerService>()?.Stop();
         sp.GetRequiredService<IAutoSteerService>().Stop();
         sp.GetRequiredService<IBatteryService>().Stop();
+        // Last, so the day's log has what the stop wrote: it writes what is left and closes its files (fork only).
+        sp.GetService<Services.Logging.DayLogService>()?.Stop();
     }
 
     /// <summary>Wire cross-referencing services after the container is built: the
@@ -170,10 +311,8 @@ public sealed class WebBackend
         // Listening to the store before the view model's start loads the profiles (StartAsync
         // already has it, before appsettings.json): a value refused at startup is logged and told (#1098).
         sp.GetRequiredService<Services.SettingRefusalReporter>();
-        var udpSvc = sp.GetRequiredService<IUdpCommunicationService>();
-        var udp = udpSvc as UdpCommunicationService;
+        var udp = sp.GetRequiredService<IUdpCommunicationService>() as UdpCommunicationService;
         udp?.SetAutoSteerService(sp.GetRequiredService<IAutoSteerService>());
-        udpSvc.SetImplementReceiverService(sp.GetService<IImplementReceiverService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetTramLineService(sp.GetRequiredService<ITramLineService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetToolPositionService(sp.GetRequiredService<IToolPositionService>());
         (sp.GetRequiredService<IAutoSteerService>() as Services.AutoSteer.AutoSteerService)?.SetSmartWasService(sp.GetRequiredService<ISmartWasCalibrationService>());
@@ -182,10 +321,20 @@ public sealed class WebBackend
             // The control tick's work (ControlTick), joined before the loop starts, as the view
             // model's handler was in its constructor.
             controlLoop.Ticked += sp.GetRequiredService<Services.Pipeline.ControlTick>().Run;
+            // the guards of the GPS cycle look at the implement where its own GPS puts it (fork only): the tick's holder
+            if (sp.GetRequiredService<IGpsPipelineService>() is Services.Pipeline.GpsPipelineService guardPipeline)
+                guardPipeline.ImplementHeading = sp.GetRequiredService<Services.Pipeline.ControlTick>().ImplementHeading;
             // TickHz is on the concrete SectionControlService, not the
             // interface (it's an internal-tuning concern, not a contract).
             if (sp.GetRequiredService<ISectionControlService>() is Services.Section.SectionControlService scsConcrete)
                 scsConcrete.TickHz = controlLoop.FrequencyHz;
+        }
+        // Steering the tractor for the implement (Claudesteer UI bridged to GeminiSteer's MPC/Kalman/Sparse-GP engine).
+        if (sp.GetService<Services.Implement.ImplementSteerService>() is { } implementSteer)
+        {
+            if (sp.GetRequiredService<IGpsPipelineService>() is Services.Pipeline.GpsPipelineService pipeline)
+                pipeline.ImplementSteer = implementSteer.Link;
+            sp.GetRequiredService<Services.Implement.ImplementGpsService>().SteerLink = implementSteer.Link;
         }
     }
 }

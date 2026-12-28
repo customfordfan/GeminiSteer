@@ -61,7 +61,6 @@ public partial class MainViewModel : ObservableObject
     private readonly ISectionControlService _sectionControlService;
     private readonly INtripProfileService _ntripProfileService;
     private readonly IAudioService _audioService;
-    private readonly IElevationLogService _elevationLogService;
     private readonly IJobService _jobService;
     // What the open field session owns: replaced, not cleared, when a session starts.
     private FieldSessionData _sessionData;
@@ -75,6 +74,8 @@ public partial class MainViewModel : ObservableObject
     private readonly ApplicationState _appState;
     private readonly ConfigurationStore _configStore;
     private readonly IUiTimerFactory _timerFactory;
+    private readonly Services.Implement.ImplementGpsService _implementGps; // a GPS on a trailed implement, UDP 9990 (fork only)
+    private readonly Services.Fields.FieldProgressService _fieldProgress; // the ground left to paint, the job's pace (fork only)
     private readonly IUiTimer _simulatorTimer;
     // PERF-05 Phase 2c #2: unified 5 Hz status-display tick, decoupled from
     // every data source (GPS 10 Hz, control loop 100 Hz, AutoSteer 100 Hz).
@@ -150,9 +151,6 @@ public partial class MainViewModel : ObservableObject
 
     // Field properties
     private string _fieldsRootDirectory = string.Empty;
-    private readonly IRowSelectionService _rowSelectionService;
-    private readonly IAutoPathRecorderService _autoPathRecorder;
-    private readonly IAutoPathGuidanceService? _autoPathGuidance;
 
     public MainViewModel(
         IUdpCommunicationService udpService,
@@ -184,7 +182,6 @@ public partial class MainViewModel : ObservableObject
         ISectionControlService sectionControlService,
         INtripProfileService ntripProfileService,
         IAudioService audioService,
-        IElevationLogService elevationLogService,
         IJobService jobService,
         ITramLineService tramLineService,
         IGpsPipelineService gpsPipelineService,
@@ -196,18 +193,14 @@ public partial class MainViewModel : ObservableObject
         IBatteryService batteryService,
         IUiDispatcher uiDispatcher,
         IUiTimerFactory uiTimerFactory,
-        IIsobusTaskControllerService? isobus = null,
-        IRowSelectionService? rowSelectionService = null,
-        IAutoPathRecorderService? autoPathRecorder = null,
-        IAutoPathGuidanceService? autoPathGuidance = null)
+        Services.Implement.ImplementGpsService implementGps,
+        Services.Fields.FieldProgressService fieldProgress,
+        IIsobusTaskControllerService? isobus = null)
     {
         _isobus = isobus;
-        _rowSelectionService = rowSelectionService ?? new Services.Track.RowSelectionService();
-        _autoPathRecorder = autoPathRecorder ?? new Services.Track.AutoPathRecorderService(
-            configStore,
-            new Services.Track.ToolPositionImplementPoseSource(toolPositionService),
-            sectionControlService);
-        _autoPathGuidance = autoPathGuidance;
+        _fieldProgress = fieldProgress;
+        _implementGps = implementGps;
+        _implementGps.FailureReported += ReportFailure; // the implement's WORK input lost while in work (fork only)
         _logger = logger;
         _configStore = configStore;
         _persistentStateService = persistentStateService;
@@ -332,7 +325,6 @@ public partial class MainViewModel : ObservableObject
         _sectionControlService = sectionControlService;
         _ntripProfileService = ntripProfileService;
         _audioService = audioService;
-        _elevationLogService = elevationLogService;
         _jobService = jobService;
         // Refresh the field/job pill + status strip whenever the active job
         // changes (created, resumed, suspended).
@@ -435,6 +427,7 @@ public partial class MainViewModel : ObservableObject
                 // it; every writer (field open, the cycle's own commits above, field close)
                 // lands here, so this is the one push.
                 _gpsPipelineService.SetLocalPlane(State.Field.LocalPlane);
+                _implementGps.SetLocalPlane(State.Field.LocalPlane); // the implement's GPS solves on it too (fork only)
             }
             else if (e.PropertyName is nameof(State.Field.CurrentBoundary) or nameof(State.Field.HeadlandLine)
                      or nameof(State.Field.ActiveField))
@@ -450,6 +443,9 @@ public partial class MainViewModel : ObservableObject
         // AutoSteer goes off when what it steers by changes under it (vehicle, implement,
         // GPS and roll settings, a profile load).
         WatchSettingsUnderAutoSteer();
+        // Every change of a steering setting goes into the log, before and after; a lock set lower holds the simulator's angle (fork).
+        LogSteerSettingChanges();
+        _configStore.Vehicle.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(Models.Configuration.VehicleConfig.MaxSteerAngle)) { _simManualSteerAngle = GpsSimulationService.LimitSteerAngle(_simManualSteerAngle, _configStore.Vehicle.MaxSteerAngle); SimulatorSteerAngle = _simulatorSteerAngle; } };
 
         // Subscribe to ConfigurationStore changes to update NumSections
         _numSections = _configStore.NumSections;
@@ -483,6 +479,9 @@ public partial class MainViewModel : ObservableObject
         _simulatorTimer = _timerFactory.Create();
         _simulatorTimer.Interval = TimeSpan.FromMilliseconds(33); // ~30Hz — pipeline back-pressure skips if processing is slow
         _simulatorTimer.Tick += OnSimulatorTick;
+        // The motion clock is static and the process may outlive a backend (Android, iOS):
+        // a backend stopped in time-lapse must not leave the next one's GPS on 10x time.
+        MotionClock.SetScale(1.0);
 
         // Initialize commands (split into partial class files for organization)
         InitializeNavigationCommands();
@@ -738,7 +737,11 @@ public partial class MainViewModel : ObservableObject
     /// <summary>The backend is stopping: end the background loops (the module hello loop). The
     /// process may outlive the backend (Android), and a loop still waiting kept the whole
     /// backend alive (the working day harness's BACKEND-NOT-FREED-AFTER-EXIT).</summary>
-    public void StopBackgroundLoops() => _backendStopping.Cancel();
+    public void StopBackgroundLoops()
+    {
+        _backendStopping.Cancel();
+        MotionClock.SetScale(1.0);   // the time-lapse ends with the backend (fork only)
+    }
 
     private async Task StartHelloTimerAsync()
     {
@@ -755,7 +758,7 @@ public partial class MainViewModel : ObservableObject
 
                 // Check module status using appropriate method for each:
                 // - AutoSteer: Data flow (sends PGN 250/253 regularly)
-                // - Machine: Hello reply, or its own PGN 237
+                // - Machine: Hello reply, or its own PGN 237 (and a sprayer's 160/161)
                 // - IMU: Hello only (only sends when active)
                 // - GPS: Data flow (sends NMEA regularly)
 
@@ -790,6 +793,7 @@ public partial class MainViewModel : ObservableObject
                 State.Connections.GpsIpAddress = _udpService.GetModuleIpAddress(ModuleType.GPS);
                 State.Connections.ModuleSubnet = _udpService.GetModuleSubnet();
                 State.Connections.ScanReplySubnet = _udpService.GetScanReplySubnet();
+                UpdateSecondLinks(_udpService.GetSecondLinks());
 
                 // Legacy property updates (for existing bindings - will be removed in Phase 5)
                 IsAutoSteerDataOk = steerOk;
@@ -966,7 +970,7 @@ public partial class MainViewModel : ObservableObject
         {
             if (SetProperty(ref _isAutoSteerEngaged, value))
             {
-                State.Operation.IsAutoSteerEngaged = value; // mirror for web-UI projection
+                State.Operation.IsAutoSteerEngaged = _isAutoSteerEngaged; // mirror for web-UI projection (as it is after a listener's change)
                 OnPropertyChanged(nameof(IsManualUTurnVisible));
             }
         }
@@ -1075,11 +1079,24 @@ public partial class MainViewModel : ObservableObject
             if (IsSteerWizardOpen && !IsAutoSteerEngaged)
                 return;
 
+            if (!IsAutoSteerEngaged && IsModuleAnsweringTheApp())
+            {
+                // Not the operator: the module still answering the engage the app took back
+                // (ModuleAnswerSeconds). Turning AutoSteer on again here started an on/off loop.
+                _logger.LogInformation("[AutoSteer] The steer module reports steering just after the app took AutoSteer off: its answer to the engage, not the operator. AutoSteer stays off");
+                return;
+            }
+
             // Toggle autosteer when requested by module communication service
             // (e.g., from work switch or steer switch)
-            ToggleAutoSteerCommand?.Execute(IsAutoSteerEngaged
-                ? ModuleStoppedSteeringReason()
-                : "steer switch or button on the steer module");
+            if (IsAutoSteerEngaged)
+            {
+                _offFromModule = true;
+                try { ToggleAutoSteerCommand?.Execute(ModuleStoppedSteering().Reason); }
+                finally { _offFromModule = false; }
+            }
+            else
+                ToggleAutoSteerCommand?.Execute("steer switch or button on the steer module");
         }
 
         // UpdateModuleSwitches runs on the host loop, so toggle right away and report the
@@ -1132,8 +1149,9 @@ public partial class MainViewModel : ObservableObject
 
         var sd = _autoSteerService.LastSteerData;
         // Raw PGN 253 byte 11, as AgOpenGPS reads it: bit 0 work switch, bit 1 steer switch.
-        // (The parser stores bit 0 inverted as WorkSwitchActive.)
-        mc.WorkSwitchHigh = !sd.WorkSwitchActive;
+        // (The parser stores bit 0 inverted as WorkSwitchActive.) Fork only: the work switch from the WORK input of
+        // the implement's own GPS board instead, when Network IO > Implement GPS is set so (ImplementGpsService).
+        mc.WorkSwitchHigh = _implementGps.OwnsWorkSwitch ? _implementGps.WorkSwitchHigh(tool) : !sd.WorkSwitchActive;
         mc.SteerSwitchHigh = sd.SteerSwitchActive;
         mc.CheckSwitches(new ModuleSwitchState
         {
@@ -1171,13 +1189,14 @@ public partial class MainViewModel : ObservableObject
         if (_moduleSteeredSinceEngage)
         {
             _moduleSteeredSinceEngage = false;
-            _audioService.Play(Services.Interfaces.SoundEffect.AutoSteerOff);
             // With a Switch or Button set, UpdateModuleSwitches turns AutoSteer off next and
-            // logs why; with None it stays on, so say so here.
+            // logs why; with None it stays on, so say so here. No notice: the app's own pause.
+            var stop = ModuleStoppedSteering();
             if (ConfigStore.AutoSteer.ExternalEnable == 0)
-                _logger.LogInformation("[AutoSteer] {Reason}; AutoSteer stays on (steer switch / button: None)",
-                    ModuleStoppedSteeringReason());
-            ReportFailure("Steer module stopped steering (kickout, switch or button)");
+                _logger.LogInformation("[AutoSteer] {Reason}; AutoSteer stays on (steer switch / button: None)", stop.Reason);
+            if (stop.Notice is null) return;
+            _audioService.Play(Services.Interfaces.SoundEffect.AutoSteerOff);
+            ReportFailure(stop.Notice);
         }
     }
 
@@ -1271,9 +1290,9 @@ public partial class MainViewModel : ObservableObject
             double hectaresPerHour = squareMetersPerHour / 10000.0;
 
             if (ConfigStore.IsMetric)
-                return $"{hectaresPerHour:F1} ha/hr";
+                return $"{hectaresPerHour:F1} ha/h";
             else
-                return $"{hectaresPerHour * 2.47105:F1} ac/hr";
+                return $"{hectaresPerHour * 2.47105:F1} ac/h";
         }
     }
 
@@ -1435,7 +1454,8 @@ public partial class MainViewModel : ObservableObject
     }
 
     /// <summary>The field's own files, as a close writes them: tram systems and settings, the
-    /// elevation log, the tracks and field.geojson. Coverage is the caller's (it needs the job).</summary>
+    /// U-turn skip choice, the elevation log, the tracks and field.geojson. Coverage is the
+    /// caller's (it needs the job).</summary>
     private void SaveFieldFiles(Field field)
     {
         if (ConfigStore.Tram.Systems.Count > 0)
@@ -1444,7 +1464,7 @@ public partial class MainViewModel : ObservableObject
             _logger.LogDebug($"[Tram] Saved {ConfigStore.Tram.Systems.Count} tram systems");
         }
         Services.Tram.TramConfigFileService.Save(field.DirectoryPath, ConfigStore.Tram);
-        _elevationLogService.Flush(field.DirectoryPath);
+        SaveUTurnSkipToField(field); // written at each change too; again here in case that failed
         SaveTracksToFile();
         _fieldService.SaveField(field);
     }
@@ -1554,7 +1574,6 @@ public partial class MainViewModel : ObservableObject
             }
 
             SaveFieldFiles(ActiveField);
-            _elevationLogService.Clear();
 
             // Suspend rather than close. M2 has no explicit "Close Job"
             // operator action — closing a field should leave the job
@@ -1600,8 +1619,6 @@ public partial class MainViewModel : ObservableObject
             State.Field.HeadlandLine = null;
             State.Field.HeadlandDistance = 0;
             HeadlandDistance = DefaultHeadlandDistance; // the builder starts afresh, not from the last field's (#965)
-
-            State.Field.HeadlandLine = null;
             _mapService.SetHeadlandLine(null);
             _mapService.SetHeadlandVisible(false);
             // The segments were the session's and went with it.
@@ -1620,12 +1637,9 @@ public partial class MainViewModel : ObservableObject
 
             if (headlandLine.Tracks.Count > 0 && headlandLine.Tracks[0].TrackPoints.Count > 0)
             {
-                // Update centralized state
+                // Update centralized state (direct, so nothing is saved)
                 State.Field.HeadlandLine = headlandLine.Tracks[0].TrackPoints;
                 State.Field.HeadlandDistance = headlandLine.Tracks[0].MoveDistance;
-
-                // Use direct field assignment to avoid triggering save
-                State.Field.HeadlandLine = headlandLine.Tracks[0].TrackPoints;
                 _mapService.SetHeadlandLine(State.Field.HeadlandLine);
                 OnPropertyChanged(nameof(CurrentHeadlandLine));
 
@@ -1640,8 +1654,6 @@ public partial class MainViewModel : ObservableObject
                 State.Field.HeadlandLine = null;
                 State.Field.HeadlandDistance = 0;
                 HeadlandDistance = DefaultHeadlandDistance;
-
-                State.Field.HeadlandLine = null;
                 _mapService.SetHeadlandLine(null);
                 HasHeadland = false;
                 IsHeadlandOn = false;
@@ -1654,8 +1666,6 @@ public partial class MainViewModel : ObservableObject
             State.Field.HeadlandLine = null;
             State.Field.HeadlandDistance = 0;
             HeadlandDistance = DefaultHeadlandDistance; // the builder starts afresh, not from the last field's (#965)
-
-            State.Field.HeadlandLine = null;
             _mapService.SetHeadlandLine(null);
             HasHeadland = false;
             IsHeadlandOn = false;
@@ -1839,18 +1849,11 @@ public partial class MainViewModel : ObservableObject
                     // track before its tram systems are loaded and builds the lines once after.
                     if (!_restoringTrack) UpdateTramLines(value);
 
-                    // Phase D D6: compute the initial pass number + nudge offset
-                    // locally from the track's persisted NudgeDistance (inverse of
-                    // NudgeDistance = widthMinusOverlap * pathsAway + nudgeOffset).
-                    // The cycle is the sole writer of State.Guidance post-D3, so
-                    // we don't touch it here — the values flow into _guidanceWorking
-                    // via SyncGuidanceStateToPipeline's SetActiveTrack below, and
-                    // the next cycle's snapshot mirrors them back to State.Guidance.
+                    // The pass and nudge the track was left on, read in the width they were counted in (TrackPassPosition):
+                    // the cycle is the sole writer of State.Guidance, so they go to it with SetActiveTrack below.
                     double widthMinusOverlap = ConfigStore.ActualToolWidth - Tool.Overlap;
-                    var (initialPass, initialNudge) = TrackPassPosition.Read(value, widthMinusOverlap);
-                    _pendingInitialPathsAway = initialPass;
-                    _pendingInitialNudgeOffset = initialNudge;
-                    _logger.LogDebug($"[NUDGE] SelectedTrack setter: '{value.Name}' NudgeDistance={value.NudgeDistance:F2}m -> pathsAway={_pendingInitialPathsAway}, nudgeOffset={_pendingInitialNudgeOffset:F3}m");
+                    (_pendingInitialPathsAway, _pendingInitialNudgeOffset) = TrackPassPosition.Read(value, widthMinusOverlap);
+                    _logger.LogDebug($"[NUDGE] SelectedTrack setter: '{value.Name}' NudgeDistance={value.NudgeDistance:F2}m in passes of {value.PassWidth:F2}m -> pathsAway={_pendingInitialPathsAway}, nudgeOffset={_pendingInitialNudgeOffset:F3}m");
 
                     // For curved tracks, calculate and display max inward passes
                     if (value.Points.Count > 2)
@@ -1887,11 +1890,13 @@ public partial class MainViewModel : ObservableObject
                 IsAutoSteerAvailable = value != null || IsContourModeOn;
                 SaveLastUsedTrack(); // reopen the field on the same track (#148)
 
-                // No U-turns on a closed/polygon track or an individual finite row (#421, #954).
-                if (IsYouTurnDisallowed && IsYouTurnEnabled)
-                    IsYouTurnEnabled = false;
+                // No U-turns on a closed/polygon track — turn the toggle off and
+                // refresh the dependent UI (button visibility) (#421).
+                if (IsActiveTrackClosed)
+                    TurnYouTurnsOffForClosedTrack();
+                else
+                    TurnYouTurnsBackOnAfterClosedTrack(value);
                 OnPropertyChanged(nameof(IsActiveTrackClosed));
-                OnPropertyChanged(nameof(IsActiveTrackRow));
                 OnPropertyChanged(nameof(IsManualUTurnVisible));
                 RaiseUTurnButtonVisibleChanged();
                 RaiseStatusStripChanged();
@@ -2144,7 +2149,7 @@ public partial class MainViewModel : ObservableObject
 
     // The field remembers which track was last used, so reopening it comes back to that
     // track instead of no guidance (#148). One line, in the field's folder.
-    private const string LastTrackFileName = "ActiveTrack.txt";
+    private const string LastTrackFileName = Services.Headland.PerImplementFile.ChosenLineFileName;
     private bool _restoringTrack;
 
     private void RestoreLastUsedTrack(string fieldPath)
@@ -2198,16 +2203,11 @@ public partial class MainViewModel : ObservableObject
         StatusMessage = $"Active track: {track.Name}";
     }
 
-    /// <summary>Replace the contour strips with the field's (none when null) (#110).</summary>
-    private void LoadContoursFromField(string? fieldPath)
+    /// <summary>The field's contour strips (#110), none when the file does not read. Any thread.</summary>
+    private List<List<Vec3>> ReadContours(string fieldPath)
     {
-        var strips = new List<List<Vec3>>();
-        if (!string.IsNullOrEmpty(fieldPath))
-        {
-            try { strips = Services.GeoJson.GeoJsonFieldService.LoadContours(fieldPath); }
-            catch (Exception ex) { _logger.LogWarning(ex, "[Contour] Failed to load contours"); }
-        }
-        _gpsPipelineService.LoadContours(strips);
+        try { return Services.GeoJson.GeoJsonFieldService.LoadContours(fieldPath); }
+        catch (Exception ex) { _logger.LogWarning(ex, "[Contour] Failed to load contours"); return new(); }
     }
 
     /// <summary>Append contour strips finished since the last save to the field's contours (#110).</summary>
@@ -2283,8 +2283,6 @@ public partial class MainViewModel : ObservableObject
         }
         var names = SavedTracks.Select(t => t.Name).ToList();
         SavedTracks.Clear();
-        _autoPathGuidance?.Disable();
-        _rowSelectionService.Invalidate();
         SelectedTrack = null;
         RebuildRecordedPathsAndContours(); // clear rec-path/contour display
         SaveTracksToFile();
@@ -2304,7 +2302,7 @@ public partial class MainViewModel : ObservableObject
     /// line, and a delete or rename of one left its tram system on the other. A+ and drawn
     /// tracks are named after the time or the heading, so two in one minute shared a name.
     /// </summary>
-    private void AddSavedTrack(Track track)
+    internal void AddSavedTrack(Track track)
     {
         track.Name = UniqueTrackName(track.Name);
         SavedTracks.Add(track);
@@ -2646,6 +2644,7 @@ public partial class MainViewModel : ObservableObject
         _confirmationDialogCheckboxCallback = null;
         _previousDialogBeforeConfirmation = State.UI.ActiveDialog;
         PromptSeq++;
+        OperatorLog?.Dialog(title, message);
         State.UI.ShowDialog(Models.State.DialogType.Confirmation);
     }
 
@@ -2673,6 +2672,7 @@ public partial class MainViewModel : ObservableObject
         _confirmationDialogCheckboxCallback = null;
         _previousDialogBeforeConfirmation = State.UI.ActiveDialog;
         PromptSeq++;
+        OperatorLog?.Dialog(title, message);
         State.UI.ShowDialog(Models.State.DialogType.Confirmation);
     }
 
@@ -2698,6 +2698,7 @@ public partial class MainViewModel : ObservableObject
         _confirmationDialogCheckboxCallback = onConfirm;
         _previousDialogBeforeConfirmation = State.UI.ActiveDialog;
         PromptSeq++;
+        OperatorLog?.Dialog(title, message);
         State.UI.ShowDialog(Models.State.DialogType.Confirmation);
     }
 
@@ -2726,6 +2727,7 @@ public partial class MainViewModel : ObservableObject
         ErrorDialogTitle = title;
         ErrorDialogMessage = message;
         PromptSeq++;
+        OperatorLog?.Dialog(title, message);
         State.UI.ShowDialog(Models.State.DialogType.Error);
     }
 
@@ -2967,6 +2969,17 @@ public partial class MainViewModel : ObservableObject
         get => _smartWasViewModel;
         set => SetProperty(ref _smartWasViewModel, value);
     }
+
+    // Tuning on the line (the AutoSteer page's Tune on the line panel), made on first use.
+    private LineTune.LineTuneViewModel? _lineTuneViewModel;
+    public LineTune.LineTuneViewModel? LineTuneViewModel => _lineTuneViewModel;
+
+    public LineTune.LineTuneViewModel EnsureLineTuneViewModel() =>
+        _lineTuneViewModel ??= new LineTune.LineTuneViewModel(_gpsPipelineService, _intents, _configurationService)
+        {
+            // What the run did, in the log: a bug report otherwise shows only the line jumping 0.30 m.
+            Log = line => _logger.LogInformation("[Line tune] {Line}", line),
+        };
 
     // Start Work Session dialog (#349 M3)
     private StartWorkSessionDialogViewModel? _startWorkSessionDialogVm;
@@ -3279,13 +3292,6 @@ public partial class MainViewModel : ObservableObject
     // AB Line Guidance Commands - Bottom Bar (always visible)
     public ICommand? SnapLeftCommand { get; private set; }
     public ICommand? StartPivotRecordingCommand { get; private set; }
-    public ICommand? StartRowRecordingCommand { get; private set; }
-    public ICommand? SelectNearestRowCommand { get; private set; }
-    public ICommand? StartAutoPathRecordingCommand { get; private set; }
-    public ICommand? StopAutoPathRecordingCommand { get; private set; }
-    public ICommand? SetRowSetVisibleCommand { get; private set; }
-    public ICommand? DeleteRowSetCommand { get; private set; }
-    public bool IsAutoPathRecording => _autoPathRecorder.IsRecording;
     public ICommand? SnapRightCommand { get; private set; }
     public ICommand? UTurnCommand { get; private set; }
 
@@ -3395,6 +3401,8 @@ public partial class MainViewModel : ObservableObject
     public ICommand? ToggleYouTurnCommand { get; private set; }
     public ICommand? ManualYouTurnLeftCommand { get; private set; }
     public ICommand? ManualYouTurnRightCommand { get; private set; }
+    public ICommand? TakeLineEntryCommand { get; private set; }
+    public ICommand? KeepNearestEntryCommand { get; private set; }
     public ICommand? ToggleUTurnDirectionCommand { get; private set; }
     public ICommand? ToggleAutoSteerCommand { get; private set; }
 
@@ -3550,7 +3558,12 @@ public partial class MainViewModel : ObservableObject
                     BoundaryType = $"Inner {i + 1}",
                     AreaHectares = inner.AreaHectares,
                     IsDriveThrough = inner.IsDriveThrough,
-                    IsHard = inner.IsHard
+                    IsHard = inner.IsHard,
+                    IsLow = inner.IsLow,
+                    IsInner = true,
+                    AtObstacle = inner.AtObstacle,
+                    SizeMeters = inner.Circle?.Diameter ?? inner.LongestSpan(),
+                    CircleDiameter = inner.Circle?.Diameter ?? 0,
                 });
             }
         }
@@ -3677,6 +3690,10 @@ public partial class MainViewModel : ObservableObject
         void NormalizePolygon(BoundaryPolygon? poly)
         {
             if (poly?.Points == null || poly.Points.Count < 4) return;
+            // A round obstacle's 24 corners are already few; thinned (a tree under about 6 m
+            // across loses corners at 10 cm), its polygon was no longer its circle's and the
+            // circle was not saved with the field.
+            if (poly.Circle is { } circle && circle.Matches(poly.Points)) return;
             int before = poly.Points.Count;
             poly.Points = Models.Base.BoundaryResolution.Normalize(poly.Points);
             poly.UpdateBounds();
@@ -4021,7 +4038,7 @@ public partial class MainViewModel : ObservableObject
                 if (polyIdx == 0 && PendingBoundaryType == BoundaryType.Outer)
                     SetOuterBoundary(boundary, polygon, "a KML file");
                 else
-                    boundary.InnerBoundaries.Add(polygon);
+                    boundary.AddNewObstacle(polygon);
             }
 
             SaveFieldBoundary(boundary, fieldPath);
@@ -4198,8 +4215,8 @@ public partial class MainViewModel : ObservableObject
         if (refreshNudgeFromGuidance && SelectedTrack != null && ReferenceEquals(State.Guidance.ActiveTrack, SelectedTrack))
         {
             double widthMinusOverlap = ConfigStore.ActualToolWidth - Tool.Overlap;
-            (SelectedTrack.NudgeDistance, SelectedTrack.PassWidth, SelectedTrack.Nudge) =
-                TrackPassPosition.Keep(State.Guidance.HowManyPathsAway, State.Guidance.NudgeOffset, widthMinusOverlap);
+            // the pass, the width it was counted in and the nudge (TrackPassPosition)
+            (SelectedTrack.NudgeDistance, SelectedTrack.PassWidth, SelectedTrack.Nudge) = TrackPassPosition.Keep(State.Guidance.HowManyPathsAway, State.Guidance.NudgeOffset, widthMinusOverlap);
             _logger.LogDebug($"[NUDGE] SaveTracksToFile: SelectedTrack '{SelectedTrack.Name}' NudgeDistance = {State.Guidance.HowManyPathsAway} * {widthMinusOverlap:F2} + {State.Guidance.NudgeOffset:F3} = {SelectedTrack.NudgeDistance:F2}m");
         }
 
@@ -4239,12 +4256,12 @@ public partial class MainViewModel : ObservableObject
         {
             int loadedCount = 0;
 
-            foreach (var track in Services.Track.TrackFile.Load(field.DirectoryPath, PassWidth))
+            foreach (var track in Services.Track.TrackFile.Load(field.DirectoryPath, PassWidth, Services.Profile.ToolProfilePassWidths.Read(_configurationService.ToolsDirectory)))
             {
                 AddSavedTrack(track); // mirrors into State.Field.Tracks
 
                 // Debug: log track details
-                _logger.LogDebug("[TrackFiles] Track: '{TrackName}', Points: {PointCount}, Type: {TrackType}, IsCurve: {IsCurve}", track.Name, track.Points.Count, track.Type, track.IsCurve);
+                _logger.LogDebug("[TrackFiles] Track: '{TrackName}', Points: {PointCount}, Type: {TrackType}, IsCurve: {IsCurve}, NudgeDistance {Nudge:F3} m in passes of {PassWidth:F3} m", track.Name, track.Points.Count, track.Type, track.IsCurve, track.NudgeDistance, track.PassWidth);
                 loadedCount++;
             }
 
@@ -4301,8 +4318,17 @@ public class BoundaryListItem
     public double AreaHectares { get; set; }
     public bool IsDriveThrough { get; set; }
     public bool IsHard { get; set; }
+    /// <summary>A low obstacle (a ditch): hard, and <see cref="ObstacleLevel.Low"/> (fork only).</summary>
+    public bool IsLow { get; set; }
+    /// <summary>An inner boundary (an obstacle), which has an <see cref="AtObstacle"/> choice.</summary>
+    public bool IsInner { get; set; }
+    public ObstacleAction AtObstacle { get; set; }
+    /// <summary>An obstacle's longest distance across, metres (0 for the outer boundary).</summary>
+    public double SizeMeters { get; set; }
+    /// <summary>A round obstacle's diameter, metres; 0 for a drawn shape.</summary>
+    public double CircleDiameter { get; set; }
     public string DriveThruDisplay => IsDriveThrough ? "Yes" : "--";
-    public string HardDisplay => IsHard ? "Hard" : "Soft";
+    public string HardDisplay => IsLow ? "Low" : IsHard ? "Hard" : "Soft";
 }
 
 /// <summary>

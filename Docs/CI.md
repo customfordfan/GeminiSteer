@@ -4,12 +4,12 @@
 GitHub Actions workflows, split by purpose:
 
 - **`build-and-release.yml`** ("CI") — on every push / PR to `main` or `develop`: runs the test suite plus a
-  compile-check of each platform head (Desktop, Android, iOS). No packaging, no releases. It also checks
+  compile-check of the Desktop and Android heads (iOS is checked once a day, below). No packaging, no releases. It also checks
   the settings reader map (`Tools/settings-readers`): every `config.set` key and the code that reads it,
   found by the compiler; it fails when the map is out of date or a setting is read by nothing
   (`dotnet run --project Tools/settings-readers -- --write` updates it).
 - **`build-deploy-bundles.yml`** — the single packaging + release publisher. Runs the
-  `deploy/{linux,windows,macos}/package.sh` scripts + builds the signed Android APK on clean runners:
+  `deploy/{linux,windows,macos}/package.sh` scripts + builds the signed Android APKs (one for 64-bit ARM devices, one for any device) on clean runners:
   - on a **`v*` tag** (or manual dispatch with a tag) → publishes one complete Release, marked
     prerelease so it never shows as "Latest" (the beta is the build users run), with every
     artifact: Linux daemon (x64/arm64) + desktop launcher (x64/arm64) tarballs, Windows zip
@@ -20,6 +20,15 @@ GitHub Actions workflows, split by purpose:
   - on a manual dispatch, by its `publish` input: `beta` (default) refreshes the rolling
     beta from `develop` right away (title carries build time + commit); `release` publishes
     the Release named by `release_tag`; `none` builds + uploads artifacts only (dry run).
+  - **macOS on Blacksmith.** The macOS `.dmg` and the iOS head's compile check (`macos`, `ios`) run on a
+    Blacksmith macOS runner (`blacksmith-6vcpu-macos-27`, Xcode 27), in this workflow only: GitHub's macOS
+    runners queued for up to 15 minutes and held up PR checks and releases. Blacksmith gives each
+    organization 3,000 minutes a month on its smallest Linux runner, and a macOS minute counts as 20 of
+    them: about 150 macOS minutes a month are free, then $0.08 a minute. Once a day the two jobs take some
+    3 to 6 minutes (the `.dmg` about 1, the iOS check 2 to 5 with its workload installed), so a month of
+    betas stays about at the free minutes; on every push and PR (about 420 runs a month) it would be some
+    900 minutes. Both continue on error: a failure never holds up the beta or a release, and the release
+    run warns when the `.dmg` is missing. Needs the Blacksmith GitHub app on the repository.
 
 - **Scenario harnesses, nightly** — eleven workflows, each running its harness on `develop` (when it has a
   commit from the last 25 hours) or by hand, keeping its findings report as an artifact and in the run's
@@ -37,5 +46,18 @@ GitHub Actions workflows, split by purpose:
   or `gh variable set NIGHTLY_ALWAYS --body true`), every harness runs every night whether or not anything changed: for a
   freeze, when `develop` has no commits and the nightly must keep running on it. Delete it afterwards
   (`gh variable delete NIGHTLY_ALWAYS`); it needs no commit either way.
+- **The harness round, for a PR** — `pr-harness.yml`, run by a PR's author from their fork's Actions tab on
+  the PR's branch: the eleven harness workflows called on two sides, `develop`'s tip and the branch merged into it
+  (each harness workflow takes `workflow_call` with `ref`, `side` and `base`; the side starts its artifact names and
+  its concurrency group), the jobs with a new finding run again twice per side, and a clean report signed and pushed
+  as the branch's last commit. `harness-report.yml` (`pull_request_target`, develop's own copy) verifies it on
+  every PR; until the repository variable `HARNESS_REPORT_REQUIRED` is `true` (Sprint 1) a PR with no report passes
+  with a note. For contributors: `Docs/HARNESS_ROUND.md`.
+- **The U-turn planner's corpus, nightly** — `corpus-nightly.yml`: the whole-corpus sweeps of the Services tests
+  (`Category("Corpus")`: the corpus's fields walked, a sample of its turns and manual turns judged, every stretch checked,
+  and the tests that build a planner on a whole field of the corpus and drive or fill it; about 20 minutes on GitHub,
+  four fifths of the Services tests' time). PR CI leaves them out (`TestCategory!=Corpus`): a PR that
+  changes the planner runs them before it is merged, and the nightly run holds what was merged. Started by the Worker with
+  the harnesses, the same 25-hour check.
 
 To cut a release (about weekly, so each one stays small): bump `sys/version.h` and the three heads' display versions, then push a tag — `git tag v26.7.x && git push origin v26.7.x`. A summary on top of the generated list goes in with `gh release edit`.

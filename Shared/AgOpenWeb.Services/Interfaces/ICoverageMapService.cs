@@ -31,6 +31,14 @@ public interface ICoverageMapService
     double ActualAreaCovered { get; }
 
     /// <summary>
+    /// The ground inside an area (even-odd over its rings: an outer ring and its holes) and, with a clip,
+    /// inside the clip too, and how much of it is painted, in square meters. Counted on the detection grid
+    /// at 0.1 m: a field takes a few milliseconds, so call it off the host loop.
+    /// </summary>
+    (double InsideSqM, double CoveredSqM) MeasureCoverage(
+        IReadOnlyList<IReadOnlyList<Vec2>> area, IReadOnlyList<IReadOnlyList<Vec2>>? clip = null);
+
+    /// <summary>
     /// Number of coverage patches
     /// </summary>
     int PatchCount { get; }
@@ -87,6 +95,24 @@ public interface ICoverageMapService
     /// <param name="northing">Point northing coordinate</param>
     /// <returns>True if the point is within a coverage area</returns>
     bool IsPointCovered(double easting, double northing);
+
+    /// <summary>
+    /// The detection grid as it is now, for a reader on another thread (the way through the headland's
+    /// search, fork only): the bits and their place taken together under the map's lock. Null with no
+    /// field bounds. One small object per call: not for every cycle.
+    /// </summary>
+    Coverage.CoverageBits? DetectionBits();
+
+    /// <summary>
+    /// Changes whenever the worked area is cleared or replaced wholesale (fork only): a new job, the
+    /// worked area deleted, a job or its tiles loaded, the field closed, a new grid. Not by painting (the
+    /// map only adds to the worked area then), nor by a grid grown with its worked area kept. What judged
+    /// ground worked by the map on another thread, or some cycles ago (the way through the headland over
+    /// passes already worked), judges it again when it changes (Sourcery on fork #461). A plain read. No
+    /// default: a map that kept 0 for ever would never have a way offered or driven checked again (Sourcery on
+    /// fork #509).
+    /// </summary>
+    int WorkedGeneration { get; }
 
     /// <summary>
     /// Calculate coverage for a section segment using coordinate transform method.
@@ -147,7 +173,9 @@ public interface ICoverageMapService
 
     /// <summary>
     /// The full-coverage snapshot for a server re-init / new-client seed: ONLY the painted
-    /// display cells (display-cell coords) with their edge-feather alpha (0..255). Walks just the
+    /// display cells (display-cell coords) with their coverage alpha (0..255, as
+    /// <see cref="GetDisplayCellAlpha255"/>: the client cuts the painted area where it says half
+    /// painted; a screen that draws on the CPU feathers it). Walks just the
     /// tracked painted bounding box of the RGB565 display buffer, so cost is O(painted area) — it
     /// never scans the empty field the way <see cref="GetCoverageBitmapCells"/> does. The coverage
     /// lock is held only to copy a short band of pixels at a time (the 100 Hz control tick paints
@@ -155,6 +183,15 @@ public interface ICoverageMapService
     /// walk starts it again, so it never returns a mid-expansion (half-resampled) buffer.
     /// </summary>
     IReadOnlyList<(int X, int Y, CoverageColor Color, int Alpha)> GetPaintedDisplayCells();
+
+    /// <summary>
+    /// The same snapshot as runs, for the seed a connecting screen is sent: cells of one row that follow each
+    /// other with the same colour and alpha are one run of four ints (x of the first cell, y, length, packed
+    /// (alpha &lt;&lt; 24) | rgb), in chunks of at most <paramref name="maxRunsPerChunk"/> runs. As cells a 40 ha
+    /// job at 0.25 m is 76 MB, over what the web server lets wait for one screen; as runs it is a few MB.
+    /// Same locking and restarts as <see cref="GetPaintedDisplayCells"/>.
+    /// </summary>
+    IReadOnlyList<int[]> GetPaintedDisplayRuns(int maxRunsPerChunk = 32768);
 
     /// <summary>
     /// Incremental drain for the remote/web server's coverage projector: newly-covered cells
@@ -166,9 +203,10 @@ public interface ICoverageMapService
     /// <summary>
     /// Coverage fraction (0..255) of a DISPLAY cell — the share of its underlying 0.1 m
     /// detection cells that are covered. 255 = fully covered (interior); a partial value
-    /// marks an edge cell, which the client renders as a soft alpha so the worked-area
-    /// boundary feathers instead of stair-stepping. Coords are display-cell coords (same
-    /// space as GetCoverageBitmapCells output).
+    /// marks an edge cell: the client samples the cells bilinearly and cuts the painted area
+    /// where that alpha says half painted (COV_HALF in js/map-layers.js), so the worked-area
+    /// boundary is sharp instead of stair-stepped (a screen that draws on the CPU feathers it).
+    /// Coords are display-cell coords (same space as GetCoverageBitmapCells output).
     /// </summary>
     int GetDisplayCellAlpha255(int displayX, int displayY);
 
@@ -224,6 +262,11 @@ public interface ICoverageMapService
     /// Clear all coverage data
     /// </summary>
     void ClearAll();
+
+    /// <summary>How many times all the coverage has been cleared (<see cref="ClearAll"/>). Read from any thread:
+    /// what keeps a record of its own of the ground worked (the U-turn planner's worked stretches) starts
+    /// again when it changes.</summary>
+    int TimesCleared { get; }
 
     /// <summary>
     /// Reset user area counter (total area remains)

@@ -78,6 +78,38 @@ public class WideTurnFollowsTurnLineTests
         Assert.That(between.All(p => Math.Abs(60 - p.Northing - Setback) < 0.8), "along the turn line");
     }
 
+    // A field that narrows to the north: the east fence comes in 2° off the north-south passes,
+    // so pass 0 leaves the turn line along it. Placed so that a point of the pass (one every
+    // 2 m) is a few centimetres before the turn line.
+    private static readonly List<Vec2> Narrowing = new() { new(-60, -60.85), new(30, -60.85), new(-10, 1099.15), new(-60, 1099.15) };
+
+    [Test]
+    public void EntryArcWhoseFirstPointTouchesTheTurnLineFirst_IsSeatedFurtherBack()
+    {
+        // The turn goes west, away from the fence the pass runs out along, so nothing of the
+        // entry arc is ahead of its first point. Slid forward to the turn line, that point is
+        // the first to touch it and nothing of the arc is kept. The "too late" check then read
+        // the first point of the emptied arc: ArgumentOutOfRangeException in every GPS cycle
+        // (the beta robot on a field with such an end: 102 times, then "AutoSteer off: no
+        // GPS/guidance update for over 1 s").
+        var bench = new Bench(Narrowing);
+        var path = bench.PlanFromPass(0, out bool turnLeft);
+
+        Assert.That(turnLeft, Is.True, "away from the east fence");
+        Assert.That(path[0].Easting, Is.EqualTo(PassX(0)).Within(0.5), "the entry leg is on the current pass");
+        Assert.That(path[^1].Easting, Is.EqualTo(PassX(-1)).Within(0.5), "the exit leg is on the next pass");
+
+        // Seated further back: the arc leaves pass 0 before the pass meets the east turn line
+        // (the fence moved in by the setback), a point of the pass (2 m) back or two, not at the
+        // point a few centimetres before it, where its first point was the first to touch the
+        // line (Sourcery on fork #290).
+        const double slope = 40.0 / 1160.0; // the east fence's eastings lost per metre north
+        double meets = (30 - PassX(0) - Setback * Math.Sqrt(1 + slope * slope)) / slope - 60.85;
+        double leaves = path.TakeWhile(p => Math.Abs(p.Easting - PassX(0)) < 0.02).Last().Northing;
+        Assert.That(leaves, Is.LessThan(meets - 1.0).And.GreaterThan(meets - 4.5),
+            $"the arc leaves pass 0 at N {leaves:F2}; the pass meets the turn line at N {meets:F2}");
+    }
+
     private sealed class Bench
     {
         private readonly YouTurnStateMachine _sm;

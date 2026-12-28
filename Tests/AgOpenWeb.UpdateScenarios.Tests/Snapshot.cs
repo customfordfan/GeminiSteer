@@ -152,6 +152,8 @@ public sealed class Snapshot
                     });
                     fr.Jobs.Add(new JobRead(j.TaskName, j.WorkType, j.Status.ToString(), worked, resumed));
                 }
+                // The ground logged by AgOpenGPS or an older build is taken in on a worker, a second after the field opens
+                await rig.WaitUntilAsync(() => !File.Exists(Path.Combine(dir, "Elevation.txt")) && !File.Exists(Path.Combine(dir, "elevation.csv")), 10000);
                 fr.Said = Kit.Said(rig);
                 await rig.SendAsync("field.close");
                 await rig.WaitUntilAsync(() => !rig.Vm.IsFieldOpen, 15000);

@@ -33,6 +33,7 @@ document.getElementById('ucov-cancel').addEventListener('pointerdown', e => { e.
 const sectionBar = document.getElementById('sectionbar');
 sectionBar.addEventListener('pointerdown', e => {
   e.stopPropagation(); // don't pan the map
+  if (e.target.closest('.sec-handle')) { setSectionBarMinimized(!_secMinimized); return; } // a view change: no control needed
   const zb = e.target.closest('button[data-zone]');
   if (zb) { if (iHoldControl) transport.send('section.toggleZone|' + zb.dataset.zone); return; }
   const btn = e.target.closest('button[data-idx]');
@@ -85,7 +86,54 @@ function applyOnScreenButtons() {
   const asActive = !!(tick && tick.op && tick.op.autoSteer && !tick.op.contour);
   document.getElementById('osb-uturn').hidden = !(hasField && asActive && d && d.uTurnButtonVisible);
   document.getElementById('osb-lateral').hidden = !(hasField && asActive && d && d.lateralButtonVisible);
+  renderEntryOffer();
 }
+// ---- The way to the start of the pass, offered (fork only) ----
+// U-turn settings › Joining a new line: Ask. The host offers the way through the headland
+// (drawn dashed on the map, scene.entryPath) for the pass in scene.entryOffer; AutoSteer
+// steers to the nearest point until the operator answers or the offer runs out.
+// U-turn settings › Dead end: Ask. With no U-turn at the end of the pass, the host offers a way
+// through the headland to a pass still to do (scene.entryOffer 'deadend|' and the pass, then
+// '|worked' when the way also crosses passes already worked, or '|then|' and the pass the U-turn
+// goes onto when the way leads onto a pass already worked, to drive it back to its far end and turn
+// there); not taken, AutoSteer goes off at the end of the pass.
+const DEAD_END_OFFER = 'deadend|';
+const DEAD_END_OVER_WORKED = '|worked';
+const DEAD_END_BACK_ALONG = '|then|';
+let _eoShown = '';
+function renderEntryOffer() {
+  const offer = (scene && scene.entryOffer && scene.entryPath) ? scene.entryOffer : '';
+  const key = offer + '|' + (iHoldControl ? 1 : 0);
+  if (key === _eoShown) return;
+  _eoShown = key;
+  const box = document.getElementById('entryoffer');
+  box.hidden = !offer;
+  if (!offer) return;
+  const deadEnd = offer.startsWith(DEAD_END_OFFER);
+  const overWorked = deadEnd && offer.endsWith(DEAD_END_OVER_WORKED);
+  const rest = deadEnd ? offer.slice(DEAD_END_OFFER.length, overWorked ? -DEAD_END_OVER_WORKED.length : undefined) : offer;
+  const backAt = deadEnd ? rest.indexOf(DEAD_END_BACK_ALONG) : -1;
+  const pass = backAt >= 0 ? rest.slice(0, backAt) : rest;
+  const then = backAt >= 0 ? rest.slice(backAt + DEAD_END_BACK_ALONG.length) : '';
+  document.getElementById('eo-msg').textContent = backAt >= 0
+    ? tr('No U-turn here. Drive back along pass {n}, already worked, and turn onto pass {m} at its far end?', { n: pass, m: then })
+    : overWorked
+    ? tr('No U-turn here. Drive through the headland and over passes already worked to pass {n}?', { n: pass })
+    : deadEnd
+    ? tr('No U-turn here. Drive through the headland to pass {n}?', { n: pass })
+    : tr('Pass {n}: enter at its start through the headland?', { n: pass });
+  document.getElementById('eo-keep').textContent = deadEnd ? tr('Stop at the end') : tr('Nearest point');
+  document.getElementById('eo-take').textContent = deadEnd ? tr('Through the headland') : tr('Start of the pass');
+  document.getElementById('eo-take').disabled = !iHoldControl;
+  document.getElementById('eo-keep').disabled = !iHoldControl;
+}
+function answerEntryOffer(take) {
+  if (!iHoldControl) return;
+  transport.send(take ? 'youturn.entryTake' : 'youturn.entryKeep');
+  document.getElementById('entryoffer').hidden = true; // the host's scene follows
+}
+document.getElementById('eo-take').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); answerEntryOffer(true); });
+document.getElementById('eo-keep').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); answerEntryOffer(false); });
 function bnToggleFly(fly, btn) {
   const open = !fly.classList.contains('open');
   bnFlags.classList.remove('open'); bnAb.classList.remove('open');

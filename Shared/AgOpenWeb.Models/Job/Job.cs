@@ -78,6 +78,53 @@ public class Job
     /// </summary>
     public int UTurnCount { get; set; }
 
+    private JobWorkTotals _work = JobWorkTotals.None;
+
+    /// <summary>
+    /// The job's work totals (<c>JobPace</c>), one object replaced whole. The host loop writes them at every
+    /// sample of the pace while the coverage autosave writes job.json from a worker thread
+    /// (<c>JobJsonService.Save</c>): as three properties written and read one by one, a save could keep the work
+    /// time of one sample beside the painted ground of the next. Whoever needs more than one of the three takes
+    /// this once. Not a member of job.json: the three numbers below are. Fork only.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public JobWorkTotals Work
+    {
+        get => Volatile.Read(ref _work);
+        set => Volatile.Write(ref _work, value ?? JobWorkTotals.None);
+    }
+
+    /// <summary>
+    /// Seconds of work in this job: time with the tractor moving on or near the field
+    /// (<c>JobPace</c>), so the time left can be worked out at the job's own pace. Fork only.
+    /// Set alone only where one thread has the job (reading it from disk, a test); the pace sets
+    /// <see cref="Work"/>.
+    /// </summary>
+    public double WorkSeconds
+    {
+        get => Work.WorkSeconds;
+        set => Work = Work with { WorkSeconds = value };
+    }
+
+    /// <summary>
+    /// Ground painted during <see cref="WorkSeconds"/>, in square meters (painted once). Fork only.
+    /// </summary>
+    public double WorkPaintedSqM
+    {
+        get => Work.WorkPaintedSqM;
+        set => Work = Work with { WorkPaintedSqM = value };
+    }
+
+    /// <summary>
+    /// Seconds with at least one section on (applying) in this job, shown on the field card beside
+    /// <see cref="WorkSeconds"/> (<c>JobPace</c>). Fork only.
+    /// </summary>
+    public double SectionsOnSeconds
+    {
+        get => Work.SectionsOnSeconds;
+        set => Work = Work with { SectionsOnSeconds = value };
+    }
+
     /// <summary>
     /// The vehicle and the chain of tools the job was worked with (#547), a copy of the loaded
     /// profiles kept up to date while the job is open; null for a job saved before it was kept.

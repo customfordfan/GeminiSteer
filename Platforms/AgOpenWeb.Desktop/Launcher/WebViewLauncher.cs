@@ -52,7 +52,7 @@ internal sealed class WebViewLauncher
             .RegisterWebMessageReceivedHandler(OnWebMessage)
             .RegisterWindowClosingHandler((_, _) => OnClosing())
             .RegisterWindowCreatedHandler((_, _) => { FitToScreens(); _ = StartAsync(); })
-            .LoadRawString(LauncherEntry.SplashHtml("Starting AgOpenWeb…"));
+            .LoadRawString(LauncherEntry.SplashHtml(AgOpenWeb.RemoteServer.StartupSplash.StartingText));
     }
 
     private WindowPlacement? _saved;
@@ -105,9 +105,14 @@ internal sealed class WebViewLauncher
         {
             try { await backend.StopAsync(); } catch { /* best effort */ }
             var msg = LauncherEntry.LogStartFailure(ex);
-            _window.Invoke(() => _window.LoadRawString(LauncherEntry.SplashHtml($"AgOpenWeb failed to start.\n\n{msg}")));
+            _window.Invoke(() => _window.LoadRawString(LauncherEntry.SplashHtml($"AgOpenWeb failed to start.\n\n{msg}", showLogo: false)));
             return;
         }
+
+        // "Check for updates" (fork only): once the new files are staged and their helper is running, the
+        // service asks this window to close the program the way the X does, with the save, no question asked.
+        if (backend.Services?.GetService(typeof(AgOpenWeb.Services.Update.UpdateService)) is AgOpenWeb.Services.Update.UpdateService updates)
+            updates.ExitHandler = () => _ = Task.Run(() => CloseForUpdateAsync(backend));
 
         var port = backend.Server?.Port ?? 5174;
         // App Settings › Start Fullscreen (AgOpenGPS isStartFullScreen): the settings are loaded
@@ -120,6 +125,17 @@ internal sealed class WebViewLauncher
             ScreenAwake.Hold();
         });
         Console.WriteLine($"[launcher] Backend up; window -> http://localhost:{port}/");
+    }
+
+    /// <summary>Closes the program for an update: the backend stops (it saves the config, state and
+    /// the open field), then the window closes with no "Exit AgOpenWeb?" question, as the operator
+    /// already chose to update and was told it closes the program.</summary>
+    private async Task CloseForUpdateAsync(BackendHost backend)
+    {
+        _closing = true;
+        try { await backend.StopAsync(); } catch (Exception ex) { Console.WriteLine($"[launcher] backend stop failed: {ex.Message}"); }
+        try { _window.Invoke(() => _window.Close()); } catch (Exception ex) { Console.WriteLine($"[launcher] close failed: {ex.Message}"); }
+        Environment.Exit(0);   // the helper waits for this process to end
     }
 
     // The page talks to its host through window.external.sendMessage (Photino's channel):

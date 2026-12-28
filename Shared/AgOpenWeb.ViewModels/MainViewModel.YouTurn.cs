@@ -6,6 +6,7 @@ using System;
 
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Track;
+using Microsoft.Extensions.Logging;
 
 namespace AgOpenWeb.ViewModels;
 
@@ -35,14 +36,66 @@ public partial class MainViewModel
     }
 
     /// <summary>
+    /// Switches automatic U-turns on or off and writes why to the log (Couto da Ribeira, 20 Nov 2026: a turn planned and
+    /// never driven, AutoSteer off four times "no U-turn here", nothing to say the U-turn button beside AutoSteer had been
+    /// touched). Switched off, the pipeline is told first (a screen's toast that threw left it turning, Sourcery on fork
+    /// #297), then, with AutoSteer on a pass of an open track, the operator at once. Fork only.
+    /// </summary>
+    private void SwitchYouTurn(bool on, string why)
+    {
+        if (IsYouTurnEnabled == on) return;
+        IsYouTurnEnabled = on;
+        _logger.LogInformation("[YouTurn] Automatic U-turns {State}: {Why}", on ? "on" : "off", why);
+        if (on) return;
+        _gpsPipelineService.SetYouTurnEnabled(false);
+        if (IsAutoSteerEngaged && SelectedTrack is { IsClosed: false } && !IsContourModeOn)
+            ReportFailure(State.YouTurn.IsExecuting ? "Automatic U-turns off: this U-turn is finished, and no other is made" : "Automatic U-turns off: AutoSteer will not turn at the end of the pass");
+    }
+
+    /// <summary>
+    /// U-turns were on when a closed track turned them off (#421), and the operator has not
+    /// pressed the U-turn button nor stopped guidance since. Fork only.
+    /// </summary>
+    private bool _youTurnsOnBeforeClosedTrack;
+
+    /// <summary>
+    /// A closed track has no U-turns (#421): switched off, and remembered when they were on so
+    /// the next open track gives them back. The track setter and the cycle button (before it
+    /// changes the track) both come here. Fork only.
+    /// </summary>
+    private void TurnYouTurnsOffForClosedTrack()
+    {
+        if (IsYouTurnEnabled) _youTurnsOnBeforeClosedTrack = true;
+        SwitchYouTurn(false, "closed track chosen");
+    }
+
+    /// <summary>
+    /// An open track chosen after a closed one gets back automatic U-turns that the closed track
+    /// turned off. They stayed off: on Eucaliptal (22 Nov 2026) the operator drove the Boundary
+    /// Curve, chose the AB line again, and AutoSteer went off twice at the end of the pass with
+    /// U-turns off, which he had not switched off. No track (guidance stopped) forgets it, and so
+    /// does the U-turn button. The track cycle button still turns U-turns off when they are on
+    /// and it goes to another open track (AgOpenGPS Controls.Designer.cs btnCycleLines); going to
+    /// a closed track it turns them off as the closed track does (<see cref="TurnYouTurnsOffForClosedTrack"/>),
+    /// so the way back by the same button gives them back too. Fork only.
+    /// </summary>
+    private void TurnYouTurnsBackOnAfterClosedTrack(Track? chosen)
+    {
+        if (!_youTurnsOnBeforeClosedTrack) return;
+        _youTurnsOnBeforeClosedTrack = false;
+        if (chosen == null) return;
+        SwitchYouTurn(true, "open track chosen after a closed one; they were on before it");
+        ReportFailure("Automatic U-turns on again: they were on before the closed track");
+    }
+
+    /// <summary>
     /// True when the active track is a closed loop (polygon / boundary curve /
     /// water pivot). U-turns make no sense on a closed track — there's no field
     /// end to turn at, you just drive the loop continuously — so they're disabled
-    /// and the U-turn button is hidden in that case (#421).
+    /// and the U-turn button is hidden in that case (#421). An SureTrack row is one too: it ends, and
+    /// AutoSteer goes off there, with no next pass to turn onto.
     /// </summary>
-    public bool IsActiveTrackClosed => SelectedTrack?.IsClosed == true;
-    public bool IsActiveTrackRow => SelectedTrack?.IsRow == true;
-    public bool IsYouTurnDisallowed => IsActiveTrackClosed || IsActiveTrackRow;
+    public bool IsActiveTrackClosed => SelectedTrack?.IsClosed == true || SelectedTrack?.IsRow == true;
 
     private int _uTurnSkipRows;
     /// <summary>The row count the operator picked (skip cycle); the skip modes raise it to 1 while on.</summary>
@@ -80,6 +133,41 @@ public partial class MainViewModel
         }
     }
     private int _uTurnSkipMode;
+
+    /// <summary>The skip choice as the field's file keeps it: the mode and the operator's own
+    /// row count (not the 1 the skip modes raise it to).</summary>
+    private Services.YouTurn.UTurnSkipFileService.Choice CurrentUTurnSkipChoice => new(UTurnSkipMode, _uTurnSkipRowsChosen);
+
+    /// <summary>
+    /// Put the field's own skip choice back as it opens (Normal with no rows skipped for a field
+    /// that has none), with the row rule of the skip button: the skip modes skip at least 1 row.
+    /// Each field keeps its own, also after the app is closed.
+    /// </summary>
+    // Field session step (MainViewModel.FieldSession.cs): the field's own U-turn skip choice (Normal for a
+    // field that has none), so the last field's doesn't carry over and a restart doesn't lose it.
+    private Task OpenUTurnSkip(FieldOpening o)
+    {
+        if (ConfigStore.ForkExtras.IsOn(Models.ForkExtra.UTurnSkipPerField)) LoadUTurnSkipFromField(o.FieldPath); // off: the last choice stays (official)
+        return Task.CompletedTask;
+    }
+
+    private void LoadUTurnSkipFromField(string fieldDirectory)
+    {
+        var choice = Services.YouTurn.UTurnSkipFileService.Load(fieldDirectory);
+        _uTurnSkipRowsChosen = choice.Rows;
+        UTurnSkipMode = choice.Mode;
+        UTurnSkipRows = choice.Mode != 0 ? Math.Max(1, choice.Rows) : choice.Rows;
+    }
+
+    /// <summary>Write the skip choice to <paramref name="field"/> (the open field when null) at
+    /// once, so it is there after the app is closed or the tractor switched off.</summary>
+    private void SaveUTurnSkipToField(Models.Field? field = null)
+    {
+        var dir = (field ?? ActiveField)?.DirectoryPath;
+        if (string.IsNullOrEmpty(dir) || !ConfigStore.ForkExtras.IsOn(Models.ForkExtra.UTurnSkipPerField)) return; // off: in memory only
+        if (!Services.YouTurn.UTurnSkipFileService.Save(dir, CurrentUTurnSkipChoice))
+            _logger.LogWarning("[YouTurn] Could not save the U-turn skip choice in {FieldDirectory}", dir);
+    }
 
     private bool _isUTurnSkipRowsEnabled;
     public bool IsUTurnSkipRowsEnabled
@@ -198,23 +286,21 @@ public partial class MainViewModel
         var a = ConfigStore.AutoSteer;
         if (!a.ManualTurnsEnabled || SpeedKmh < a.ManualTurnsSpeed) return false;
         ReportFailure(ConfigStore.IsMetric
-            ? $"Too fast: slow down below {a.ManualTurnsSpeed:F0} kph"
+            ? $"Too fast: slow down below {a.ManualTurnsSpeed:F0} km/h"
             : $"Too fast: slow down below {a.ManualTurnsSpeed * 0.621371:F1} mph");
         return true;
     }
 
     public void TriggerManualYouTurnLeft()
     {
-        if (IsActiveTrackClosed) { ReportFailure("U-turns aren't available on a closed (polygon) track"); return; }
-        if (IsActiveTrackRow) { ReportFailure("U-turns aren't available on individual row paths"); return; }
+        if (IsActiveTrackClosed) { ReportFailure(SelectedTrack?.IsRow == true ? "U-turns aren't available on a row" : "U-turns aren't available on a closed (polygon) track"); return; }
         if (ManualTurnTooFast()) return;
         _intents.RequestManualYouTurn(turnLeft: true);
     }
 
     public void TriggerManualYouTurnRight()
     {
-        if (IsActiveTrackClosed) { ReportFailure("U-turns aren't available on a closed (polygon) track"); return; }
-        if (IsActiveTrackRow) { ReportFailure("U-turns aren't available on individual row paths"); return; }
+        if (IsActiveTrackClosed) { ReportFailure(SelectedTrack?.IsRow == true ? "U-turns aren't available on a row" : "U-turns aren't available on a closed (polygon) track"); return; }
         if (ManualTurnTooFast()) return;
         _intents.RequestManualYouTurn(turnLeft: false);
     }

@@ -33,11 +33,19 @@ public interface IVehicleProfileService
     bool Load(string profileName, ConfigurationStore store);
 
     /// <summary>
+    /// Whether the last <see cref="Load"/> read a combined file (a v1 profile or AgOpenGPS XML), which sets the tool
+    /// and its sections too, not only the vehicle (fork only: the picker says where the tool settings in use are from
+    /// when the tool profile does not read, Sourcery on fork #618).
+    /// </summary>
+    bool LastLoadCarriedTool { get; }
+
+    /// <summary>
     /// Saves the current ConfigurationStore state as a JSON profile.
     /// </summary>
     /// <param name="profileName">Profile name</param>
     /// <param name="store">ConfigurationStore to save from</param>
-    void Save(string profileName, ConfigurationStore store);
+    /// <returns>False when the profile's file was left as it is: a newer build's format (fork: Sourcery on fork #674).</returns>
+    bool Save(string profileName, ConfigurationStore store);
 
     /// <summary>
     /// Creates a new profile with default values and saves it.

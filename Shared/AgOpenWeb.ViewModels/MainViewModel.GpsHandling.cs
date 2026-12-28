@@ -192,40 +192,13 @@ public partial class MainViewModel
         // Add curve point if curve recording is active
         if (CurrentABCreationMode == ABCreationMode.Curve)
         {
-            AddCurvePoint(pivotE, pivotN, pivotHeading);
-        }
-
-        // AutoPath source-pass recording (Phase 3): sample implement pose + active sections
-        if (_autoPathRecorder.IsRecording)
-        {
-            SampleAutoPathSourcePass();
+            if (_implementGps.TryRecordingPoint(_toolPositionService.Pose, pivotE, pivotN, pivotHeading, out var rec, Services.Implement.RecordingUse.EachFix)) AddCurvePoint(rec.Easting, rec.Northing, rec.HeadingDeg);
         }
 
         // Add contour point if contour recording is active
         if (IsRecordingContour)
         {
             AddContourPoint(pivotE, pivotN, pivotHeading);
-        }
-
-        // Log elevation data if enabled (#120) — Tractor only (Hard Rule #6)
-        if (_configStore.Display.ElevationLogEnabled && IsFieldOpen)
-        {
-            _elevationLogService.IsEnabled = true;
-            var config = _configStore;
-            double logLat = data.CurrentPosition.Latitude;
-            double logLon = data.CurrentPosition.Longitude;
-            if (hasPivot && State.Field.LocalPlane is { } fieldPlane)
-            {
-                var groundWgs = fieldPlane.ConvertGeoCoordToWgs84(new GeoCoord(pivotN, pivotE));
-                logLat = groundWgs.Latitude;
-                logLon = groundWgs.Longitude;
-            }
-            _elevationLogService.LogPoint(
-                logLat, logLon,
-                data.CurrentPosition.Altitude, config.Vehicle.AntennaHeight,
-                data.FixQuality,
-                pivotE, pivotN, pivotHeading,
-                RollDegrees, data.ImuPitch);
         }
 
         // Add recorded path point if path recording is active
@@ -264,56 +237,40 @@ public partial class MainViewModel
         }
     }
 
-    private DateTime _lastAutoTrackTime = DateTime.MinValue;
-    private const double AUTO_TRACK_INTERVAL_SECONDS = 1.0; // AgOpenGPS autoTrack3SecTimer (1 s loop)
+    private readonly Services.Track.AutoTrackPicker _autoTrack = new();
 
     /// <summary>
-    /// Auto Track, as AgOpenGPS (Position.designer.cs + CTrack.FindClosestRefTrack):
-    /// while AutoSteer is off and a track is active, every second switch to the closest
-    /// visible, heading-aligned track. With no active track it does nothing, so turning
-    /// a track off sticks. It used to pick a track only when none was active and then
-    /// never switch (#111).
+    /// Auto Track, as AgOpenGPS's newer <c>CTrack.UpdateAutoTrack</c> (Position.designer.cs): while AutoSteer is
+    /// off and a track is active, the visible track whose heading and nearest pass fit the tractor best, the one in
+    /// use kept unless another is clearly better (<see cref="Services.Track.AutoTrackPicker"/>; the boundary curve
+    /// only on its first laps). With no active track it does nothing, so turning a track off sticks (#111), unless
+    /// its button has just turned it on: then it picks the best fit at once (a field just opened; fork only), every 0.5 s.
     /// </summary>
     internal void UpdateAutoTrackSelection(AgOpenWeb.Models.Position position)
     {
+        var selected = SelectedTrack; _autoTrack.Sync(selected, IsAutoSteerEngaged);
         if (!IsAutoTrackEnabled || IsAutoSteerEngaged)
-            return;
-
-        if (SelectedTrack == null)
-            return;
-
-        var tracks = State.Field.Tracks;
-        if (tracks.Count < 2)
-            return;
-
-        var now = DateTime.UtcNow;
-        if ((now - _lastAutoTrackTime).TotalSeconds < AUTO_TRACK_INTERVAL_SECONDS)
-            return;
-        _lastAutoTrackTime = now;
-
-        double headingRadians = position.Heading * Math.PI / 180.0;
-        var vehiclePos = new Models.Base.Vec2(position.Easting, position.Northing);
-
-        if (_autoPathGuidance is { IsEnabled: true } apg && apg.OwnsTrack(SelectedTrack))
         {
-            var apMatch = apg.FindNearestPass(
-                SavedTracks,
-                vehiclePos,
-                headingRadians,
-                Math.Max(ConfigStore.Guidance.RowCaptureDistance, ConfigStore.ActualToolWidth),
-                ConfigStore.Guidance.RowCaptureHeadingDegrees);
-            if (apMatch is { } apFound && !ReferenceEquals(apFound.Track, SelectedTrack))
-                SelectedTrack = apFound.Track;
+            _autoTrack.ResetPending();
             return;
         }
-
-        var closest = Services.Track.AutoTrackSelectionService.FindClosestTrack(
-            tracks, vehiclePos, headingRadians);
-
-        if (closest != null && !ReferenceEquals(closest, SelectedTrack))
+        double width = ConfigStore.ActualToolWidth - Tool.Overlap;
+        var pivot = new Models.Base.Vec2(position.Easting, position.Northing);
+        double heading = position.Heading * Math.PI / 180.0;
+        Func<Models.Track.Track, double> nudgeOf = t => ReferenceEquals(t, State.Guidance.ActiveTrack)
+            ? State.Guidance.NudgeOffset : Models.Track.TrackPassPosition.Read(t, width).Nudge;
+        if (selected == null)
         {
-            SelectedTrack = closest;
+            if (_autoTrack.FirstPickWanted && _autoTrack.PickFirst(State.Field.Tracks, pivot, heading, width, Tool.Offset, nudgeOf, 4 * ConfigStore.Vehicle.Wheelbase) is { } first)
+                SelectedTrack = first;
+            return;
         }
+        _autoTrack.FirstPickWanted = false;
+        if (State.Field.Tracks.Count < 2) { _autoTrack.ResetPending(); return; }
+        var picked = _autoTrack.Pick(State.Field.Tracks, selected, pivot, heading, position.Speed * 3.6, IsReversing,
+            width, Tool.Offset, nudgeOf, 4 * ConfigStore.Vehicle.Wheelbase);
+        if (!ReferenceEquals(picked, selected))
+            SelectedTrack = picked;
     }
 
     private bool _autoCoverageBoundsInitialized;
@@ -420,12 +377,13 @@ public partial class MainViewModel
     {
         AssertHostLoop();
         var track = SelectedTrack;
-        // Use pending initial values if the SelectedTrack setter just seeded
-        // them; otherwise re-push the current State.Guidance (which the cycle
-        // wrote on the last snapshot). The pipeline's SetActiveTrack is
-        // idempotent when the values haven't changed.
-        int pathsAway = _pendingInitialPathsAway ?? State.Guidance.HowManyPathsAway;
-        double nudgeOffset = _pendingInitialNudgeOffset ?? State.Guidance.NudgeOffset;
+        // The pass and nudge the SelectedTrack setter or Swap A/B just seeded; else State.Guidance's (the cycle's), but only
+        // once it is this track's: until a cycle has taken a track chosen anew it holds the last track's, and pushed again it
+        // put the last line's pass and nudge on the new one (the cycle button pushed twice: a tester's line opened 66 cm off
+        // with the Boundary Curve's nudge, Couto da Ribeira, 5 Dec 2026). Then the track's own pair, as the setter read it.
+        var (pathsAway, nudgeOffset) = _pendingInitialPathsAway is { } seedPass && _pendingInitialNudgeOffset is { } seedNudge ? (seedPass, seedNudge)
+            : track != null && !ReferenceEquals(State.Guidance.ActiveTrack, track) ? AgOpenWeb.Models.Track.TrackPassPosition.Read(track, ConfigStore.ActualToolWidth - Tool.Overlap)
+            : (State.Guidance.HowManyPathsAway, State.Guidance.NudgeOffset);
         _pendingInitialPathsAway = null;
         _pendingInitialNudgeOffset = null;
 
@@ -435,8 +393,8 @@ public partial class MainViewModel
         _gpsPipelineService.SetHeadlandLine(State.Field.HeadlandLine);
         SyncFieldContextToSectionControl();
         _gpsPipelineService.SetDriftCompensation(State.Field.DriftEasting, State.Field.DriftNorthing);
-        // Never arm U-turns on a closed/polygon track or individual finite row (#421, #954).
-        _gpsPipelineService.SetYouTurnEnabled(IsYouTurnEnabled && !IsYouTurnDisallowed);
+        // Never arm U-turns on a closed/polygon track, regardless of the toggle (#421).
+        _gpsPipelineService.SetYouTurnEnabled(IsYouTurnEnabled && !IsActiveTrackClosed);
         SyncYouTurnConfigToPipeline();
     }
 

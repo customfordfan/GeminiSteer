@@ -34,6 +34,8 @@ public sealed record RtcmStreamSnapshot(
     public long MemoryGuardDrops { get; init; }
     /// <summary>No RTCM 3 was found in the stream, so its bytes are forwarded as they come.</summary>
     public bool Unframed { get; init; }
+    /// <summary>Where the base stands, from its newest position message; null before the first.</summary>
+    public RtcmBasePosition? Base { get; init; }
 
     public static readonly RtcmStreamSnapshot Empty = new(0, 0, 0, false, 0, Array.Empty<RtcmTypeStat>());
 
@@ -148,6 +150,7 @@ internal sealed class RtcmStreamStats
     private long _sessionStart;
     private bool _sessionStarted;
     private bool _chunked;
+    private RtcmBasePosition? _base;
 
     /// <param name="clock">Time source; null follows <see cref="Clock.Current"/>.</param>
     public RtcmStreamStats(IClock? clock = null) => _clock = clock;
@@ -164,6 +167,7 @@ internal sealed class RtcmStreamStats
             _sessionStart = Time.GetTimestamp();
             _sessionStarted = true;
             _chunked = chunkedReply;
+            _base = null;
         }
     }
 
@@ -187,6 +191,7 @@ internal sealed class RtcmStreamStats
                 e.Count++;
                 e.Bytes += message.Length;
                 e.Last = now;
+                if (RtcmBasePosition.TryRead(type, message, out var position)) _base = position;
                 onMessage?.Invoke(type, message);
             });
         }
@@ -205,7 +210,7 @@ internal sealed class RtcmStreamStats
             }
             double session = _sessionStarted ? Time.ElapsedMs(_sessionStart, now) / 1000.0 : 0;
             return new RtcmStreamSnapshot(_framer.Messages, _framer.ChecksumFailures, _framer.BytesSkipped,
-                _chunked, session, types);
+                _chunked, session, types) { Base = _base };
         }
     }
 }

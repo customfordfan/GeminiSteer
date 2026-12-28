@@ -24,4 +24,11 @@ public sealed record LocalNetworkAddress(
 public interface ILocalNetworkInfoProvider
 {
     IReadOnlyList<LocalNetworkAddress> GetIPv4Addresses();
+
+    /// <summary>
+    /// True where only this computer's own programs may be heard: the UDP ports are then opened on
+    /// 127.0.0.1 alone, so nothing on the network reaches them. For the scenario harnesses, whose
+    /// modules are all on 127.0.0.1; every head hears the network (false), with a link up or not.
+    /// </summary>
+    bool LoopbackOnly => false;
 }

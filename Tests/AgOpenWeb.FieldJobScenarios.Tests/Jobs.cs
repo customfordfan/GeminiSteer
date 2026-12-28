@@ -196,7 +196,7 @@ public static class Jobs
         sc.Row.Metrics.Add(("AgOpenWeb's own sections on screen: swept / swept but the map blank / the map painted beyond them", F($"{a.ScreenSwept / 1e4:0.00} ha / {a.ScreenSweptNotPainted:0} m² / {a.AppPaintedNotSprayed - a.AppPaintedScreenSweptNotSprayed:0} m²")));
         sc.Row.Metrics.Add(("AgOpenWeb's mapping at 100 Hz (IsMappingOn at its tool position): swept / the map painted beyond it / it swept beyond the screen's sections", F($"{a.MapSwept / 1e4:0.00} ha / {a.AppPaintedNotMapped:0} m² / {a.MappedNotScreen:0} m²")));
         sc.Row.Metrics.Add(("AgOpenWeb's worked area / area covered once vs the truth", F($"{a.AppTotalWorked / 1e4:0.00} / {a.AppActualCovered / 1e4:0.00} ha vs {(a.Sprayed + a.OutsideBoundary + a.InObstacles + a.InDriveThrough + a.InHeadland) / 1e4:0.00} ha")));
-        sc.Row.Metrics.Add(("U-turns / passes / simulated time", F($"{r.Turns.Count} / {(r.PathOp != null ? r.PassesDriven : r.Turns.Count + 1)} / {r.Seconds / 60:0.0} min")));
+        sc.Row.Metrics.Add(("U-turns / passes / simulated time", F($"{r.Turns.Count} / {(r.PathOp != null ? r.PassesDriven : r.Turns.Count + 1 + r.MovedOn.Count)} / {r.Seconds / 60:0.0} min")));
         if (r.ToolSamples > 0)
             sc.Row.Metrics.Add(("AgOpenWeb's tool position vs the real implement on the passes, along (+ ahead) / across (+ right), mean and worst", F($"{r.ToolAlongSum / r.ToolSamples:+0.00;-0.00;+0.00} m ({r.ToolAlongMax:+0.00;-0.00;+0.00}) / {r.ToolAcrossSum / r.ToolSamples:+0.00;-0.00;+0.00} m ({r.ToolAcrossMax:+0.00;-0.00;+0.00})")));
         sc.Row.Metrics.Add(("AgOpenWeb's position behind the receiver's (harness pace check): median lag in fixes of 0.1 s / GPS cycles run of fixes sent", F($"{r.MedianLagFixes} / {r.CyclesAtEnd} of {r.FixesAtEnd}")));
@@ -216,6 +216,30 @@ public static class Jobs
             if (Journal.Verbose)
                 foreach (var t in r.Turns)
                     sc.Note(F($"turn {t.Index}: pass {t.PassBefore} -> {t.PassAfter}, {(t.Left ? "left" : "right")}, {t.Seconds:0.0} s, past the boundary: tractor {t.MaxPivotOutsideM:0.0} m, implement end {t.MaxOutsideM:0.0} m{(t.Fallback ? ", fallback path" : "")}, slowest {t.MinSpeedKmh:0.0} km/h{(t.BackOnPassSeconds >= 0 && t.Seconds - t.BackOnPassSeconds > 20 ? F($", back on the next pass after {t.BackOnPassSeconds:0} s but AgOpenWeb kept the turn going for {t.Seconds - t.BackOnPassSeconds:0} s more") : "")}"));
+
+        // ---- moves by hand (#1077): the operator carried on where AgOpenWeb asked them to take over, or reported the end
+        // of the field with ground still to work. Ground worked on AutoSteer, the moves by hand and the ground no one
+        // could work are said apart; a refused turn is not the end of the job.
+        if (r.CarriesOn)
+        {
+            var hm = r.HandMoves;
+            sc.Row.Metrics.Add(("Moves by hand (the operator carried on after a take-over or an end with ground left)", F($"{hm.Count}")));
+            if (hm.Count > 0)
+            {
+                sc.Row.Metrics.Add(("Sprayed before the first move by hand", Pct(hm[0].SprayedBefore, a.Work)));
+                foreach (var m in hm)
+                    sc.Note(F($"move by hand at {m.Seconds:0} s, from pass {m.FromPass} to pass {m.ToPass}, {Pct(m.SprayedBefore, a.Work)} of the cultivated area sprayed by then: {m.Why}"));
+            }
+            if (r.NoOneCouldWork.Count > 0)
+            {
+                double m2 = r.NoOneCouldWork.Sum(q => q.M) * r.Spacing;
+                sc.Row.Metrics.Add(("Ground no one could work (gone to by hand, still not worked)", F($"about {m2:0} m² = {Pct(m2, a.Work)}, {r.NoOneCouldWork.Count} stretch(es)")));
+                sc.Note(F($"stretches gone to by hand that AutoSteer still did not work: {string.Join(", ", r.NoOneCouldWork.Select(q => F($"pass {q.Pass} ({q.M:0} m)")))}"));
+            }
+            // J7 sprayed 0 % night after night with the run green (2026-11-13): moves by hand with no U-turn ever made.
+            if (hm.Count > 0 && r.Turns.Count == 0)
+                flag(Severity.Bug, "JOB-NEVER-TURNED", F($"AgOpenWeb made no U-turn in the whole job: the operator moved by hand {hm.Count} time(s), the first at {hm[0].Seconds:0} s: {hm[0].Why}"));
+        }
 
         // ---- the field done
         if (r.EndedEarly)
@@ -404,9 +428,9 @@ public static class Jobs
             var worst = late.OrderByDescending(t => t.Seconds - t.BackOnPassSeconds).First();
             flag(Severity.Improvement, "TURN-ENDS-LATE", F($"in {late.Count} of {r.Turns.Count} U-turns AgOpenWeb kept the turn 'executing' long after the tractor was back on the next pass inside the cultivated area: turn {worst.Index} ended {worst.Seconds - worst.BackOnPassSeconds:0} s ({(worst.Seconds - worst.BackOnPassSeconds) * 2.5:0} m at 9 km/h) after the tractor was on the pass{(worst.Fallback ? ", a simple fallback path" : "")}; until then no next turn can be planned and the screen says the turn is still on."));
         }
-        // Started mid-field (AGOPENWEB_SCENARIO_FROM_PASS): the pass behind is not the edge, and
-        // which way AgOpenWeb's first arrow points there is not this check's question.
-        if (r.ArrowAtEdge is { } edge && r.StartedAtPass == int.MinValue)
+        // Started mid-field (AGOPENWEB_SCENARIO_FROM_PASS, a random start): the pass behind is not the
+        // edge, and which way AgOpenWeb's first arrow points there is not this check's question.
+        if (r.ArrowAtEdge is { } edge && r.StartedAtPass == int.MinValue && r.RandomStartedAt == int.MinValue)
             flag(Severity.Bug, "FIRST-TURN-TOWARD-EDGE", F($"before the first U-turn AgOpenWeb's arrow pointed at the edge the operator started from: pass {edge.Pass}, with only {edge.ChordM:0} m of line inside the cultivated area (any 5 m sample inside counts as a pass); left alone, AgOpenWeb turns onto it and then reports the end of the field with the whole field undone. The operator tapped the arrow the other way."));
         if (outTurns.Count > 0)
             flag(Severity.Safety, "TURN-OUTSIDE-BOUNDARY", F($"{outTurns.Count} of {r.Turns.Count} U-turns took the tractor itself past the field boundary, the furthest by {outTurns.Max(t => t.MaxPivotOutsideM):0.0} m (turn {outTurns.OrderByDescending(t => t.MaxPivotOutsideM).First().Index}{(outTurns.Any(t => t.Fallback) ? ", AgOpenWeb's simple fallback path" : "")}); 'distance from boundary' was {spec.UTurnDistanceFromBoundary:0.0} m."));
@@ -460,6 +484,8 @@ public static class Jobs
         if (offs.Count > 0 && r.Spec.OnFix == null)
             flag(Severity.Bug, "AUTOSTEER-DROPPED", F($"AutoSteer switched itself off {offs.Count} time(s) during the job, re-engaged by the operator {r.Reengaged} time(s): {offs[0]}"));
         if (r.Problems.Any(p => p.StartsWith("HARNESS", StringComparison.Ordinal))) return;
+        // Carrying on by hand, a job meets many refusals: one finding with how many, why, and what was left at the end.
+        var refusedWithGroundLeft = new List<string>();
         foreach (var p in r.Problems)
         {
             // A refusal is a finding when it left ground to work: what is left beyond the strips
@@ -471,14 +497,16 @@ public static class Jobs
             {
                 double left = a.Missed - a.MissedBetweenPasses - a.MissedAtEnds - a.MissedAtObstacles - a.MissedAlongBoundary - a.MissedLeftInMiddle - a.MissedAtCorners - a.MissedAtLapChange;
                 if (!r.ShortStopped && left <= RefusedWithNothingLeft * a.Work)
-                    sc.Note(F($"AgOpenWeb refused a U-turn with the field done ({Pct(left, a.Work)} of the cultivated area left outside the strips between passes, the pass ends and the boundary); the operator took over and the job stopped there: ") + p);
+                    sc.Note(F($"AgOpenWeb refused a U-turn with the field done ({Pct(left, a.Work)} of the cultivated area left outside the strips between passes, the pass ends and the boundary); the operator took over{(r.CarriesOn ? " and carried on by hand" : " and the job stopped there")}: ") + p);
                 // The geometry refused it: the planner tried every start along the pass with both
                 // its shapes and the arc always fell outside the turn line, and the app says by how
                 // much (C14: pass -8 runs 4 m from a fence parallel to it, the turn line 2 m in; an
                 // 8 m radius onto the 8 m pass needs 2.0 m on the fence side and has 1.9 m; AgOpenGPS
                 // can't turn there either). Said, that is correct behaviour, and the operator's choice.
                 else if (p.Contains("nearer the boundary than the U-turn distance", StringComparison.Ordinal))
-                    sc.Note("AgOpenWeb refused a U-turn because no turn of this radius fits inside the turn line at this end, and said by how much; the operator took over and the job stopped there: " + p);
+                    sc.Note("AgOpenWeb refused a U-turn because no turn of this radius fits inside the turn line at this end, and said by how much; the operator took over" + (r.CarriesOn ? " and carried on by hand: " : " and the job stopped there: ") + p);
+                else if (r.HandMoves.Count > 0)
+                    refusedWithGroundLeft.Add(p);
                 else
                     flag(Severity.Bug, "TURN-REFUSED", F($"{p}; {left:0} m² ({Pct(left, a.Work)}) of the cultivated area left to work"));
             }
@@ -486,9 +514,24 @@ public static class Jobs
             // over at the warning, as a farmer would, is what the job did, not a finding.
             // A blocked turn (it would swing into a hard boundary or an obstacle, #698) is the app
             // refusing what it must refuse: noted, with the ground left from there as its consequence.
-            else if (p.Contains("missed the U-turn", StringComparison.Ordinal)) sc.Note("the operator took over at the warning and the job stopped there, as a person would: " + p);
-            else if (p.Contains("blocked the U-turn", StringComparison.Ordinal)) sc.Note("AgOpenWeb refused a turn that would have swung into a hard boundary or an obstacle, as it must (#698); the operator took over at the warning and the job stopped there: " + p);
+            else if (p.Contains("missed the U-turn", StringComparison.Ordinal)) sc.Note("the operator took over at the warning" + (r.CarriesOn ? " and carried on by hand" : " and the job stopped there") + ", as a person would: " + p);
+            else if (p.Contains("blocked the U-turn", StringComparison.Ordinal)) sc.Note("AgOpenWeb refused a turn that would have swung into a hard boundary or an obstacle, as it must (#698); the operator took over at the warning" + (r.CarriesOn ? " and carried on by hand: " : " and the job stopped there: ") + p);
             else if (p.Contains("ran", StringComparison.Ordinal)) flag(Severity.Safety, "RAN-OFF", p);
+        }
+        if (refusedWithGroundLeft.Count > 0)
+        {
+            double left = a.Missed - a.MissedBetweenPasses - a.MissedAtEnds - a.MissedAtObstacles - a.MissedAlongBoundary - a.MissedLeftInMiddle - a.MissedAtCorners - a.MissedAtLapChange;
+            // What AgOpenWeb said, the reason only (the text between "No U-turn:" and "Take over"), and how often.
+            static string Reason(string p)
+            {
+                int q = p.IndexOf("(\"", StringComparison.Ordinal);
+                string said = q >= 0 ? p[(q + 2)..].TrimEnd(')', '"') : p;
+                said = said.Replace("Status: ", "", StringComparison.Ordinal).Replace("No U-turn:", "", StringComparison.Ordinal);
+                int t = said.IndexOf("Take over", StringComparison.OrdinalIgnoreCase);
+                return (t > 0 ? said[..t] : said).Trim(' ', '.', '-');
+            }
+            string reasons = string.Join("; ", refusedWithGroundLeft.GroupBy(Reason).OrderByDescending(g => g.Count()).Select(g => F($"{g.Count()}× \"{g.Key}\"")));
+            flag(Severity.Bug, "TURN-REFUSED", F($"AgOpenWeb refused {refusedWithGroundLeft.Count} U-turn(s) with ground left to work ({reasons}); the operator moved by hand each time and carried on ({r.HandMoves.Count} move(s) by hand in all), and at the end {left:0} m² ({Pct(left, a.Work)}) of the cultivated area was left unworked. The first: {refusedWithGroundLeft[0]}"));
         }
     }
 
@@ -546,6 +589,6 @@ public static class Jobs
         if (off.Count == 0) { sc.Ok(JobRun.F($"every U-turn's exit leg put the implement on the pass it then worked (worst {known.Max(t => Math.Abs(t.ExitOffM)):0.00} m beside it)")); return; }
         var w = off.OrderByDescending(t => Math.Abs(t.ExitOffM)).First();
         string turns = string.Join(", ", off.Take(6).Select(t => JobRun.F($"{t.Index} ({(t.Left ? "left" : "right")}, {t.ExitOffM:+0.0;-0.0;+0.0} m)")));
-        flag(Severity.Bug, "TURN-EXIT-OFF-PASS", JobRun.F($"{off.Count} of {known.Count} U-turns ended with the implement more than {limit:0.#} m beside the pass it then worked, so AutoSteer pulled it across in the headland: turns {turns}{(off.Count > 6 ? ", ..." : "")}; the worst {Math.Abs(w.ExitOffM):0.0} m (turn {w.Index}, pass {w.TruthPassBefore} -> {w.TruthPassAfter}, implement offset {r.Spec.T.Offset:+0.0;-0.0;+0.0} m, {r.Spec.T.Width:0.#} m wide)."));
+        flag(Severity.Bug, "TURN-EXIT-OFF-PASS", JobRun.F($"{off.Count} of {known.Count} U-turns brought the implement into the cultivated area more than {limit:0.#} m beside the pass it then worked: turns {turns}{(off.Count > 6 ? ", ..." : "")}; the worst {Math.Abs(w.ExitOffM):0.0} m (turn {w.Index}, pass {w.TruthPassBefore} -> {w.TruthPassAfter}, implement offset {r.Spec.T.Offset:+0.0;-0.0;+0.0} m, {r.Spec.T.Width:0.#} m wide)."));
     }
 }

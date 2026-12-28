@@ -40,7 +40,7 @@ function showDrivePick(fields) {
   for (const f of fields) {
     const row = document.createElement('div');
     row.className = 'dp-row';
-    // A field's name is the operator's words: never translated (translate="no", Docs/TRANSLATIONS.md).
+    // a field's name is the operator's words: never translated (translate="no", i18n.js; Sourcery on fork #516)
     row.innerHTML = '<span class="dp-name" translate="no"></span><span class="dp-num"></span><span class="dp-num"></span>';
     row.querySelector('.dp-name').textContent = f.name;
     const nums = row.querySelectorAll('.dp-num');
@@ -86,7 +86,8 @@ function renderFieldsAndJobs() {
     for (const j of fjJobsArr()) {
       const row = document.createElement('div');
       row.className = 'fj-jrow' + (j.taskName === fjSelJob ? ' sel' : '');
-      row.innerHTML = '<div class="fj-jtop"><span class="fj-jname"></span><span class="fj-jwt" translate="no"></span><span class="fj-jst"></span></div><div class="fj-jsub"></div>';
+      // the job's name and work type are the operator's words: never translated (translate="no", i18n.js)
+      row.innerHTML = '<div class="fj-jtop"><span class="fj-jname" translate="no"></span><span class="fj-jwt" translate="no"></span><span class="fj-jst"></span></div><div class="fj-jsub"></div>';
       row.querySelector('.fj-jname').textContent = j.taskName;
       row.querySelector('.fj-jwt').textContent = j.workType;
       row.querySelector('.fj-jst').textContent = JOB_STATUS[j.status] || '';
@@ -99,7 +100,23 @@ function renderFieldsAndJobs() {
     const tn = document.getElementById('fj-taskname');
     if (!tn.value && document.activeElement !== tn) tn.value = isoDate();
   }
+  fjSetWorkTypeState();
 }
+// Set on Job (fork): the job picked in the list gets the work type in the Work Type box, the one a new job would
+// start with. A job started without one, or with the wrong one, had no way to get another (a tester, 16 Dec 2026).
+// Only with a job of this field picked and a work type typed or picked.
+function fjSetWorkTypeState() {
+  const picked = !!fjSelField && !!fjSelJob && fjJobsArr().some(j => j.taskName === fjSelJob);
+  document.getElementById('fj-setwt').disabled = !picked || !document.getElementById('fj-worktype').value.trim();
+}
+document.getElementById('fj-worktype').addEventListener('input', fjSetWorkTypeState);
+document.getElementById('fj-setwt').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  // Tabs and line breaks (pasted text) as one space: the tab parts the command's fields.
+  const wt = document.getElementById('fj-worktype').value.replace(/\s+/g, ' ').trim();
+  if (!fjSelField || !fjSelJob || !wt) return;
+  transport.send('field.setWorkType|' + [fjSelField, fjSelJob, wt].join('\t'));
+});
 function isoDate() { const d = new Date(), p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()); }
 function isoTime() { const d = new Date(), p = n => String(n).padStart(2, '0'); return p(d.getHours()) + '-' + p(d.getMinutes()); }
 // New-job form helpers
@@ -142,14 +159,14 @@ function renderNewField() {
     : tr('No GPS fix — a default origin will be used.');
 }
 document.getElementById('nf-back').addEventListener('pointerdown', e => { e.stopPropagation(); openFieldsAndJobs(); });
-document.getElementById('nf-create').addEventListener('pointerdown', e => {
-  e.stopPropagation();
+function createNewField() {
   const name = document.getElementById('nf-name').value.trim();
   if (!name) return;
   transport.send('field.new|' + name);
   fjSelField = name;
   openFieldsAndJobs(); // back to the list; the new field appears once the frame updates
-});
+}
+document.getElementById('nf-create').addEventListener('pointerdown', e => { e.stopPropagation(); createNewField(); });
 
 // Helper: fill a <select> with options from a string array (preserving the choice).
 function fillSelect(sel, items) {
@@ -171,15 +188,15 @@ function openFromExisting() {
     for (const b of document.querySelectorAll('#fromexisting .cfg-tgl')) b.classList.add('active'); // all copy on by default
   });
 }
-document.getElementById('fe-create').addEventListener('pointerdown', e => {
-  e.stopPropagation();
+function createFromExisting() {
   const src = document.getElementById('fe-source').value;
   const name = document.getElementById('fe-name').value.trim();
   if (!src || !name) return;
   const on = id => document.getElementById(id).classList.contains('active') ? '1' : '0';
   transport.send('field.fromExisting|' + [src, name, on('fe-flags'), on('fe-mapping'), on('fe-headland'), on('fe-lines')].join('\t'));
   fjSelField = name; openFieldsAndJobs();
-});
+}
+document.getElementById('fe-create').addEventListener('pointerdown', e => { e.stopPropagation(); createFromExisting(); });
 
 // From ISO-XML / From KML — import a field from a file in the Import folder.
 function openImport(panelId, selId, fileArr) {
@@ -191,20 +208,34 @@ function openImport(panelId, selId, fileArr) {
 }
 document.getElementById('iso-back').addEventListener('pointerdown', e => { e.stopPropagation(); openFieldsAndJobs(); });
 document.getElementById('kml-back').addEventListener('pointerdown', e => { e.stopPropagation(); openFieldsAndJobs(); });
-document.getElementById('iso-create').addEventListener('pointerdown', e => {
-  e.stopPropagation();
+function createFromIsoXml() {
   const file = document.getElementById('iso-file').value, name = document.getElementById('iso-name').value.trim();
   if (!file || !name) return;
   transport.send('field.fromIsoXml|' + file + '\t' + name); fjSelField = name; openFieldsAndJobs();
-});
-document.getElementById('kml-create').addEventListener('pointerdown', e => {
-  e.stopPropagation();
+}
+function createFromKml() {
   const file = document.getElementById('kml-file').value, name = document.getElementById('kml-name').value.trim();
   if (!file || !name) return;
   transport.send('field.fromKml|' + file + '\t' + name); fjSelField = name; openFieldsAndJobs();
-});
+}
+document.getElementById('iso-create').addEventListener('pointerdown', e => { e.stopPropagation(); createFromIsoXml(); });
+document.getElementById('kml-create').addEventListener('pointerdown', e => { e.stopPropagation(); createFromKml(); });
+// Enter in a new field's name box does what its Create Field button does (the on-screen
+// keyboard's OK sends Enter too). A held key creates once. The Enter is this box's alone: creating
+// closes the panel and the box loses the focus, so a hotkey set on Enter (js/map-input.js, on the
+// window) would act on it too (fork only; Sourcery on the review copy of official #826).
+for (const [box, create] of [['nf-name', createNewField], ['fe-name', createFromExisting], ['iso-name', createFromIsoXml], ['kml-name', createFromKml]])
+  document.getElementById(box).addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) create();
+  });
 
 // Cross-field Resume Job picker (all jobs, recency order from the host).
+// Each row has the job's work type under its status (In progress, Done...): the Work Type
+// picked from the list (or typed) when the job was started, as it was written. A job started
+// with none says so. Fork only.
 function openResumeJob() { lnOpen('resumejob', 'ln-fieldops', renderResumeJob); }
 document.getElementById('rj-back').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('fieldops', 'ln-fieldops', renderFieldOps); });
 function renderResumeJob() {
@@ -214,11 +245,18 @@ function renderResumeJob() {
   for (const j of jobs) {
     const row = document.createElement('div');
     row.className = 'fj-jrow';
-    row.innerHTML = '<div class="fj-jtop"><span class="fj-jname"></span><span class="fj-jwt" translate="no"></span><span class="fj-jst"></span></div><div class="fj-jsub"></div>';
+    // the job's name, its field and its work type are the operator's words: never translated (translate="no",
+    // i18n.js); only "No work type" is the app's (Sourcery on fork #469)
+    row.innerHTML = '<div class="fj-jtop"><span class="fj-jname" translate="no"></span><span class="fj-jwt" translate="no"></span><span class="fj-jst"></span></div>'
+      + '<div class="fj-jbot"><span class="fj-jsub"></span><span class="fj-jwork"></span></div>';
     row.querySelector('.fj-jname').textContent = j.taskName;
     row.querySelector('.fj-jwt').textContent = j.fieldName;
     row.querySelector('.fj-jst').textContent = JOB_STATUS[j.status] || '';
     row.querySelector('.fj-jsub').textContent = tr('Last opened: {date}', { date: j.lastOpened });
+    const work = (j.workType || '').trim(), wk = row.querySelector('.fj-jwork');
+    if (work) wk.setAttribute('translate', 'no');
+    wk.textContent = work || tr('No work type');
+    wk.classList.toggle('none', !work);
     row.addEventListener('pointerdown', ev => { ev.stopPropagation(); transport.send('field.resumeJob|' + j.fieldName + '\t' + j.taskName); lnCloseAll(); });
     list.appendChild(row);
   }

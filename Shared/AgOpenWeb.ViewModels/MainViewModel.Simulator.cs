@@ -6,6 +6,8 @@ using System;
 
 using Microsoft.Extensions.Logging;
 using AgOpenWeb.Models.Base;
+using AgOpenWeb.Models.Timing;
+using AgOpenWeb.Services;
 using AgOpenWeb.Services.Interfaces;
 
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -23,10 +25,6 @@ public partial class MainViewModel
     // LocalPlane for coordinate conversion (created on first GPS data update)
     private AgOpenWeb.Models.LocalPlane? _simulatorLocalPlane;
 
-    // Optional terrain grid loaded from the active field's elevation.csv for simulated roll/pitch/altitude
-    private AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid? _simulatorTerrainGrid;
-    private string? _simulatorTerrainFieldDir;
-
     // Backing fields for properties
     private bool _isSimulatorEnabled;
     private bool _isSimulatorDrivingSteering;
@@ -36,6 +34,12 @@ public partial class MainViewModel
     private bool _simFollowingGuidance;
     private double _simulatorSpeedKph;
     private bool _isSimulatorSpeed10x;
+
+    // Time-lapse (the sim bar's 10x, fork only): the motion clock runs ten times faster and
+    // the simulated tractor keeps the speed shown (SimulatorTimeLapse).
+    private SimulatorTimeLapse? _timeLapse;
+    private double? _sectionTickHzReal;
+    private bool _timeLapseOn;
 
     #endregion
 
@@ -63,20 +67,51 @@ public partial class MainViewModel
             return;
         }
 
-        // Sync wheelbase when passive implement steering is active so simulator turn rate
-        // and steering lag match the MPC and estimator kinematic model.
-        _simulatorService.WheelbaseMeters = ConfigStore.Tool.IsPassiveSteerEnabled && ConfigStore.Vehicle.Wheelbase > 0.2
-            ? ConfigStore.Vehicle.Wheelbase
-            : null;
+        if (_timeLapseOn)
+        {
+            // Time-lapse (fork only): drive up to "now" on the motion clock; each fix is
+            // processed inline and its steer angle steers the steps after it.
+            _timeLapse!.Advance(MotionClock.GetTimestamp(), Clock.Current.Frequency,
+                () => SimulatorSteerAngle, () => _timeLapseOn);
+            return;
+        }
 
         // Call simulator Tick with current steer angle
         _simulatorService.Tick(SimulatorSteerAngle);
     }
 
+    /// <summary>
+    /// Starts or stops the time-lapse as the simulator and its 10x button say: the motion clock's
+    /// rate, the GPS cycle processing the simulator's fixes inline, and the section timers
+    /// counted in motion time (the control loop still ticks at its real rate). Fork only.
+    /// </summary>
+    private void ApplySimulatorTimeLapse()
+    {
+        bool on = _isSimulatorEnabled && _isSimulatorSpeed10x && ConfigStore.ForkExtras.IsOn(Models.ForkExtra.SimulatorTimeLapse);
+        if (on == _timeLapseOn) return;
+
+        double scale = on ? SimulatorTimeLapse.Scale : 1.0;
+        MotionClock.SetScale(scale);
+        _gpsPipelineService.SetSimulatorTimeLapse(on);
+        // The section timers count control ticks: in motion time, the loop's real rate (the one the
+        // backend gave them, WebBackend.WireCrossServices) over the scale.
+        if (_sectionControlService is Services.Section.SectionControlService scs)
+        {
+            _sectionTickHzReal ??= scs.TickHz;
+            scs.TickHz = _sectionTickHzReal.Value / scale;
+        }
+        _timeLapse ??= new SimulatorTimeLapse(_simulatorService);
+        _timeLapse.Start(MotionClock.GetTimestamp());
+        _timeLapseOn = on;
+        _logger.LogInformation("[Simulator] Time-lapse {State}", on ? "on (10x time)" : "off");
+    }
+
     private void OnSimulatorGpsDataUpdated(object? sender, GpsSimulationEventArgs e)
     {
-        // Ignore GPS data when simulator is disabled
-        if (!_isSimulatorEnabled) return;
+        if (!_isSimulatorEnabled) return; // ignore GPS data when simulator is disabled
+        State.Simulator.WheelAngle = e.Data.SteerAngleDegrees; // the wheels as driven, for the map (fork only)
+        // A time-lapse step between two fixes moves the tractor only (fork only).
+        if (_timeLapse?.IsStepBetweenFixes == true) return;
 
         // The simulator builds GpsData and feeds it to the GpsService.
         // The GpsPipelineService (subscribed to GpsService.GpsDataUpdated)
@@ -111,40 +146,14 @@ public partial class MainViewModel
         // Convert WGS84 to local coordinates (Northing/Easting)
         var localCoord = _simulatorLocalPlane.ConvertWgs84ToGeoCoord(simulatedData.Position);
 
-        // Simulate roll, pitch, and ground elevation from the active field's elevation.csv if present
-        double simAltitude = simulatedData.Altitude;
-        double simRollDeg = 0.0;
-        double simPitchDeg = 0.0;
-        var terrainGrid = GetSimulatorTerrainGrid();
-        if (terrainGrid != null &&
-            terrainGrid.TryGetSlopeAt(
-                localCoord.Easting,
-                localCoord.Northing,
-                simulatedData.HeadingDegrees * (Math.PI / 180.0),
-                out var slope))
-        {
-            double antennaHeight = Math.Max(0.0, ConfigStore.Vehicle.AntennaHeight);
-            simAltitude = slope.ElevationM + antennaHeight * Math.Cos(slope.CrossSlopeRad) * Math.Cos(slope.GradeRad);
-            simRollDeg = slope.RollDeg;
-            simPitchDeg = slope.PitchDeg;
-        }
-
-        // Project the simulated rear-axle position up to the tractor antenna position so PoseStep
-        // and ImplementStateEstimator de-project back to the exact zero-sideslip rear axle.
-        double headingRad = simulatedData.HeadingDegrees * (Math.PI / 180.0);
-        double rollRad = simRollDeg * (Math.PI / 180.0);
-        double totalLateralOffset = ConfigStore.Vehicle.AntennaOffset + ConfigStore.Vehicle.AntennaHeight * Math.Sin(rollRad);
-        double antEasting = localCoord.Easting + Math.Sin(headingRad) * ConfigStore.Vehicle.AntennaPivot + Math.Cos(headingRad) * totalLateralOffset;
-        double antNorthing = localCoord.Northing + Math.Cos(headingRad) * ConfigStore.Vehicle.AntennaPivot - Math.Sin(headingRad) * totalLateralOffset;
-
         // Build Position object with both WGS84 and UTM coordinates
         var position = new AgOpenWeb.Models.Position
         {
             Latitude = simulatedData.Position.Latitude,
             Longitude = simulatedData.Position.Longitude,
-            Altitude = simAltitude,
-            Easting = antEasting,
-            Northing = antNorthing,
+            Altitude = simulatedData.Altitude,
+            Easting = localCoord.Easting,
+            Northing = localCoord.Northing,
             Heading = simulatedData.HeadingDegrees,
             Speed = simulatedData.SpeedKmh / 3.6  // Convert km/h to m/s
         };
@@ -164,54 +173,16 @@ public partial class MainViewModel
             // apart by an IMU. Without one, Flip (a 180° turn on the spot) reads as backing
             // up: the tractor kept facing the old way and drove in reverse. Give the sim an
             // IMU that reports its true heading, so Flip turns it and reverse speed reverses it.
-            ImuHeading = simulatedData.HeadingDegrees,
-            ImuRoll = simRollDeg,
-            ImuPitch = simPitchDeg,
-            ImuYawRate = simulatedData.YawRateDegS,
-            ImuValid = true,
+            ImuHeading = simulatedData.HeadingDegrees, ImuYawRate = simulatedData.YawRateDegS, // and its turn, and its wheels:
+            ImuValid = true, ImuRoll = simulatedData.RollDegrees, ImuPitch = simulatedData.PitchDegrees, SimulatorWheelDeg = simulatedData.SteerAngleDegrees,
             SentenceType = AgOpenWeb.Models.GpsSentenceType.Simulator,
-            Timestamp = Models.Timing.Clock.Current.Now
+            Timestamp = Models.Timing.Clock.Current.Now,
+            // The time-lapse's fixes carry the instant they stand for (fork only).
+            MotionTimestamp = _timeLapse?.FixTimestamp ?? 0
         };
 
         // Feed into GpsService — this fires GpsDataUpdated which the pipeline picks up
         _gpsService.UpdateGpsData(gpsData);
-    }
-
-    private AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid? GetSimulatorTerrainGrid()
-    {
-        string? dir = _fieldService.ActiveField?.DirectoryPath;
-        if (string.Equals(dir, _simulatorTerrainFieldDir, StringComparison.Ordinal))
-        {
-            return _simulatorTerrainGrid;
-        }
-
-        _simulatorTerrainFieldDir = dir;
-        _simulatorTerrainGrid = null;
-
-        if (string.IsNullOrWhiteSpace(dir))
-        {
-            return null;
-        }
-
-        try
-        {
-            var grid = AgOpenWeb.Models.ImplementSteer.FieldTerrainGrid.LoadFromFieldDirectory(
-                dir,
-                new AgOpenWeb.Models.ImplementSteer.FieldTerrainGridOptions { ExtraBoundsMarginM = 30.0 });
-            if (grid.CoveredCellCount > 0)
-            {
-                _simulatorTerrainGrid = grid;
-                _logger.LogInformation(
-                    "[Simulator] Loaded elevation terrain grid for roll simulation ({Cells} covered cells)",
-                    grid.CoveredCellCount);
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("[Simulator] Failed to load field elevation grid: {Message}", ex.Message);
-        }
-
-        return _simulatorTerrainGrid;
     }
 
     #endregion
@@ -279,7 +250,7 @@ public partial class MainViewModel
                     _simulatorService.Initialize(new AgOpenWeb.Models.Wgs84(
                         PersistentState.SimulatorLatitude,
                         PersistentState.SimulatorLongitude));
-
+                    State.Simulator.WheelAngle = 0; // straight, as Initialize leaves them: not where the last run stopped
                     _simulatorTimer.Start();
                     StatusMessage = $"Simulator ON at {PersistentState.SimulatorLatitude:F8}, {PersistentState.SimulatorLongitude:F8}";
                 }
@@ -288,6 +259,7 @@ public partial class MainViewModel
                     _simulatorTimer.Stop();
                     StatusMessage = "Simulator OFF";
                 }
+                ApplySimulatorTimeLapse();
             }
         }
     }
@@ -328,6 +300,22 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>
+    /// The Bench button's choice from a screen (<c>sim.driveSteering</c>). Turned on only with a
+    /// steer module answering now, as the button is shown: a command sent with the module
+    /// silent (a screen that still showed the button, a script) was taken, and the module was
+    /// steered by the simulator from the moment it came back, with nobody asked then.
+    /// </summary>
+    public void RequestSimulatorDrivesSteering(bool on)
+    {
+        if (on && !State.Connections.IsAutoSteerDataOk)
+        {
+            ReportFailure("Bench test not turned on: no steer module is answering");
+            return;
+        }
+        IsSimulatorDrivingSteering = on;
+    }
+
     /// <summary>The steer module went silent (it answered until now): the simulator's leave to
     /// move the steering ends with it. The next module heard may be the tractor's. Called with
     /// the module check's result, before it is stored.</summary>
@@ -342,18 +330,17 @@ public partial class MainViewModel
         get => _simulatorSteerAngle;
         set
         {
+            // Held to the tractor's lock (Vehicle > Max Steer Angle), also when it is set lower: the angle kept is the angle driven (fork).
+            value = GpsSimulationService.LimitSteerAngle(value, ConfigStore.Vehicle.MaxSteerAngle);
             SetProperty(ref _simulatorSteerAngle, value);
             State.Simulator.SteerAngle = value; // mirror for the web-UI projector
             PersistentState.SimulatorSteerAngle = value; // persisted on close
-            if (_isSimulatorEnabled)
-            {
-                _simulatorService.SteerAngle = value;
-            }
+            if (_isSimulatorEnabled) _simulatorService.SteerAngle = value;
         }
     }
 
     /// <summary>
-    /// Simulator speed in kph. Range: -10 to +25 kph (or -100 to +250 with 10x enabled).
+    /// Simulator speed in kph. Range: -10 to +25 kph, also with 10x on (10x is time-lapse, fork only).
     /// Converts to/from stepDistance using formula: speedKph = stepDistance * 40
     /// </summary>
     public double SimulatorSpeedKph
@@ -370,7 +357,10 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// When enabled, multiplies the speed slider value by 10 for testing large fields.
+    /// Time-lapse, for working a large field quickly (fork only): ten seconds of driving pass
+    /// in each real second, at the speed shown. It used to multiply the speed by 10, so that
+    /// guidance, U-turns and sections ran at 100-250 km/h and the turns were not made
+    /// (official issue #726).
     /// </summary>
     public bool IsSimulatorSpeed10x
     {
@@ -379,14 +369,15 @@ public partial class MainViewModel
         {
             SetProperty(ref _isSimulatorSpeed10x, value);
             State.Simulator.Is10x = value; // mirror for the web-UI projector
-            UpdateSimulatorSpeed();
-            OnPropertyChanged(nameof(SimulatorSpeedDisplay));
+            ApplySimulatorTimeLapse();
+            UpdateSimulatorSpeed(); // the speed driven and shown (ten times the speed set with the time-lapse off)
         }
     }
 
     private void UpdateSimulatorSpeed()
     {
-        double effectiveSpeed = _isSimulatorSpeed10x ? _simulatorSpeedKph * 10 : _simulatorSpeedKph;
+        // The speed shown is the speed driven: the speed set with the time-lapse (fork), ten times it when that is off.
+        double effectiveSpeed = _isSimulatorSpeed10x && !ConfigStore.ForkExtras.IsOn(Models.ForkExtra.SimulatorTimeLapse) ? _simulatorSpeedKph * 10 : _simulatorSpeedKph;
         PersistentState.SimulatorSpeed = effectiveSpeed; // persisted on close
         OnPropertyChanged(nameof(SimulatorSpeedDisplay));
         if (_isSimulatorEnabled)
@@ -403,10 +394,9 @@ public partial class MainViewModel
     {
         get
         {
-            // No "(10x)" suffix — the 10x toggle sits beside this readout and the
-            // value already reflects the multiplier, so the readout stays compact
-            // enough to hug the speed arrows while fitting a 3-digit speed.
-            double speed = _isSimulatorSpeed10x ? _simulatorSpeedKph * 10 : _simulatorSpeedKph;
+            // The speed driven: the 10x toggle beside it runs time faster, not the tractor (fork only); with the
+            // time-lapse switched off on the Fork Extras page, the tractor drives ten times faster (official).
+            double speed = _isSimulatorSpeed10x && !ConfigStore.ForkExtras.IsOn(Models.ForkExtra.SimulatorTimeLapse) ? _simulatorSpeedKph * 10 : _simulatorSpeedKph;
             if (ConfigStore.IsMetric)
                 return $"{speed:F1} kph";
             else

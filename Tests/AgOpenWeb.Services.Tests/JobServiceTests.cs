@@ -394,4 +394,171 @@ public class JobServiceTests
         Assert.That(events[0], Is.Not.Null);
         Assert.That(events[1], Is.Null);
     }
+
+    // ---- The work type of a job already started (fork): a job started with none, or the wrong one, could not get
+    // another (a tester, 16 Dec 2026). Fields and Jobs' Set on Job gives it one (JobService.SetWorkType).
+
+    [Test]
+    public void SetWorkType_GivesAJobStartedWithoutOneItsWorkType_AndKeepsItsNameFolderAndDates()
+    {
+        var dir = SeedField("Tapada");
+        var job = _svc.CreateJob("Tapada", "", "", "2026-12-16");
+        _svc.SuspendCurrentJob();
+        var before = JobJsonService.Load(dir, "2026-12-16")!;
+
+        Assert.That(_svc.SetWorkType("Tapada", "2026-12-16", "  seeding "), Is.True);
+
+        var after = JobJsonService.Load(dir, "2026-12-16")!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.WorkType, Is.EqualTo("seeding"), "trimmed, as a new job's");
+            Assert.That(after.TaskName, Is.EqualTo(job.TaskName), "the name stays");
+            Assert.That(after.Id, Is.EqualTo(before.Id));
+            Assert.That(after.LastOpenedAt, Is.EqualTo(before.LastOpenedAt), "not an opening");
+            Assert.That(after.Status, Is.EqualTo(before.Status));
+            Assert.That(Directory.GetDirectories(Path.Combine(dir, "jobs")).Select(Path.GetFileName),
+                Is.EqualTo(new[] { "2026-12-16" }), "the job's folder stays: no other is made");
+            Assert.That(_svc.ListJobs("Tapada").Single().WorkType, Is.EqualTo("seeding"), "the jobs list reads it");
+        });
+    }
+
+    [Test]
+    public void SetWorkType_ChangesAWrongWorkType()
+    {
+        var dir = SeedField("Couto");
+        _svc.CreateJob("Couto", "spraying", "", "2026-12-16");
+        _svc.CloseCurrentJob();
+
+        Assert.That(_svc.SetWorkType("Couto", "2026-12-16", "seeding"), Is.True);
+        Assert.That(JobJsonService.Load(dir, "2026-12-16")!.WorkType, Is.EqualTo("seeding"));
+    }
+
+    // The open job is the one in memory: its next save writes it whole, so a type put only in the file would be
+    // written over.
+    [Test]
+    public void SetWorkType_OnTheOpenJob_IsOnTheJobInMemory_AndItsNextSaveKeepsIt()
+    {
+        var dir = SeedField("Tapada");
+        _svc.CreateJob("Tapada", "", "", "2026-12-16");
+
+        Assert.That(_svc.SetWorkType("Tapada", "2026-12-16", "seeding"), Is.True);
+        Assert.That(_svc.ActiveJob!.WorkType, Is.EqualTo("seeding"), "the open job's");
+        Assert.That(JobJsonService.Load(dir, "2026-12-16")!.WorkType, Is.EqualTo("seeding"), "saved now");
+
+        _svc.SuspendCurrentJob(); // the open job saved whole, as at a field's close
+        Assert.That(JobJsonService.Load(dir, "2026-12-16")!.WorkType, Is.EqualTo("seeding"), "kept by its next save");
+    }
+
+    [Test]
+    public void SetWorkType_WithAnotherJobOpen_ChangesOnlyTheJobAsked()
+    {
+        var dir = SeedField("Tapada");
+        _svc.CreateJob("Tapada", "", "", "2026-12-15");
+        _svc.SuspendCurrentJob();
+        _svc.CreateJob("Tapada", "", "", "2026-12-16");
+
+        Assert.That(_svc.SetWorkType("Tapada", "2026-12-15", "seeding"), Is.True);
+        Assert.Multiple(() =>
+        {
+            Assert.That(JobJsonService.Load(dir, "2026-12-15")!.WorkType, Is.EqualTo("seeding"));
+            Assert.That(_svc.ActiveJob!.WorkType, Is.Empty, "the open job is another");
+            Assert.That(JobJsonService.Load(dir, "2026-12-16")!.WorkType, Is.Empty);
+        });
+    }
+
+    [TestCase("Tapada", "2026-12-16", "", TestName = "SetWorkType_RefusesAnEmptyWorkType")]
+    [TestCase("Tapada", "2026-12-16", "   ", TestName = "SetWorkType_RefusesAWorkTypeOfSpaces")]
+    [TestCase("Tapada", "2026-12-01", "seeding", TestName = "SetWorkType_RefusesAJobNotThere")]
+    [TestCase("Couto", "2026-12-16", "seeding", TestName = "SetWorkType_RefusesAFieldNotThere")]
+    [TestCase("Tapada", "", "seeding", TestName = "SetWorkType_RefusesNoJob")]
+    public void SetWorkType_Refuses_AndWritesNothing(string field, string task, string type)
+    {
+        var dir = SeedField("Tapada");
+        _svc.CreateJob("Tapada", "spraying", "", "2026-12-16");
+        _svc.CloseCurrentJob();
+        var file = Path.Combine(dir, "jobs", "2026-12-16", "job.json");
+        var before = File.ReadAllText(file);
+
+        Assert.That(_svc.SetWorkType(field, task, type), Is.False);
+        Assert.That(File.ReadAllText(file), Is.EqualTo(before));
+        Assert.That(Directory.GetDirectories(Path.Combine(dir, "jobs")), Has.Length.EqualTo(1), "no job made");
+    }
+
+    // A newer build's job is read, never written (FIELD_FILE_FORMATS.md): its type is not changed either.
+    [Test]
+    public void SetWorkType_RefusesANewerBuildsJob_AndLeavesItsFile()
+    {
+        var dir = SeedField("Tapada");
+        _svc.CreateJob("Tapada", "", "", "2026-12-16");
+        _svc.CloseCurrentJob();
+        var file = Path.Combine(dir, "jobs", "2026-12-16", "job.json");
+        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        node["schemaVersion"] = JobJsonService.CurrentSchemaVersion + 1;
+        File.WriteAllText(file, node.ToJsonString());
+        var before = File.ReadAllText(file);
+
+        Assert.That(_svc.SetWorkType("Tapada", "2026-12-16", "seeding"), Is.False);
+        Assert.That(File.ReadAllText(file), Is.EqualTo(before));
+    }
+
+    // A field or job name is one folder's name, as the jobs list sends it: a path (absolute, "..", a separator) could
+    // reach another field's job.json, so it is refused and nothing is written (Sourcery on fork #687).
+    [Test]
+    public void SetWorkType_RefusesANameThatIsAPath_AndLeavesOtherFieldsJobs()
+    {
+        SeedField("Tapada");
+        var other = SeedField("Other");
+        _svc.CreateJob("Other", "spraying", "", "2026-12-16");
+        _svc.CloseCurrentJob();
+        var file = Path.Combine(other, "jobs", "2026-12-16", "job.json");
+        var before = File.ReadAllText(file);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_svc.SetWorkType("Tapada", Path.Combine("..", "..", "Other", "jobs", "2026-12-16"), "seeding"), Is.False, "job name with ..");
+            Assert.That(_svc.SetWorkType(other, "2026-12-16", "seeding"), Is.False, "absolute field path");
+            Assert.That(_svc.SetWorkType(Path.Combine("Tapada", "..", "Other"), "2026-12-16", "seeding"), Is.False, "field name with ..");
+            Assert.That(_svc.SetWorkType("Tapada/../Other", "2026-12-16", "seeding"), Is.False, "a / in the name");
+            Assert.That(_svc.SetWorkType("Tapada\\..\\Other", "2026-12-16", "seeding"), Is.False, "a \\ in the name");
+            Assert.That(_svc.SetWorkType("..", "2026-12-16", "seeding"), Is.False, "..");
+            Assert.That(File.ReadAllText(file), Is.EqualTo(before), "the other field's job untouched");
+        });
+    }
+
+    // Saved first, given to the open job after: a save that fails leaves the open job as it was, so its next save (the
+    // coverage autosave, a close) does not write a type the screen was told was not set (Sourcery on fork #687).
+    [Test]
+    public void SetWorkType_OnTheOpenJob_WhenTheSaveFails_LeavesItAsItWas()
+    {
+        var dir = SeedField("Tapada");
+        _svc.CreateJob("Tapada", "spraying", "", "2026-12-16");
+        var file = Path.Combine(dir, "jobs", "2026-12-16", "job.json");
+        File.Delete(file);
+        Directory.CreateDirectory(file); // a job.json that cannot be written, even as root
+
+        Assert.Catch<Exception>(() => _svc.SetWorkType("Tapada", "2026-12-16", "seeding"));
+        Assert.That(_svc.ActiveJob!.WorkType, Is.EqualTo("spraying"));
+    }
+
+    // The save Set on Job uses writes the new type without touching the job object, and says when it wrote nothing
+    // (a newer build's job.json, which may have become one after SetWorkType's check).
+    [Test]
+    public void TrySaveWithWorkType_WritesTheTypeAlone_AndSaysWhenANewerBuildsFileIsLeft()
+    {
+        var dir = SeedField("Tapada");
+        var job = _svc.CreateJob("Tapada", "spraying", "", "2026-12-16");
+
+        Assert.That(JobJsonService.TrySaveWithWorkType(job, dir, "seeding"), Is.True);
+        Assert.That(JobJsonService.Load(dir, "2026-12-16")!.WorkType, Is.EqualTo("seeding"));
+        Assert.That(job.WorkType, Is.EqualTo("spraying"), "the job object is the caller's to change");
+
+        var file = Path.Combine(dir, "jobs", "2026-12-16", "job.json");
+        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        node["schemaVersion"] = JobJsonService.CurrentSchemaVersion + 1;
+        File.WriteAllText(file, node.ToJsonString());
+        var before = File.ReadAllText(file);
+
+        Assert.That(JobJsonService.TrySaveWithWorkType(job, dir, "mowing"), Is.False);
+        Assert.That(File.ReadAllText(file), Is.EqualTo(before));
+    }
 }

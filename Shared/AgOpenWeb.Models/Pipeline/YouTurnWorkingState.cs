@@ -28,6 +28,11 @@ public class YouTurnWorkingState
     // Where TurnPath leaves the current pass (the arc's first point); null when the path has
     // no entry leg. The approach alarm and the too-close rule measure against it.
     public Vec3? ArcStart { get; set; }
+    // The planned turn is made before an obstacle (an inner boundary chosen for a U-turn), not at
+    // the field's edge: a turn missed there is not turned from where the tractor is.
+    public bool TurnAtObstacle { get; set; }
+    // With TurnAtObstacle, that obstacle's index in the inner boundaries; else -1.
+    public int TurnAtObstacleIndex { get; set; } = -1;
 
     // Direction
     public bool IsTurnLeft { get; set; }
@@ -62,6 +67,22 @@ public class YouTurnWorkingState
     public List<int>? SnakeSequence { get; set; }
 
     public int SnakeIndex { get; set; } = -1;
+
+    /// <summary>
+    /// The way the next snake order goes from the pass it is planned from: +1 to higher pass
+    /// numbers first, -1 to lower, 0 the order's own choice. Set when a turn to the side the
+    /// operator picked with the U-turn arrow lands off the order, to the way that turn went, so the
+    /// turns after it carry on that way; used and cleared when the order is planned. Fork only.
+    /// </summary>
+    public int SnakeOrderWay { get; set; }
+
+    /// <summary>
+    /// The turn being driven started on the operator's side from the U-turn arrow held for it
+    /// (<see cref="HeldDirectionLeft"/>, which is forgotten when a turn starts): not when the arrow was
+    /// refused and the turn went the planned way. The cycle's own state: the view model's copy of the
+    /// turn (YouTurnState) has the property for the shared shape and is not given its value. Fork only.
+    /// </summary>
+    public bool TurnOnArrowSide { get; set; }
 
     // Alternative skip mode (AgOpenGPS SkipMode.Alternative, #111). AltBaseWidth = passes
     // per skip (skip rows + 1); moves alternate AltBaseWidth-1 / AltBaseWidth and the side
@@ -113,6 +134,8 @@ public class YouTurnWorkingState
         IsExecuting = false;
         TurnPath = null;
         ArcStart = null;
+        TurnAtObstacle = false;
+        TurnAtObstacleIndex = -1;
         PathIndex = 0;
         PreviousDistToTurnEnd = double.MaxValue;
         DistanceToHeadland = double.MaxValue;
@@ -125,6 +148,8 @@ public class YouTurnWorkingState
         ReturnPassTargetPath = null;
         SnakeSequence = null;
         SnakeIndex = -1;
+        SnakeOrderWay = 0;
+        TurnOnArrowSide = false;
         AltSign = 0;
         CurrentZone = TractorZone.OutsideBoundary;
         NextUTurnDirectionLeftOverride = null;
@@ -138,8 +163,11 @@ public class YouTurnWorkingState
         IsTriggered = false;
         TurnPath = null;
         ArcStart = null;
+        TurnAtObstacle = false;
+        TurnAtObstacleIndex = -1;
         LastTurnWasLeft = IsTurnLeft;
         HeldDirectionLeft = null;
+        TurnOnArrowSide = false;
         PlannedNextPath = null;
         HasCompletedFirstTurn = true;
         YouTurnCounter = 0;

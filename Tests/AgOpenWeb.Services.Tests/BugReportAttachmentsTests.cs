@@ -68,6 +68,37 @@ public class BugReportAttachmentsTests
         Assert.That(BugReportAttachments.List(_zip), Has.Count.EqualTo(BugReportAttachments.MaxFiles));
     }
 
+    /// <summary>The report with the file in it stays under the service's 50 MB (fork only: a report for Renato holds
+    /// the whole day's logs, up to 40 MB of the zip; the service refused one over and the outbox dropped it, Sourcery
+    /// on fork #645).</summary>
+    [Test]
+    public void A_file_that_would_take_the_report_past_the_services_limit_is_refused()
+    {
+        using (var z = ZipFile.Open(_zip, ZipArchiveMode.Update))
+        using (var s = z.CreateEntry("day_logs/gps_2026-12-07.csv", CompressionLevel.NoCompression).Open())
+            s.Write(new byte[40 * 1024 * 1024]);
+        Assert.That(BugReportAttachments.Add(_zip, "photo.jpg", new byte[10 * 1024 * 1024]).Refusal,
+            Is.EqualTo(BugReportAttachments.Refusal.ReportTooLarge));
+        Assert.That(BugReportAttachments.Add(_zip, "screenshot.png", new byte[5 * 1024 * 1024]).Refusal,
+            Is.EqualTo(BugReportAttachments.Refusal.None));
+    }
+
+    /// <summary>Near the limit a file is measured as it goes into the zip, deflated: a text file that packs to little is
+    /// taken, one that does not pack is refused (Sourcery on fork #646).</summary>
+    [Test]
+    public void Near_the_limit_a_file_counts_as_the_size_it_packs_to()
+    {
+        using (var z = ZipFile.Open(_zip, ZipArchiveMode.Update))
+        using (var s = z.CreateEntry("day_logs/gps_2026-12-07.csv", CompressionLevel.NoCompression).Open())
+            s.Write(new byte[40 * 1024 * 1024]);
+        var noise = new byte[10 * 1024 * 1024];
+        new Random(7).NextBytes(noise);
+        Assert.That(BugReportAttachments.Add(_zip, "noise.bin", noise).Refusal, Is.EqualTo(BugReportAttachments.Refusal.ReportTooLarge));
+        var log = System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("[12:00:00.000] [Information] Gps: fix 4\n", 250_000)));
+        Assert.That(log.Length, Is.GreaterThan(9 * 1024 * 1024));
+        Assert.That(BugReportAttachments.Add(_zip, "log.txt", log).Refusal, Is.EqualTo(BugReportAttachments.Refusal.None));
+    }
+
     [TestCase("C:\\Users\\me\\Desktop\\shot.png", "shot.png")]
     [TestCase("../../etc/passwd", "passwd")]
     [TestCase("a<b>c:d|e?f*.txt", "a_b_c_d_e_f_.txt")]

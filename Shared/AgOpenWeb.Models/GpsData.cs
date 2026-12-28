@@ -36,6 +36,29 @@ public class GpsData
     /// <summary>IMU roll angle in degrees (from $PANDA field 13)</summary>
     public double ImuRoll { get; set; }
 
+    /// <summary>
+    /// <see cref="ImuRoll"/> was read (the sentence's own roll, or a fresh one from the steer module's or an IMU
+    /// module's IMU), so it is calibrated (Invert roll, Roll zero); false when it is the 0 a fix with none carries.
+    /// Fork only: the tractor's roll zero by turning round takes no fix without one.
+    /// </summary>
+    public bool RollRead { get; set; }
+
+    /// <summary>
+    /// <see cref="ImuRoll"/> as the receiver or the IMU sent it, before Invert roll and Roll zero; NaN when
+    /// <see cref="RollRead"/> is false. Fork only: Zero Roll takes the zero from it, so a roll calibrated with the
+    /// settings before a change is never added to the zero again, and the roll zero by turning round takes its rolls
+    /// from it, whatever settings the fix was calibrated with.
+    /// </summary>
+    public double RollSent { get; set; } = double.NaN;
+
+    /// <summary>
+    /// How old <see cref="RollSent"/> was when the fix was published (ms): 0 for the sentence's own roll, the time since
+    /// it came for a steer module's or an IMU module's roll, which is carried by every fix until it is
+    /// <c>AutoSteerService.ImuRollStaleMs</c> old. Fork only: Zero Roll's last second goes by when the roll was measured,
+    /// not by when the fix that carried it came (Sourcery on fork #674).
+    /// </summary>
+    public long RollSentAgeMs { get; set; }
+
     /// <summary>IMU pitch angle in degrees (from $PANDA field 14)</summary>
     public double ImuPitch { get; set; }
 
@@ -66,35 +89,56 @@ public class GpsData
     /// </summary>
     public bool HasDualHeading { get; set; }
 
-    private bool? _rollValidOverride;
-
-    /// <summary>
-    /// True when valid roll correction is present on this fix (from the NMEA sentence's
-    /// roll/baseline/INS block, or a fresh external/steer-module IMU PGN 211/253).
-    /// </summary>
-    public bool RollValid
-    {
-        get => _rollValidOverride ?? (ImuValid || HasDualHeading);
-        set => _rollValidOverride = value;
-    }
-
     /// <summary>Sentence this fix came from (#157), shown in the GPS detail card.</summary>
     public GpsSentenceType SentenceType { get; set; }
-
-    /// <summary>
-    /// UTC time of day in milliseconds (0 to 86,399,999), or -1 if not available.
-    /// </summary>
-    public int UtcTimeOfDayMs { get; set; } = -1;
-
-    /// <summary>
-    /// UTC timestamp in epoch milliseconds.
-    /// </summary>
-    public long UtcEpochMs { get; set; }
 
     /// <summary>
     /// Timestamp when data was received
     /// </summary>
     public DateTime Timestamp { get; set; } = DateTime.Now;
+
+    /// <summary>
+    /// The instant this fix stands for on the <see cref="Timing.MotionClock"/>, when the
+    /// source knows it; 0 = when the GPS cycle gets it. The simulator's time-lapse sets it:
+    /// its fixes are a tenth of a second of driving apart but reach the cycle together.
+    /// Fork only.
+    /// </summary>
+    public long MotionTimestamp { get; set; }
+
+    /// <summary>
+    /// The receiver's own time of day on the position sentence this fix came from, in 1/100 s;
+    /// under 0 = none (the simulator, a sentence with no time). The pose estimator takes the time
+    /// between two fixes from it: two fixes that reach the app together (a Wi-Fi link) are still a
+    /// tenth of a second of driving apart. Fork only.
+    /// </summary>
+    public int FixTimeCentiseconds { get; set; } = -1;
+
+    /// <summary>
+    /// The app's simulator's front wheels, degrees (+ right), on its own fixes only; not a number otherwise. The
+    /// simulated tractor's wheels are not the steer module's: with the simulator on, the module (if one answers)
+    /// reads a parked tractor's wheels, and with none there is no wheel angle at all. The steering for the implement
+    /// takes this one in their place, as it takes the module's on a tractor. Fork only.
+    /// </summary>
+    public double SimulatorWheelDeg { get; set; } = double.NaN;
+
+    /// <summary>
+    /// Optional explicit UTC epoch timestamp in milliseconds for inter-fix timing (0 = fall back to <see cref="Timestamp"/>).
+    /// Used by passive implement steering estimator and replay tests.
+    /// </summary>
+    public long UtcEpochMs { get; set; }
+
+    /// <summary>UTC time of day in milliseconds (-1 = absent), used for midnight-rollover alignment.</summary>
+    public int UtcTimeOfDayMs { get; set; } = -1;
+
+    /// <summary>
+    /// True when the sentence carries a valid roll angle (defaults to <see cref="RollRead"/>, <see cref="ImuValid"/>, or <see cref="HasDualHeading"/> unless explicitly set).
+    /// </summary>
+    private bool? _rollValidOverride;
+    public bool RollValid
+    {
+        get => _rollValidOverride ?? (RollRead || ImuValid || HasDualHeading);
+        set => _rollValidOverride = value;
+    }
 
     /// <summary>
     /// Whether GPS data is currently valid (can be overridden by parser for quality filtering)

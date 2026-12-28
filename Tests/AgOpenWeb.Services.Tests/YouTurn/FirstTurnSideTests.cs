@@ -107,4 +107,38 @@ public class FirstTurnSideTests
         Assert.That(turn.TurnPath![^1].Easting, Is.EqualTo(40).Within(1.0), "onto pass 2, the field's side");
         Assert.That(turn.AltSign, Is.EqualTo(1));
     }
+
+    // Fork only. On pass 1 both sides have a whole pass in the work area, and the tie-break took the
+    // side further from the AB line, whatever the map: a tester's olive grove (4 Dec 2026, an 8 m
+    // front boom, U-turns switched on mid-job) turned from 1 onto 2, sprayed, with 0 still to do,
+    // and the same from 3 onto 4. With the map, the side whose next pass is still to do at this
+    // end wins the tie.
+    [TestCase(null, 40.0, TestName = "First_turn_without_a_map_takes_the_side_away_from_the_AB_line")]
+    [TestCase("pass 2", 24.0, TestName = "First_turn_goes_to_the_side_still_to_do_when_the_other_is_painted")]
+    [TestCase("pass 0", 40.0, TestName = "First_turn_goes_to_the_side_still_to_do_away_from_the_AB_line_too")]
+    [TestCase("both", 40.0, TestName = "First_turn_with_both_sides_painted_takes_the_side_away_from_the_AB_line")]
+    public void The_first_turn_from_a_pass_with_room_both_sides_goes_the_way_still_to_do(string? painted, double landsAt)
+    {
+        System.Func<double, double, bool>? covered = painted switch
+        {
+            "pass 2" => (e, n) => e >= 36 && e <= 44,
+            "pass 0" => (e, n) => e >= 20 && e <= 28,
+            "both" => (e, n) => (e >= 20 && e <= 28) || (e >= 36 && e <= 44),
+            _ => null,
+        };
+        var ctx = new YouTurnStateMachine.TickContext(
+            new Position { Easting = 32, Northing = -100, Heading = 0, Speed = 2.78 },
+            Track, Fence, TurnLine,
+            UTurnSkipRows: 0, IsSkipWorkedMode: false,
+            HeadlandCalculatedWidth: 10.0, HeadlandDistance: 10.0,
+            IsPointCovered: covered,
+            WorkHeadlandLine: Work);
+        var guidance = new GuidanceWorkingState { HowManyPathsAway = 1, IsHeadingSameWay = true };
+        var turn = new YouTurnWorkingState { IsEnabled = true };
+
+        _sm.Tick(ctx, guidance, turn);
+
+        Assert.That(turn.TurnPath, Is.Not.Null, "a turn is planned for the far end");
+        Assert.That(turn.TurnPath![^1].Easting, Is.EqualTo(landsAt).Within(1.0));
+    }
 }

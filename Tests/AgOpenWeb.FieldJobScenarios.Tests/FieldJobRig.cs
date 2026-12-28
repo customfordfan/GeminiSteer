@@ -92,6 +92,17 @@ public sealed class FieldJobRig : IAsyncDisposable
         Pipeline = (GpsPipelineService)sp.GetRequiredService<IGpsPipelineService>();
         Store = sp.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>();
         Config = sp.GetRequiredService<IConfigurationService>();
+        _planner = sp.GetService<TurnPlannerService>();
+    }
+
+    private readonly TurnPlannerService? _planner;
+
+    /// <summary>A fix of the job's time has come for the planner on the job's clock (<see cref="PlannerClock"/>):
+    /// the answers due are given and the table filled as far as a fix allows. On the GPS cycle's thread (the
+    /// harness's, the pipeline being synchronous), before the fix is sent.</summary>
+    public void PlannerNextFix()
+    {
+        if (_planner?.FixesToAnswer != null) _planner.NextFix();
     }
 
     public static async Task<FieldJobRig> StartAsync(string dataRoot)
@@ -184,6 +195,14 @@ public sealed class FieldJobRig : IAsyncDisposable
         // The built-in GPS simulator would fight the harness's own fixes: switch it off,
         // as a tractor with a real receiver has it.
         await hostLoop.InvokeAsync(() => vm.IsSimulatorEnabled = false);
+        // The implement's GPS and the steering for it, started as WebBackend.StartServices does.
+        await hostLoop.InvokeAsync(() =>
+        {
+            sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>().Start();
+            var implementSteer = sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementSteerService>();
+            implementSteer.Notice += vm.ReportFailure;
+            implementSteer.Start();
+        });
         // Each fix runs its GPS cycle inline (the test mode of the pipeline), so the steer
         // angle for a fix is known before the simulated tractor moves on.
         rig.Pipeline.SynchronousMode = true;
@@ -287,6 +306,10 @@ public sealed class FieldJobRig : IAsyncDisposable
         services.AddSingleton<YouTurnGuidanceService>();
         services.AddSingleton<YouTurnPathingService>();
         services.AddSingleton<YouTurnStateMachine>();
+        // As BackendServices: the search planner makes the U-turns unless the old method is turned on.
+        // On the job's clock, not the wall clock (PlannerClock).
+        if (AgOpenWeb.Models.FeatureSwitches.UTurnPlanner)
+            services.AddSingleton(sp => PlannerClock.Make(sp.GetRequiredService<ILogger<TurnPlannerService>>()));
         services.AddSingleton<IToolPositionService, ToolPositionService>();
         services.AddSingleton<IWorkedAreaService, WorkedAreaService>();
         services.AddSingleton<ICoverageMapService, CoverageMapService>();
@@ -298,7 +321,6 @@ public sealed class FieldJobRig : IAsyncDisposable
         services.AddSingleton<INtripProfileService, NtripProfileService>();
         services.AddSingleton<IConfigurationService, ConfigurationService>();
         services.AddSingleton<AgOpenWeb.Services.SettingRefusalReporter>(); // what the store refuses (#1098)
-        services.AddSingleton<IElevationLogService, ElevationLogService>();
         services.AddSingleton<AgOpenWeb.Models.Pipeline.IPipelineIntents, PipelineIntents>();
         services.AddSingleton<IGpsHeadingFusionService, GpsHeadingFusionService>();
         services.AddSingleton<IPositionEstimator, PositionEstimator>();
@@ -309,6 +331,15 @@ public sealed class FieldJobRig : IAsyncDisposable
         services.AddSingleton<ISteerMachineLoopService>(sp => sp.GetRequiredService<ManualSteerMachineLoop>());
         services.AddSingleton<AgOpenWeb.Services.Pipeline.ControlTick>();
         services.AddSingleton<AgOpenWeb.ViewModels.RenderPose>();
+        services.AddSingleton(sp => AgOpenWeb.RemoteWiring.BackendServices.FieldProgress(sp)); // the ground left to paint, the job's pace (fork only)
+        services.AddSingleton<AgOpenWeb.Services.Implement.ImplementGpsService>(); // the implement's GPS (fork only): its port opens only with its setting on
+        services.AddSingleton<AgOpenWeb.Services.Implement.ImplementSectionHeading>(); // where it puts the implement's sections
+        // Steering the tractor for the implement, off until a job switches it on. Without the learning's own thread it
+        // trains in the cycle, so a job gives the same result whatever the machine's load.
+        services.AddSingleton(sp => new AgOpenWeb.Services.Implement.ImplementSteerService(
+            sp.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
+            sp.GetRequiredService<IUiDispatcher>(), sp.GetRequiredService<IUiTimerFactory>(),
+            sp.GetRequiredService<IGpsPipelineService>(), sp.GetService<ILoggerFactory>()));
         services.AddSingleton<IGpsPipelineService, GpsPipelineService>();
         services.AddSingleton<IMapService, NullMapService>();
     }
@@ -394,19 +425,35 @@ public sealed class FieldJobRig : IAsyncDisposable
         AutoSteer.ProcessGpsDatagram(bytes, AgOpenWeb.Models.GPS.GpsSource.ModulePort);
     }
 
+    /// <summary>The GPS cycle steers for the implement (its switch on and nothing in the way).</summary>
+    public bool ImplementSteering => Services.GetRequiredService<AgOpenWeb.Services.Implement.ImplementSteerService>().View.Steering;
+
+    private long _implementMs;
+
+    /// <summary>One sentence of the GPS board on the implement, as it sends it to UDP 9990: given to the app's listener
+    /// at a tenth of a second after the last one, whatever the harness's pace (the listener takes at most 50 a second
+    /// of the clock, and a job runs faster than that). Nothing with Implement GPS off.</summary>
+    public void SendImplementSentence(string sentence)
+    {
+        _implementMs = Math.Max(_implementMs + 100, Environment.TickCount64);
+        Services.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>()
+            .Hear(System.Text.Encoding.ASCII.GetBytes(sentence), _implementMs);
+    }
+
     // The receiver's time on a sentence: 0.1 s on from the last one built. A position that is
     // not newer than the one before is faulty data, and the app says so (FixTimeSensor).
     private static int _sentenceTime = 12 * 360000;
-    private static string NextSentenceTime()
+    private static string NextSentenceTime() => TimeOfDay(System.Threading.Interlocked.Add(ref _sentenceTime, 10));
+    private static string TimeOfDay(int at)
     {
-        int cs = System.Threading.Interlocked.Add(ref _sentenceTime, 10) % (24 * 360000);
+        int cs = at % (24 * 360000);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture,
             $"{cs / 360000:00}{cs / 6000 % 60:00}{cs / 100 % 60:00}.{cs % 100:00}");
     }
 
     /// <summary>A $PAOGI (dual antenna) or $PANDA (single antenna + IMU) sentence for a fix.</summary>
     public static string Sentence(bool dual, bool imu, double lat, double lon, double headingDeg, double rollDeg,
-        double speedKmh, int fix = 4, double altitude = 300)
+        double speedKmh, int fix = 4, double altitude = 300, bool sameInstant = false)
     {
         var inv = CultureInfo.InvariantCulture;
         string Ll(double v, bool isLat)
@@ -417,7 +464,8 @@ public sealed class FieldJobRig : IAsyncDisposable
             return isLat ? deg.ToString("00", inv) + min.ToString("00.0000000", inv)
                          : deg.ToString("000", inv) + min.ToString("00.0000000", inv);
         }
-        string time = NextSentenceTime();
+        // a second receiver's sentence of the same instant (the implement's board) carries the same time of day
+        string time = sameInstant ? TimeOfDay(Volatile.Read(ref _sentenceTime)) : NextSentenceTime();
         double knots = speedKmh / 1.852;
         double h = ((headingDeg % 360) + 360) % 360;
         string body = dual
@@ -466,6 +514,8 @@ public sealed class FieldJobRig : IAsyncDisposable
             await ReadAsync(() => { Vm.SaveOpenFieldForExit(TimeSpan.FromSeconds(5)); return 0; });
         }
         catch { /* the run is over; a save fault was already logged */ }
+        Services.GetRequiredService<AgOpenWeb.Services.Implement.ImplementSteerService>().Stop();
+        Services.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>().Stop();
         try { await Server.StopAsync(); } catch { }
         if (Services is IDisposable d) { try { d.Dispose(); } catch { } }
         _hostLoop.Dispose();
@@ -583,4 +633,5 @@ internal sealed class CapturingLoggerProvider : ILoggerProvider
 internal sealed class NoNetworkInterfaces : ILocalNetworkInfoProvider
 {
     public IReadOnlyList<LocalNetworkAddress> GetIPv4Addresses() => Array.Empty<LocalNetworkAddress>();
+    public bool LoopbackOnly => true; // a real module on the LAN is not heard either
 }

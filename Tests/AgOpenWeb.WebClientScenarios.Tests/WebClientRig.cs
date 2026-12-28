@@ -146,6 +146,15 @@ public sealed class WebClientRig : IAsyncDisposable
             port: FreePort());
         await hostLoop.InvokeAsync(() =>
             RemoteServerWiring.Wire(server, vm, sp, configService, new NoImagery()));
+        // As WebBackend.StartServices: the implement's GPS and the steering for it look at their settings 5 times a
+        // second (Network IO's card and its steering switch, S3). Both stay off until a scenario switches them on.
+        await hostLoop.InvokeAsync(() =>
+        {
+            sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>().Start();
+            var implementSteer = sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementSteerService>();
+            implementSteer.Notice += vm.ReportFailure;
+            implementSteer.Start();
+        });
         // The tractor here is the internal simulator, and the harness reads what the steer module
         // is told. On the simulator that is "don't steer" unless the operator chose the bench
         // test, so the rig makes that choice: PGN 254 then says what it says on a receiver.
@@ -241,6 +250,8 @@ public sealed class WebClientRig : IAsyncDisposable
         services.AddSingleton<YouTurnGuidanceService>();
         services.AddSingleton<YouTurnPathingService>();
         services.AddSingleton<YouTurnStateMachine>();
+        // As BackendServices: the search planner makes the U-turns unless the old method is turned on.
+        if (AgOpenWeb.Models.FeatureSwitches.UTurnPlanner) services.AddSingleton<AgOpenWeb.Services.YouTurn.TurnPlannerService>();
         services.AddSingleton<IToolPositionService, ToolPositionService>();
         services.AddSingleton<IWorkedAreaService, WorkedAreaService>();
         services.AddSingleton<ICoverageMapService, CoverageMapService>();
@@ -252,13 +263,18 @@ public sealed class WebClientRig : IAsyncDisposable
         services.AddSingleton<INtripProfileService, NtripProfileService>();
         services.AddSingleton<IConfigurationService, ConfigurationService>();
         services.AddSingleton<AgOpenWeb.Services.SettingRefusalReporter>(); // what the store refuses (#1098)
-        services.AddSingleton<IElevationLogService, ElevationLogService>();
         services.AddSingleton<AgOpenWeb.Models.Pipeline.IPipelineIntents, PipelineIntents>();
         services.AddSingleton<IGpsHeadingFusionService, GpsHeadingFusionService>();
         services.AddSingleton<IPositionEstimator, PositionEstimator>();
         services.AddSingleton<ISteerMachineLoopService>(_ => new SteerMachineLoopService(frequencyHz: 100.0));
         services.AddSingleton<AgOpenWeb.Services.Pipeline.ControlTick>();
         services.AddSingleton<AgOpenWeb.ViewModels.RenderPose>();
+        services.AddSingleton(sp => AgOpenWeb.RemoteWiring.BackendServices.FieldProgress(sp)); // the ground left to paint, the job's pace (fork only)
+        services.AddSingleton<AgOpenWeb.Services.Implement.ImplementGpsService>(); // the implement's GPS (fork only): its port opens only with its setting on
+        services.AddSingleton(sp => new AgOpenWeb.Services.Implement.ImplementSteerService( // steering for the implement (fork only), as BackendServices
+            sp.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
+            sp.GetRequiredService<IUiDispatcher>(), sp.GetRequiredService<IUiTimerFactory>(),
+            sp.GetRequiredService<IGpsPipelineService>(), sp.GetService<ILoggerFactory>()));
         services.AddSingleton<IGpsPipelineService, GpsPipelineService>();
         services.AddSingleton<IMapService, NullMapService>();
     }
@@ -417,6 +433,7 @@ public sealed class WebClientRig : IAsyncDisposable
     private sealed class NoNetworkInterfaces : ILocalNetworkInfoProvider
     {
         public IReadOnlyList<LocalNetworkAddress> GetIPv4Addresses() => Array.Empty<LocalNetworkAddress>();
+        public bool LoopbackOnly => true; // a real module on the LAN is not heard either
     }
 
     private sealed class NoImagery : IBoundaryImageryCapture

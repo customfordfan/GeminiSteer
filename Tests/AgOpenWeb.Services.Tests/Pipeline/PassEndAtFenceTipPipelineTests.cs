@@ -26,11 +26,12 @@ namespace AgOpenWeb.Services.Tests.Pipeline;
 
 /// <summary>
 /// A pass that runs by the tip of a bay of a hard fence, nearer than the implement is wide, with
-/// field beyond it. The pass's line stays inside the fence, so the stretch outside the turn line
-/// was "driven through" (<see cref="PassEnds.Find"/>): the U-turn was planned at the far end of the
-/// field, and the implement's end was driven 0.8 m over the fence at the tip (a tester's field, a
-/// 3 m no-till drill, 27 Nov 2026: the tip 0.7 m from the pass, 60 m from one end of it and 500 m
-/// from the other). The pass now
+/// field beyond it (fork only). The pass's line stays inside the fence, so the stretch outside the
+/// turn line was "driven through" (<see cref="PassEnds.Find"/>): the U-turn was planned at the far
+/// end of the field, and the hard fence guard took AutoSteer off 2 s before the implement's end got
+/// to the fence. On a tester's field (Tapada da Casa, a 3 m no-till drill, 27 Nov 2026: the tip
+/// 0.7 m from the pass, 60 m from one end of it and 500 m from the other) every job with the drill
+/// ended there. The pass now
 /// ends where the rig does not fit (<see cref="PassEnds.RigFits"/>), and the U-turn is made before
 /// the tip, as on the passes beside it that the bay cuts.
 /// </summary>
@@ -120,14 +121,17 @@ public class PassEndAtFenceTipPipelineTests
 
     // A hard field from x -60 to 40 and y -150 to 150, with a bay from the east side whose tip is
     // at tipEasting at y 0 (TipClear m east of pass 0); U-turns on, turning west, AutoSteer on pass 0
-    // going north.
-    private void Open(bool hard, double tipEasting = PassEasting + TipClear)
+    // going north. With westTooth, a tooth of the west fence comes in to that easting from y 3 to 7,
+    // beside the bend round the tip and clear of the U-turn before it.
+    private void Open(bool hard, double tipEasting = PassEasting + TipClear, double westTooth = double.NaN)
     {
         var fence = new List<Vec3>
         {
             new(-60, -150, 0), new(40, -150, 0), new(40, -40, 0), new(tipEasting, 0, 0),
             new(40, 40, 0), new(40, 150, 0), new(-60, 150, 0),
         };
+        if (!double.IsNaN(westTooth))
+            fence.AddRange(new Vec3[] { new(-60, 7, 0), new(westTooth, 7, 0), new(westTooth, 3, 0), new(-60, 3, 0) });
         _pipeline.SetHasActiveField(true);
         _pipeline.SetBoundary(new Boundary
         {
@@ -182,10 +186,49 @@ public class PassEndAtFenceTipPipelineTests
         return (null, n, false);
     }
 
+    // With the fork's Go around switched off (Fork Extras), nothing goes round the tip: the pass
+    // ends there (GoAroundPasses goes round such a tip, below).
     [Test]
     public void The_U_turn_is_made_before_the_tip_of_a_hard_fence_the_implement_does_not_fit_past()
     {
+        ConfigurationStore.Instance.ForkExtras.Off = ForkExtra.Obstacles;
         Open(hard: true);
+        var (off, northing, started) = DrivePass();
+
+        Assert.That(off, Is.Null, $"AutoSteer went off at y {northing:F1}: {off?.DisengageReason}");
+        Assert.That(started, Is.True, $"a U-turn started (the tractor got to y {northing:F1})");
+        Assert.That(northing, Is.LessThan(-FromBoundary), "before the tip of the bay, not at the far end of the field");
+    }
+
+    // With Go around on (the fork's default), the pass goes round the tip as round a tree
+    // (FenceCorners, GoAroundPasses), into the field, with the implement half its width and the
+    // margin off the fence, and the U-turn is made at the north end: the turn at the tip left the
+    // rest of the pass to do (a tester's field, Eucaliptal, 3 Dec 2026: 150 m past a spike 0.9 m
+    // over the pass).
+    [Test]
+    public void The_pass_goes_round_the_tip_and_the_U_turn_is_made_at_the_far_end()
+    {
+        Open(hard: true);
+        double westmost = double.MaxValue;
+        _results.Clear();
+        var (off, northing, started) = DrivePass();
+        foreach (var r in _results)
+            if (Math.Abs(r.Northing) < 2) westmost = Math.Min(westmost, r.Easting);
+
+        Assert.That(off, Is.Null, $"AutoSteer went off at y {northing:F1}: {off?.DisengageReason}");
+        Assert.That(started, Is.True, $"a U-turn started (the tractor got to y {northing:F1})");
+        Assert.That(northing, Is.GreaterThan(100), "at the north end of the field, past the tip");
+        // The line keeps the Go around keep-out (half the implement and the 1 m margin, 2.5 m) off
+        // the tip at x 2.2; the tractor cuts the bend a little, and the implement's east end passes
+        // the tip with room to spare.
+        Assert.That(westmost + Reach, Is.LessThan(PassEasting + TipClear - 0.3), "the implement went round the tip, to the west");
+    }
+
+    // With no room round the tip (a tooth of the west fence beside it), the pass ends before it, as before.
+    [Test]
+    public void With_no_room_round_the_tip_the_U_turn_is_made_before_it()
+    {
+        Open(hard: true, westTooth: PassEasting - 1.5);
         var (off, northing, started) = DrivePass();
 
         Assert.That(off, Is.Null, $"AutoSteer went off at y {northing:F1}: {off?.DisengageReason}");
@@ -208,8 +251,9 @@ public class PassEndAtFenceTipPipelineTests
 
     // The implement offset 1.5 m left, away from the tip, which is 2 m right of the tractor's line:
     // on that side only the tractor's wheels reach out (0.95 m), so the pass is driven past the tip
-    // with the wheels 1.05 m clear of it. Taken as 3 m either side (the offset added to both
-    // sides), the pass ended before the tip, as for the 0.7 m one.
+    // with the wheels 1.05 m clear of it. Taken as 2.5 m either side (the offset added to both
+    // sides, to half the implement less the guard's 0.5 m), the pass ended before the tip, as for
+    // the 0.7 m one.
     [Test]
     public void An_implement_offset_away_from_the_tip_is_driven_past_it_when_the_wheels_clear_it()
     {
@@ -222,4 +266,30 @@ public class PassEndAtFenceTipPipelineTests
         Assert.That(started, Is.True, $"a U-turn started (the tractor got to y {northing:F1})");
         Assert.That(northing, Is.GreaterThan(100), "at the north end of the field, past the tip");
     }
+
+    // The other side: the implement offset 1.5 m right, towards a tip 0.7 m right of its own line,
+    // and U-turns off, so nothing ends the pass before it. The implement's right end (1.5 m from
+    // its line) would be 0.8 m over the fence: the hard fence guard takes AutoSteer off before the
+    // tip, its ends placed about the implement's own centre (the offset across from the tool's
+    // point), not the tool's point. Go around switched off, so the pass is not bent round the tip.
+    [Test]
+    public void An_implement_offset_towards_a_tip_it_does_not_clear_is_stopped_before_it()
+    {
+        ConfigurationStore.Instance.ForkExtras.Off = ForkExtra.Obstacles;
+        ConfigurationStore.Instance.Tool.Offset = Reach;
+        double tractorLine = PassEasting - Reach; // the implement on pass 0, 1.5 m right of the tractor
+        Open(hard: true, tipEasting: PassEasting + TipClear);
+        _pipeline.SetYouTurnEnabled(false);
+        var (off, northing, started) = DrivePass(tractorLine);
+
+        Assert.That(started, Is.False, "no U-turn");
+        Assert.That(off, Is.Not.Null, $"AutoSteer stayed on (the tractor got to y {northing:F1})");
+        Assert.That(off!.DisengageReason, Does.Contain("heading across the hard boundary"), "the hard fence guard");
+        // The guard looks 2 s (4.4 m) ahead from the implement, 1 m behind the pivot: the tractor
+        // stops about 3.5 m before the tip, where the right end would get 0.5 m over the bay's edge,
+        // not anywhere on the way there.
+        Assert.That(northing, Is.LessThan(0).And.GreaterThan(-StopBeforeTip), "just before the tip");
+    }
+
+    private const double StopBeforeTip = 8; // how far before the tip the guard may stop the tractor
 }

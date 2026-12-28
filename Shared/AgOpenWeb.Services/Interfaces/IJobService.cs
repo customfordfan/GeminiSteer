@@ -62,6 +62,14 @@ public interface IJobService
     IReadOnlyList<string> SuggestWorkTypes();
 
     /// <summary>
+    /// Give a job already started this work type (trimmed), and save its <c>job.json</c>: the open job's in memory too,
+    /// so its next save keeps it. A job started with none, or with the wrong one, could not get another (a tester,
+    /// 16 Dec 2026). The job's name and folder stay as they are. False when the field, the job or the type (empty) is
+    /// not there, or the job is a newer build's (never written). Fork only.
+    /// </summary>
+    bool SetWorkType(string fieldName, string taskName, string workType);
+
+    /// <summary>
     /// Resume an existing job. Per Decision #3, this flips
     /// <see cref="Job.Status"/> back to <see cref="JobStatus.InProgress"/>,
     /// clears <see cref="Job.EndedAt"/>, bumps <see cref="Job.LastOpenedAt"/>,

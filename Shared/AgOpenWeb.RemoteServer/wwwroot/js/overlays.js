@@ -31,6 +31,37 @@ function renderTool() {
     heading: lerpAngle(pt.heading, qt.heading, f),
   };
 }
+// The implement as drawn (fork only): where its own GPS puts it. The model's implement follows the tractor's pin and
+// never slides; with the implement's GPS heard, RTK fixed and paired with the tractor (the Tick's `implementPose`,
+// ready 1, under 2 s old) the picture, its hitch line and, when the sections follow that GPS, the section strip are
+// drawn at its real working centre and heading, which the Tick gives against the model's. Everything else keeps the
+// model's (renderTool): the guidance, the recorded points, the guards. When the GPS comes or goes the drawing eases
+// between the two over IMPL_SHOWN_EASE_S instead of jumping a few centimetres at once. A tool that is not trailing has
+// no real pose, so it is drawn as before.
+const IMPL_SHOWN_EASE_S = 0.4;
+let implShownBlend = 0, implShownAt = 0, implShownLast = null; // the last real pose, which the drawing eases away from
+function implShownStep(want, nowMs) {
+  const dt = implShownAt ? Math.max(0, Math.min(1, (nowMs - implShownAt) / 1000)) : 0;
+  implShownAt = nowMs;
+  implShownBlend = want ? Math.min(1, implShownBlend + dt / IMPL_SHOWN_EASE_S) : Math.max(0, implShownBlend - dt / IMPL_SHOWN_EASE_S);
+  return implShownBlend;
+}
+// The model's tool pose t moved k (0 to 1) of the way to the real one the Tick's pose ip gives.
+function implRealPose(t, ip, k) {
+  const hs = Math.sin(t.heading), hc = Math.cos(t.heading);
+  return { e: t.e + (hc * ip.across + hs * ip.along) * k, n: t.n + (-hs * ip.across + hc * ip.along) * k,
+           heading: t.heading + ip.headingDiff * k * Math.PI / 180 };
+}
+function renderToolShown() {
+  const t = renderTool();
+  if (!t) return t;
+  const ip = tick && tick.implementPose;
+  const want = !!(ip && ip.ready === 1 && ip.age < 2 && (t.e || t.n) && Number.isFinite(ip.across) && Number.isFinite(ip.along)
+    && Number.isFinite(ip.headingDiff));
+  if (want) implShownLast = { across: ip.across, along: ip.along, headingDiff: ip.headingDiff };
+  const k = implShownStep(want, performance.now());
+  return k > 0 && implShownLast ? implRealPose(t, implShownLast, k) : t;
+}
 // Pure Pursuit goal point (#95), interpolated on the same playback timeline as the pose so
 // it slides with the vehicle instead of stepping at the Tick rate. Hidden as soon as the
 // newest Tick has no goal (track deselected / contour).
@@ -106,31 +137,26 @@ function xteText(xte) {
 // Lightbar readout text → DOM overlay (the LED strip itself is drawn by lightbarSk).
 // Updated every frame from the latest tick; hidden when guidance is off.
 const lbEl = document.getElementById('lb');
-const lbRowEl = document.getElementById('lb-row');
-const mkSpan = (cls, parent) => { const s = document.createElement('span'); s.className = cls; parent.appendChild(s); return s; };
-// Row 1 (Tractor): label, arrow, distance, rolling average.
-const lbTrLbl = mkSpan('lb-tr-lbl', lbEl);
-const lbTrArr = mkSpan('lb-tr-arr', lbEl);
-const lbTrVal = mkSpan('lb-tr-val', lbEl);
-const lbTrAvg = mkSpan('lb-tr-avg', lbEl);
-// Row 2 (Implement): shown while passive implement steering is enabled.
-const lbImLbl = mkSpan('lb-im-lbl lb-hide', lbEl);
-const lbImLblTxt = mkSpan('lb-lbl-in', lbImLbl);
-const lbImArr = mkSpan('lb-im-arr lb-hide', lbEl);
-const lbImVal = mkSpan('lb-im-val lb-hide', lbEl);
-const lbImAvg = mkSpan('lb-im-avg lb-hide', lbEl);
-// Widest Row 1 readout ("Tractor ▶ 888 in avg 88.8 in"), so the chevrons keep their place (#479).
-const lbProbe = document.createElement('div');
+// Arrow + text as two spans, so the arrow can take the colour of the lit cells.
+const lbCore = lbEl.appendChild(document.createElement('span'));
+lbCore.className = 'lb-core';
+const lbArrow = lbCore.appendChild(document.createElement('span'));
+const lbText = lbCore.appendChild(document.createElement('span'));
+// Light bar style: AgOpenGPS's small yellow figure, a slow average of the error that shows
+// while it stays under 15 cm, labelled "avg" (T, 10 Dec 2026: it read as a second distance).
+// Beside the distance, not under it: the pass HUD is there.
+const lbAvg = lbCore.appendChild(document.createElement('span'));
+lbAvg.className = 'lb-avg';
+// The widest readout (three digits and the average), so the cells keep their place (#479).
+const lbProbe = lbEl.appendChild(document.createElement('div'));
 lbProbe.className = 'lb-probe';
-lbEl.appendChild(lbProbe);
-const lbProbeLbl = mkSpan('lb-tr-lbl', lbProbe);
-const lbProbeArr = mkSpan('lb-tr-arr', lbProbe);
-const lbProbeVal = mkSpan('lb-tr-val', lbProbe);
-const lbProbeAvg = mkSpan('lb-tr-avg', lbProbe);
+const lbProbeCore = lbProbe.appendChild(document.createElement('span'));
+const lbProbeAvg = lbProbe.appendChild(document.createElement('span'));
+lbProbeAvg.className = 'lb-avg';
 let lbProbeKey = '', lbProbeHalfW = 0;
-let lbAvgTick = null, lbAvgM = null, lbImplAvgM = null;
-let lbHalfW = 0; // from the centre to Row 1's right end (average included), for the chevrons
-let lbCy = 70, steerCy = 84; // screen y of Row 1's and the steer bar slot's centres
+let lbAvgTick = null, lbAvgM = 0.15;
+let lbHalfW = 0; // from the centre to the readout's right end (average included), for the cells
+let lbCy = 70, steerCy = 84; // screen y of the readout row's and the steer bar slot's centres
 let lbSteerH = -1;
 const lbSteer = document.getElementById('lb-steer');
 const LB_TRAM_W = 38; // a tram dot and its gap from the readout, at HUD scale 1
@@ -145,63 +171,100 @@ function updateLightbarText() {
   // The steer bar is drawn into #lb-steer's slot under the readout; open it only for that style.
   const steerH = shown && cfg.steerBarEnabled ? Math.round(24 * hudScale) : 0;
   if (steerH !== lbSteerH) { lbSteerH = steerH; lbSteer.style.height = steerH + 'px'; }
-  if (!shown) { lbEl.style.display = 'none'; lbAvgTick = null; lbAvgM = null; lbImplAvgM = null; return; }
-  const tractorXte = tick.hasImplXte ? tick.tractorXte : (tick.crossTrackError || 0);
-  const ims = statusBar && statusBar.implementSteer;
-  const showImpl = !!(tick.hasImplXte || (ims && ims.enabled));
-  const hasImplVal = !!(tick.hasImplXte || (ims && ims.enabled && ims.estimatorValid));
-  const implXte = tick.hasImplXte ? tick.implXte : (ims ? ims.workingPointErrorM : 0);
-  // Once per tick (AgOpenGPS: once per GPS fix), not per frame.
-  if (tick !== lbAvgTick) {
-    lbAvgTick = tick;
-    const absTr = Math.abs(tractorXte);
-    lbAvgM = lbAvgM == null ? absTr : lbAvgM * 0.98 + absTr * 0.02;
-    if (hasImplVal) {
-      const absIm = Math.abs(implXte);
-      lbImplAvgM = lbImplAvgM == null ? absIm : lbImplAvgM * 0.98 + absIm * 0.02;
-    } else {
-      lbImplAvgM = null;
-    }
+  updateImplementLine(shown);
+  if (!shown) { lbEl.style.display = 'none'; lbAvgTick = null; lbAvgM = 0.15; return; }
+  // The distance shown: the tick's, or the XTE display filter's 0 for a small one that has not lasted (js/xte-filter.js).
+  // The yellow average below keeps the real distance.
+  const real = tick.crossTrackError || 0, xte = XteFilter.shown(tick);
+  const onLine = Math.abs(xte) < 0.05;
+  lbArrow.textContent = (onLine ? '●' : xte > 0 ? '◀' : '▶') + ' '; // arrow = steer direction
+  lbArrow.style.color = !onLine && xte > 0 ? LB_LEFT : LB_RIGHT;
+  lbText.textContent = fmtUnit(Math.abs(xte) * 100, 'cm', 0);
+  // Steering for the implement the tractor is off the line on purpose, so its average is always shown, not held to
+  // 15 cm (T, 11 Dec 2026), beside the implement's; otherwise AgOpenGPS's way.
+  const both = lbImpl.style.display === 'block';
+  if (cfg.steerBarEnabled && !both) lbAvg.style.display = 'none';
+  else {
+    // Once per tick (AgOpenGPS: once per GPS fix), not per frame.
+    if (tick !== lbAvgTick) { lbAvgTick = tick; lbAvgM = lbAvgM * 0.98 + Math.abs(real) * 0.02; if (!both) lbAvgM = Math.min(lbAvgM, 0.15); }
+    lbAvg.textContent = tr('avg {d}', { d: fmtUnit(lbAvgM * 100, 'cm', 1) });
+    lbAvg.style.display = both || lbAvgM < 0.15 ? 'inline' : 'none';
   }
-  const trOnLine = Math.abs(tractorXte) < 0.05;
-  lbTrLbl.textContent = tr('Tractor');
-  lbTrArr.textContent = trOnLine ? '●' : tractorXte > 0 ? '◀' : '▶';
-  lbTrArr.style.color = !trOnLine && tractorXte > 0 ? LB_LEFT : LB_RIGHT;
-  lbTrVal.textContent = fmtUnit(Math.abs(tractorXte) * 100, 'cm', 0);
-  const showAvg = !cfg.steerBarEnabled;
-  lbTrAvg.classList.toggle('lb-hide', !showAvg);
-  if (showAvg) lbTrAvg.textContent = tr('avg') + ' ' + fmtUnit(lbAvgM * 100, 'cm', 1);
-  for (const el of [lbImLbl, lbImArr, lbImVal]) el.classList.toggle('lb-hide', !showImpl);
-  lbImAvg.classList.toggle('lb-hide', !showImpl || !showAvg || lbImplAvgM == null);
-  if (showImpl) {
-    lbImLblTxt.textContent = tr('Implement');
-    if (hasImplVal) {
-      const imOnLine = Math.abs(implXte) < 0.05;
-      lbImArr.textContent = imOnLine ? '●' : implXte > 0 ? '◀' : '▶';
-      lbImVal.textContent = fmtUnit(Math.abs(implXte) * 100, 'cm', 0);
-      if (showAvg && lbImplAvgM != null) lbImAvg.textContent = tr('avg') + ' ' + fmtUnit(lbImplAvgM * 100, 'cm', 1);
-    } else {
-      lbImArr.textContent = '';
-      lbImVal.textContent = '—';
-      lbImAvg.textContent = '';
-    }
-  }
-  lbEl.style.display = 'inline-grid';
-  // Screen pixels (the canvas isn't zoomed): Row 1's reach and vertical centre, for the light bar's
-  // chevrons. Because .lb-im-lbl has width 0, lbEl's width is strictly Row 1's width.
-  const key = hudK + unitLabel('cm') + tr('Tractor') + tr('avg');
+  lbEl.style.display = 'block';
+  alignImplementRow(both);
+  // Screen pixels (the canvas isn't zoomed): the readout's reach and its row's centre, for
+  // the light bar's cells; the steer bar's slot centre. The reach is the widest readout's, not
+  // this one's, so the cells don't jump as the digits or the average come and go; only a
+  // distance past three digits pushes them out.
+  const key = hudK + unitLabel('cm');
   if (key !== lbProbeKey) {
     lbProbeKey = key;
-    lbProbeLbl.textContent = tr('Tractor');
-    lbProbeArr.textContent = '▶';
-    lbProbeVal.textContent = fmtUnit(888, 'cm', 0);
-    lbProbeAvg.textContent = tr('avg') + ' ' + fmtUnit(88.8, 'cm', 1);
-    lbProbeHalfW = zoomRect(lbProbe).width / 2;
+    lbProbeCore.textContent = '▶ ' + fmtUnit(888, 'cm', 0);
+    lbProbeAvg.textContent = tr('avg {d}', { d: fmtUnit(14.9, 'cm', 1) });
+    lbProbeHalfW = zoomRect(lbProbeCore).width / 2 + 10 * hudK + zoomRect(lbProbeAvg).width;
   }
-  lbHalfW = Math.max(lbProbeHalfW, zoomRect(lbEl).width / 2);
-  const trRect = zoomRect(lbTrVal);
-  lbCy = trRect.top + trRect.height / 2;
+  const liveHalfW = zoomRect(lbCore).width / 2 + Math.max(lbAvg.style.display === 'none' ? 0 : 10 * hudK + zoomRect(lbAvg).width,
+    lbWho.style.display === 'inline' ? 10 * hudK + zoomRect(lbWho).width : 0);   // "Tractor" on the left (fork only)
+  lbHalfW = Math.max(lbProbeHalfW, liveHalfW);
+  const row = zoomRect(lbEl);
+  lbCy = row.top + row.height / 2;
   if (steerH) { const st = zoomRect(lbSteer); steerCy = st.top + st.height / 2; }
+}
+
+// Steering the tractor for the implement (fork only): two distances from the line, so each says whose it is. The big
+// readout above stays the tractor's (its arrow the way to steer, as ever) and gets a small "Tractor" beside it; under
+// it, in the cyan of the implement's predicted path, the implement's own distance from the line ("Implement: ◀ 3 cm",
+// its arrow as the readout's), from the Status frame. Shown with the guidance bar, while the option is on and the implement's place
+// against the line is known; otherwise neither, and the readout is as before.
+const lbImpl = document.getElementById('lb-impl');
+// The implement's line: its distance, and its average beside it in the tractor's average's yellow, hanging off the right
+// so the distance stays centred (T, 11 Dec 2026). The host averages every GPS fix on a line (not in a U-turn).
+const lbImplCore = lbImpl.appendChild(document.createElement('span'));
+lbImplCore.className = 'lb-core';
+const lbImplWho = lbImplCore.appendChild(document.createElement('span'));
+lbImplWho.className = 'lb-who';
+const lbImplText = lbImplCore.appendChild(document.createElement('span'));
+const lbImplAvg = lbImplCore.appendChild(document.createElement('span'));
+lbImplAvg.className = 'lb-avg';
+const lbWho = lbCore.insertBefore(document.createElement('span'), lbArrow);
+lbWho.className = 'lb-who';
+function implementOffLine() {
+  const st = statusBar && statusBar.implementSteer;
+  return st && st.on && !st.whyNot && Number.isFinite(st.measured) ? st.measured : null;
+}
+function updateImplementLine(shown) {
+  const m = shown ? implementOffLine() : null;
+  if (m === null) {
+    if (lbImpl.style.display !== 'none') { lbImpl.style.display = 'none'; lbWho.style.display = 'none'; lbText.style.color = ''; lbText.style.fontWeight = ''; lbText.style.fontSize = lbArrow.style.fontSize = ''; }
+    return;
+  }
+  lbWho.textContent = tr('Tractor');
+  lbWho.style.display = 'inline';
+  // The tractor's line one size, its label's (T, 10 Dec 2026), a little over the implement's line; its distance in the
+  // label's green and weight, the average yellow as it was.
+  lbText.style.color = '#2ECC71'; lbText.style.fontWeight = '700';
+  lbText.style.fontSize = lbArrow.style.fontSize = 'calc(17px * var(--hud-s))';
+  // As short as the tractor's readout (T, 10 Dec 2026: no "right of the line"): its arrow the same way, the way to steer.
+  const cm = Math.abs(m) * 100, arrow = cm < 0.5 ? '●' : m > 0 ? '◀' : '▶';
+  lbImplWho.textContent = tr('Implement');
+  lbImplText.textContent = arrow + ' ' + fmtUnit(cm, 'cm', 0);
+  const avg = statusBar.implementSteer.average;
+  if (Number.isFinite(avg)) {
+    lbImplAvg.textContent = tr('avg {d}', { d: fmtUnit(avg * 100, 'cm', 1) });
+    lbImplAvg.style.display = 'inline';
+  } else lbImplAvg.style.display = 'none';
+  lbImpl.style.display = 'block';
+}
+
+// The two rows as a table (T, 11 Dec 2026): the names right-aligned on one edge, the arrows and distances starting on one
+// edge, the averages on one edge. Each row's distance is a box as wide as the wider of the two, centred, so its left edge
+// is the same; the name hangs off its left and the average off its right.
+function alignImplementRow(both) {
+  if (!both) { if (lbCore.style.minWidth) lbCore.style.minWidth = lbImplCore.style.minWidth = lbCore.style.textAlign = ''; return; }
+  lbCore.style.minWidth = lbImplCore.style.minWidth = '';
+  const w = Math.max(lbCore.offsetWidth, lbImplCore.offsetWidth);
+  lbCore.style.minWidth = lbImplCore.style.minWidth = w + 'px';
+  lbCore.style.textAlign = 'left';
 }
 
 // Tram lights (#451): AgOpenGPS's two dots, left and right of the light bar. The host sends
@@ -213,22 +276,15 @@ tramL.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagati
 tramR.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); transport.send('tram.manualRight'); });
 function updateTramLights() {
   const b = tick && tick.tools ? tick.tools.tramLights | 0 : 0;
-  const show = (b & 16) !== 0;
-  tramLightsEl.classList.toggle('show', show);
+  tramLightsEl.classList.toggle('show', (b & 16) !== 0);
   tramR.classList.toggle('on', (b & 1) !== 0);
   tramL.classList.toggle('on', (b & 2) !== 0);
   tramR.classList.toggle('manual', (b & 4) !== 0);
   tramL.classList.toggle('manual', (b & 8) !== 0);
   // Light bar style: the dots sit between the readout and the cells (lightbarSk leaves room).
-  const w = show && document.body.classList.contains('lightbar')
+  const w = (b & 16) && document.body.classList.contains('lightbar')
     ? Math.round(2 * (lbHalfW + LB_TRAM_W * hudK) / uiZoom) + 'px' : '';
   if (tramLightsEl.style.width !== w) tramLightsEl.style.width = w;
-  if (show && lbRowEl) {
-    const topPx = Math.round((lbCy - zoomRect(lbRowEl).top) / uiZoom) + 'px';
-    if (tramLightsEl.style.top !== topPx) tramLightsEl.style.top = topPx;
-  } else if (tramLightsEl.style.top) {
-    tramLightsEl.style.top = '';
-  }
 }
 
 // Pass HUD → DOM overlay under the lightbar readout, as AgOpenGPS's DrawTrackInfo: shown
@@ -238,6 +294,8 @@ function updateTramLights() {
 // A→B), pass −1 is "1L". The side is fixed in the field, whichever way you drive. A nudge
 // follows, with its side as the nudge window shows it: "<12 cm" left, "12 cm>" right.
 const passHud = document.getElementById('pass-hud');
+const passHudLbl = document.getElementById('pass-hud-lbl');
+const passHudTram = document.getElementById('pass-hud-tram'); // the pass shown is a tram pass (fork only)
 function updatePassHud() {
   // No passes on a contour (#110).
   if (!tick || !tick.guidanceActive || !tick.op || tick.op.contour) { passHud.style.display = 'none'; return; }
@@ -246,7 +304,10 @@ function updatePassHud() {
   const nudge = Math.round(Math.abs(nudgeM) * (isMetric() ? 100 : 39.3701));
   const nudgeText = nudge === 0 ? '' : nudgeM < 0 ? ` <${nudge} ${unitLabel('cm')}` : ` ${nudge} ${unitLabel('cm')}>`;
   const label = (tick.lineLabel || (pass >= 0 ? `${pass + 1}R` : `${-pass}L`)) + nudgeText;
-  if (passHud.textContent !== label) passHud.textContent = label;
+  if (passHudLbl.textContent !== label) passHudLbl.textContent = label;
+  // Tool > Tram > Highlight tram passes (fork only): the host says when the pass shown is one of them.
+  const tram = !!(scene && scene.onTramPass);
+  if (passHudTram.hidden === tram) passHudTram.hidden = !tram;
   passHud.style.display = 'block';
 }
 
@@ -265,47 +326,6 @@ function updateHeadlandHud() {
   hlHud.textContent = isMetric() ? fmtUnit(d, 'm', 1) : fmtUnit(d, 'm', 0);
   hlHud.classList.toggle('warn', !!(tick && tick.headlandWarn));
   hlHud.style.display = 'block';
-}
-
-// Passive Implement Steering live HUD pill (Phase 8): shows working-point XTE, hitch joint
-// angle(s), steering efficiency η, borrowed-roll accuracy warning, and explicit safety stops.
-const implSteerHud = document.getElementById('implsteer-hud');
-function updateImplementSteerHud() {
-  const ims = statusBar && statusBar.implementSteer;
-  const creating = document.body.classList.contains('maptap');
-  if (!ims || !ims.enabled || creating) { implSteerHud.style.display = 'none'; return; }
-
-  const engaged = !!(tick && tick.op && tick.op.autoSteer);
-  const hasFault = !engaged && !!ims.disengageReason;
-  const unhealthy = engaged && !ims.estimatorValid;
-  if (!hasFault && ims.estimatorValid && !ims.borrowedRollWarning) {
-    implSteerHud.style.display = 'none';
-    return;
-  }
-  let text;
-  if (hasFault) {
-    text = '⚠ ' + ims.disengageReason;
-  } else if (!ims.estimatorValid) {
-    const jointed = ims.linkageType === 2 || ims.linkageType === 3;
-    text = jointed && ims.receiverSource === 0
-      ? tr('IMPL STEER: Implement GPS receiver required')
-      : tr('IMPL STEER: Waiting for RTK + Roll');
-  } else {
-    const wp = xteText(ims.workingPointErrorM);
-    const jointed = ims.linkageType === 2 || ims.linkageType === 3;
-    const jointPart = !jointed ? ''
-      : ims.linkageType === 3
-        ? ` · J ${ims.hitchJointAngleDeg.toFixed(1)}°/${ims.secondHitchJointAngleDeg.toFixed(1)}°`
-        : ` · J ${ims.hitchJointAngleDeg.toFixed(1)}°`;
-    const etaPart = ` · η ${Math.round(ims.steeringEta * 100)}%`;
-    const rollWarn = ims.borrowedRollWarning ? (' · ' + tr('Borrowed Roll ⚠')) : '';
-    text = `IMPL ${wp}${jointPart}${etaPart}${rollWarn}`;
-  }
-
-  if (implSteerHud.textContent !== text) implSteerHud.textContent = text;
-  implSteerHud.classList.toggle('fault', hasFault || unhealthy);
-  implSteerHud.classList.toggle('warn', !hasFault && !unhealthy && !!ims.borrowedRollWarning);
-  implSteerHud.style.display = 'block';
 }
 
 // Contour: the line ahead can't be driven as a lap, so the operator should take over before
@@ -348,9 +368,12 @@ const SB = {
   gcLat: document.getElementById('gc-lat'), gcLon: document.getElementById('gc-lon'),
   gcElev: document.getElementById('gc-elev'), gcSats: document.getElementById('gc-sats'),
   gcHdop: document.getElementById('gc-hdop'), gcFix: document.getElementById('gc-fix'),
-  gcAge: document.getElementById('gc-age'), gcHdg: document.getElementById('gc-hdg'),
+  gcAge: document.getElementById('gc-age'), gcBase: document.getElementById('gc-base'), gcHdg: document.getElementById('gc-hdg'),
   gcRoll: document.getElementById('gc-roll'), gcFps: document.getElementById('gc-fps'),
   gcSentence: document.getElementById('gc-sentence'),
+  // Implement-GPS card (fork only): the implement receiver's own, beside the tractor's.
+  implBtn: document.getElementById('sb-implbtn'), implDot: document.getElementById('sb-impldot'),
+  implCard: document.getElementById('sb-implcard'),
   // Dev diagnostics line (marker-gated by .show_dev_overlay).
   diagRow: document.getElementById('sb-diag'),
   sbdFps: document.getElementById('sbd-fps'), sbdLink: document.getElementById('sbd-link'),
@@ -378,9 +401,51 @@ function moduleAggColor(s) {
 }
 // Area/rate formatting — matches MainViewModel.FormatArea / WorkRateDisplay.
 function fmtArea(m2) { return fmtUnit(m2 * 0.0001, 'ha'); }
-function fmtRate(haPerHr) { return haPerHr == null ? '—' : fmtUnit(haPerHr, 'ha', 1) + '/hr'; }
-// Work rate from speed (m/s) × tool width; null without a tool width (#398).
-function workRateHa(speedMs) { const tw = toolWidthM(); return tw > 0 ? speedMs * 3600 * tw / 10000 : null; }
+function fmtRate(haPerHr) { return haPerHr == null ? '—' : fmtUnit(haPerHr, 'ha', 1) + '/h'; }
+// The official app's Rate: the speed (m/s) times the whole implement; null without a tool width (#398).
+function officialRateHa() { const tw = toolWidthM(), v = lastTick ? lastTick.speed : 0; return tw > 0 ? v * 3600 * tw / 10000 : null; }
+// The Rate shown: the host's, the speed times the width of the sections that are on, so 0 with
+// every section off (MainViewModel.WorkRateHaPerHour; fork only). Switched off on the Fork Extras
+// page (js/fork-extras.js), the official app's.
+function workingRateHa() {
+  if (!extraOn(FX.RATE)) return officialRateHa();
+  const fd = statusBar && statusBar.fieldData; return fd ? fd.workRateHaPerHour : null;
+}
+// Workable area (m²) from the Scene the client already has: headland polygon if
+// present, else the outer boundary (shoelace) — matches WorkableAreaSqM.
+function shoelace(pts) {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) { const j = (i + 1) % pts.length; a += pts[i].e * pts[j].n - pts[j].e * pts[i].n; }
+  return Math.abs(a / 2);
+}
+function workableAreaSqM() {
+  if (scene && scene.headland && scene.headland.length >= 3) return shoelace(scene.headland);
+  if (scene && scene.boundaries && scene.boundaries.length && scene.boundaries[0].length >= 3)
+    return shoelace(scene.boundaries[0]);
+  return 0;
+}
+// Done and Left on the Stats page: the ground inside the field painted, and the share of the field
+// still to paint, as the host counts them on the coverage map (MainViewModel.FieldProgress; fork).
+// Before its first count, and with no boundary, the worked area against the workable area as before,
+// held to 0-100: that took every pass painted (headland passes, overlap, outside the fence) from the
+// headland's area and went below 0 ("Left -14%").
+function fieldStats() {
+  const fd = statusBar && statusBar.fieldData, worked = (statusBar && statusBar.workedAreaSqM) || 0;
+  if (!extraOn(FX.FIELD_LEFT)) { // switched off on the Fork Extras page: the official app's, the field less the area worked
+    const total = fd ? fd.boundaryAreaSqM : 0;
+    return { done: worked, leftPct: total > 0 ? Math.max(0, total - worked) * 100 / total : 100 };
+  }
+  if (fd && fd.boundaryAreaSqM > 0 && Number.isFinite(fd.unpaintedSqM) && Number.isFinite(fd.paintedInsideSqM))
+    return { done: fd.paintedInsideSqM, leftPct: Math.min(100, Math.max(0, fd.unpaintedSqM * 100 / fd.boundaryAreaSqM)) };
+  const workable = workableAreaSqM();
+  return { done: worked, leftPct: workable > 0 ? Math.min(100, Math.max(0, (workable - worked) * 100 / workable)) : 100 };
+}
+// Hours and minutes, h:mm, of a time in seconds; ∞ when not known.
+function fmtHoursMinutes(s) {
+  if (!Number.isFinite(s) || s < 0) return '∞';
+  const mins = Math.round(s / 60);
+  return Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0');
+}
 // Active track heading (deg, 0 = north) from its first two Scene points.
 function activeTrackHeadingDeg() {
   if (!scene || !tick || !tick.activeTrackName) return null;
@@ -399,14 +464,8 @@ function rotatingLineText() {
   }
   if (sbPage === 1) { // Stats
     if (!scene || !scene.hasField) return '—';
-    // Left: the field data card's Remaining, the field less its inner boundaries (AgOpenGPS
-    // CFieldData.WorkedAreaRemainPercentage; MainViewModel.RemainingPercent), never under 0. The
-    // headland's area was taken, while the worked area counts the headland passes too, so a
-    // tester's field read "Left -14%".
-    const fd = s.fieldData, total = fd ? fd.boundaryAreaSqM : 0, worked = s.workedAreaSqM || 0;
-    const leftPct = total > 0 ? Math.max(0, total - worked) * 100 / total : 100;
-    const haPerHr = workRateHa(lastTick ? lastTick.speed : 0);
-    return tr('Done {area}  Left {pct}%  Rate {rate}', { area: fmtArea(worked), pct: leftPct.toFixed(0), rate: fmtRate(haPerHr) });
+    const st = fieldStats();
+    return tr('Done {area}  Left {pct}%  Rate {rate}', { area: fmtArea(st.done), pct: st.leftPct.toFixed(0), rate: fmtRate(workingRateHa()) });
   }
   const name = tick && tick.activeTrackName; // AB-line page
   if (!name) return tr('No AB Line');
@@ -427,9 +486,13 @@ SB.bar.addEventListener('pointerdown', e => e.stopPropagation());
 // In the desktop launcher (Photino) the web view ignores the Fullscreen API: the button asks
 // the launcher over its message channel, which answers with the window's state (#498).
 const inLauncher = !!(window.external && typeof window.external.sendMessage === 'function');
+// In the Android app the app is full screen from the start, Android's bars hidden, and its web view
+// ignores the Fullscreen API: the button shows and hides Android's bars through the app
+// (window.agscreen, WebScreenBridge, from Android 11, where the app hides them).
+const inAndroidApp = !!(window.agscreen && typeof window.agscreen.showBars === 'function');
 document.addEventListener('click', function startFs() {
   document.removeEventListener('click', startFs, true);
-  if (inLauncher) return;
+  if (inLauncher || inAndroidApp) return;
   if (!(config && config.display && config.display.startFullscreen)) return;
   if (document.fullscreenElement || document.webkitFullscreenElement) return;
   const el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
@@ -443,6 +506,7 @@ if (fsBtn) {
   // exitFullscreen needs no activation, so that always worked first tap.
   fsBtn.addEventListener('click', () => {
     if (inLauncher) { window.external.sendMessage('fullscreen|toggle'); return; }
+    if (inAndroidApp) { window.agscreen.showBars(!window.agscreen.barsShown()); androidBarsIcon(); return; }
     if (fsEl()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
     const el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
     if (req) { try { const p = req.call(el); if (p && p.catch) p.catch(() => {}); } catch (_) {} }
@@ -465,6 +529,22 @@ if (fsBtn) {
     });
     window.external.sendMessage('fullscreen|state'); // Start Fullscreen may have opened it so
   }
+  // The Android app opens full screen. Its icons are drawn, four corners in to leave full screen and out to go back to
+  // it: Android's fonts have no 🗗, which showed as an empty box. While the bars show, the app keeps the page between
+  // them (MainActivity.BarsInsetsListener), so the page's own safe-area insets are none then (html.android-bars in
+  // css/base.css), or the bars' room was counted twice: a strip of map above the status bar.
+  const ANDROID_FS_ICONS = {
+    exit: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" '
+      + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>',
+    enter: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" '
+      + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  };
+  function androidBarsIcon() {
+    const shown = window.agscreen.barsShown();
+    document.documentElement.classList.toggle('android-bars', shown);
+    fsBtn.innerHTML = ANDROID_FS_ICONS[shown ? 'enter' : 'exit'];
+  }
+  if (inAndroidApp) androidBarsIcon();
 }
 SB.modBtn.addEventListener('pointerdown', e => {
   e.stopPropagation();
@@ -477,10 +557,19 @@ SB.fixBtn.addEventListener('pointerdown', e => {
   SB.gpsCard.style.display = show ? 'block' : 'none';
   if (show) document.getElementById('sb-fieldcard').style.display = 'none'; // one card at a time
   if (show) SB.modPop.style.display = 'none';
+  if (show) SB.implCard.style.display = 'none';
+});
+// The implement's button: the same card for the implement's own receiver, one card at a time.
+SB.implBtn.addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  const show = SB.implCard.style.display !== 'block';
+  SB.implCard.style.display = show ? 'block' : 'none';
+  if (show) { SB.gpsCard.style.display = 'none'; SB.modPop.style.display = 'none'; document.getElementById('sb-fieldcard').style.display = 'none'; }
 });
 addEventListener('pointerdown', () => {
   if (SB.modPop) SB.modPop.style.display = 'none';
   if (SB.gpsCard) SB.gpsCard.style.display = 'none';
+  if (SB.implCard) SB.implCard.style.display = 'none';
   document.getElementById('sb-fieldcard').style.display = 'none';
   // Close bottom-nav flyouts on any outside click (clicks inside #bottomnav
   // stopPropagation, so they don't reach here).
@@ -494,26 +583,165 @@ addEventListener('pointerdown', () => {
 });
 
 // Field data card (#321), after AgOpenGPS FormFieldData: tap the rotating field line under
-// the fix readout. Total / Remaining / Time left / Actual remaining need a boundary.
+// the fix readout. Total / Remaining / Time left / Pace need a boundary.
 // Worked counts every pass (overlap included); Actual is the ground covered at least once.
+// Remaining is the ground inside the field (less its obstacles) not painted yet, Time left that
+// ground at the job's Pace (ha per hour of work, turns included), both from the host (fork).
+// Work time is the job's time moving on or near the field (Pace's hours), Sections on its time with
+// a section on, both kept in the job (JobPace; fork). Session is the ground painted and the work time since
+// AgOpenWeb was opened, over every field and job, counted the same way and never saved (SessionWorkTotals; fork).
 const FC = {
   card: document.getElementById('sb-fieldcard'), reset: document.getElementById('fc-reset'),
   name: document.getElementById('fc-name'), total: document.getElementById('fc-total'),
   worked: document.getElementById('fc-worked'), remain: document.getElementById('fc-remain'),
   time: document.getElementById('fc-time'), overlap: document.getElementById('fc-overlap'),
-  actual: document.getElementById('fc-actual'), actRemain: document.getElementById('fc-actremain'),
+  actual: document.getElementById('fc-actual'), pace: document.getElementById('fc-pace'),
+  actRemain: document.getElementById('fc-actremain'), // the official app's row: the fork's extra switched off
   rate: document.getElementById('fc-rate'), tripArea: document.getElementById('fc-triparea'),
   tripDist: document.getElementById('fc-tripdist'),
+  workTime: document.getElementById('fc-worktime'), sectionsOn: document.getElementById('fc-sectionson'),
+  session: document.getElementById('fc-session'),
+  nameField: document.createElement('span'), nameJob: document.createElement('span'),
 };
+// The title line: the field, then the job. With Fork Extras › fieldCardLook on the card is as wide as its rows, and the
+// job goes on the next line when both do not fit (css/fork-extras.css); off, one line as official ("field · job").
+FC.nameField.className = 'fc-field'; FC.nameJob.className = 'fc-job';
+FC.name.replaceChildren(FC.nameField, FC.nameJob);
+// Screen & Alerts › Field Card Background (display.fieldCardOpacity, fork only): how solid the card's
+// background is, percent; 100 before the first Config frame.
+function fieldCardOpacity() {
+  const v = config && config.display ? config.display.fieldCardOpacity : 100;
+  return Number.isFinite(v) && v > 0 ? Math.min(100, v) : 100;
+}
+// The card, and the area panel in its place, let the map show through by that much, their words with a
+// halo in the card's colour so they still read (css/fork-extras.css: --fc-bg, body.fc-see). Fork Extras ›
+// fieldCardLook off: solid, as official. Every Config frame (core.js).
+function applyFieldCardLook() {
+  const pct = extraOn(FX.FIELD_CARD_LOOK) ? fieldCardOpacity() : 100;
+  document.documentElement.style.setProperty('--fc-bg', pct + '%');
+  document.body.classList.toggle('fc-see', pct < 100);
+}
 SB.rot.addEventListener('pointerdown', e => {
   e.stopPropagation();
   if (!scene || !scene.hasField) return;
   const show = FC.card.style.display !== 'block';
   FC.card.style.display = show ? 'block' : 'none';
-  if (show) { SB.gpsCard.style.display = 'none'; renderFieldCard(); }
+  if (show) { SB.gpsCard.style.display = 'none'; SB.implCard.style.display = 'none'; renderFieldCard(); }
+  renderAreaPanel(); // the card takes the panel's place
 });
 FC.card.addEventListener('pointerdown', e => e.stopPropagation());
 FC.reset.addEventListener('pointerdown', e => { e.preventDefault(); transport.send('fielddata.resetTrip'); });
+
+// "Unpainted in an area" (fork): the corners of an area are tapped on the map, as an obstacle drawn
+// on the map (a double tap on the last corner, or Finish, closes it), and the host counts the ground
+// inside it and inside the field (less the obstacles), how much of that is still to paint and the
+// time to paint it at the job's pace (MainViewModel.SetAreaSelection). From the third corner each
+// tap sends the area, so the numbers come while drawing. The area stays on the map, its numbers
+// counted again every 3 s as the work goes on, until Close (or the field closes).
+const AREA_DOUBLE_TAP_MS = 500, AREA_DOUBLE_TAP_PX = 32;
+let areaDraw = false;   // tapping the corners of an area
+let areaPts = [];       // [{e,n}] corners so far (the preview; the host has the area once it has 3)
+let areaLastTap = null; // { t, e, n }: to see a double tap
+let areaKept = null;    // the area the host had when this drawing started ([{e,n}], or null): put back unless finished
+const AP = {
+  panel: document.getElementById('area-panel'), inside: document.getElementById('ap-inside'),
+  left: document.getElementById('ap-left'), time: document.getElementById('ap-time'),
+};
+function areaNear(a, b) {
+  const p = w2s(a.e, a.n), q = w2s(b.e, b.n);
+  return !!p && !!q && Math.hypot(p[0] - q[0], p[1] - q[1]) <= AREA_DOUBLE_TAP_PX;
+}
+function setAreaHint() {
+  hintEl.textContent = areaPts.length < 3
+    ? tr('Tap the corners of the area — double-tap the last one to close it')
+    : tr('Area: {n} corners — double-tap or Finish to close it', { n: areaPts.length });
+}
+function sendArea(pts = areaPts) {
+  transport.send('area.select|' + pts.map(p => p.e.toFixed(2) + ',' + p.n.toFixed(2)).join(';'));
+}
+// The area the host had before this drawing back on the host (none: cleared). A redraw sends each outline from its
+// third corner, so cancelled, or undone below three corners, it had taken the area away (Sourcery on fork #327).
+function sendKeptArea() {
+  if (areaKept) sendArea(areaKept); else transport.send('area.clear');
+}
+function startAreaDraw() {
+  if (!scene || !scene.hasField) return;
+  // Another drawing on the map has the bar's buttons and Escape first, so the area is not started over it: both
+  // stayed on, the area's corners taken and its buttons working the other drawing (Sourcery on fork #327).
+  if (abFlow || satBnd || hlFlow || editSession || polyDraw) {
+    showToast(tr('Finish or cancel the drawing on the map first'));
+    return;
+  }
+  if (mapTap) endMapTap();
+  const sel = scene.areaSelection;
+  areaKept = sel && sel.length >= 3 ? sel.map(p => ({ e: p.e, n: p.n })) : null;
+  FC.card.style.display = 'none';
+  areaDraw = true; areaPts = []; areaLastTap = null;
+  showAbBar(false, true, true);           // Undo + Finish + Cancel
+  startMapTap({ hint: '', onTap: areaTap });
+  setAreaHint();
+  renderAreaPanel();
+}
+function areaTap(e, n, t) {
+  const now = t > 0 ? t : performance.now(), tap = { t: now, e, n }, prev = areaLastTap;
+  areaLastTap = tap;
+  if (prev && now - prev.t <= AREA_DOUBLE_TAP_MS && areaNear(prev, tap) && areaPts.length) {
+    // The double tap's first tap placed the last corner (a copy of one already there goes).
+    const k = areaPts.length;
+    if (k >= 2 && (areaNear(areaPts[k - 1], areaPts[k - 2]) || (k >= 4 && areaNear(areaPts[k - 1], areaPts[0])))) areaPts.pop();
+    areaLastTap = null;
+    areaFinish();
+    return;
+  }
+  areaPts.push({ e, n });
+  if (areaPts.length >= 3) sendArea();
+  setAreaHint();
+}
+function areaUndo() {
+  if (!areaPts.length) return;
+  areaPts.pop(); areaLastTap = null;
+  if (areaPts.length >= 3) sendArea(); else sendKeptArea();
+  setAreaHint();
+}
+function areaFinish() {
+  if (areaPts.length < 3) { showToast(tr('An area needs at least three corners')); setAreaHint(); return; }
+  sendArea();
+  endAreaDraw();
+}
+function areaCancel() { sendKeptArea(); endAreaDraw(); }
+function endAreaDraw() {
+  areaDraw = false; areaPts = []; areaLastTap = null; areaKept = null;
+  drawBar.classList.remove('show'); endMapTap(); hintEl.classList.remove('show');
+  renderAreaPanel();
+}
+// The panel shows while an area is selected (the Scene's), or being drawn.
+function renderAreaPanel() {
+  const sel = scene && scene.areaSelection;
+  const show = !!(scene && scene.hasField && (areaDraw || (sel && sel.length >= 3)))
+    && FC.card.style.display !== 'block'; // the field card opens in its place
+  AP.panel.classList.toggle('show', show);
+  if (!show) return;
+  const fd = statusBar && statusBar.fieldData, has = !!(sel && sel.length >= 3);
+  const inside = has && fd ? fd.selInsideSqM : NaN, left = has && fd ? fd.selUnpaintedSqM : NaN;
+  AP.inside.textContent = Number.isFinite(inside) ? fmtArea(inside) : '…';
+  AP.left.textContent = Number.isFinite(left)
+    ? fmtArea(left) + (inside > 0 ? '  (' + Math.min(100, left * 100 / inside).toFixed(0) + '%)' : '') : '…';
+  AP.time.textContent = Number.isFinite(left) ? fmtHoursMinutes(fd.selTimeLeftS) : '…';
+}
+document.getElementById('fc-area').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); startAreaDraw(); });
+AP.panel.addEventListener('pointerdown', e => e.stopPropagation());
+document.getElementById('ap-redraw').addEventListener('pointerdown', e => { e.preventDefault(); startAreaDraw(); });
+document.getElementById('ap-close').addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (areaDraw) endAreaDraw(); // Close: no area, the one before a redraw neither
+  transport.send('area.clear');
+});
+// The share of the field still to paint, per cent: one decimal, or with Fork Extras › fieldCardLook on a whole number
+// (one decimal while it reads under 10, so the last of the field never reads 0 %; from 9.95 it reads 10, not 10.0), the
+// widest row being Remaining's: the card is as wide as its rows then. A tenth of a per cent is 120 m² on a 12 ha field.
+function fmtLeftPct(pct) {
+  return extraOn(FX.FIELD_CARD_LOOK) && pct >= 9.95 ? pct.toFixed(0) : pct.toFixed(1);
+}
 function renderFieldCard() {
   if (FC.card.style.display !== 'block') return;
   const s = statusBar, fd = s && s.fieldData;
@@ -522,26 +750,41 @@ function renderFieldCard() {
   // A cell on the tool's edge can count as covered a little before the strip area
   // catches up, so keep Actual within Worked.
   const actual = Math.min(fd.actualAreaSqM, worked);
-  const speedKmh = (lastTick ? lastTick.speed : 0) * 3.6;
-  const haPerHr = workRateHa(lastTick ? lastTick.speed : 0);
   for (const r of FC.card.querySelectorAll('.fc-bnd')) r.classList.toggle('fc-hide', !(total > 0));
-  FC.name.textContent = scene.fieldName + (s.jobName ? '  ·  ' + s.jobName : '');
+  FC.nameField.textContent = scene.fieldName;
+  FC.nameJob.textContent = s.jobName || '';
+  FC.nameJob.hidden = !s.jobName;
   FC.worked.textContent = fmtArea(worked);
   FC.overlap.textContent = (worked > 0 ? (1 - actual / worked) * 100 : 0).toFixed(1) + '%';
   FC.actual.textContent = fmtArea(actual);
-  FC.rate.textContent = fmtRate(haPerHr);
+  FC.rate.textContent = fmtRate(workingRateHa());
   FC.tripArea.textContent = fmtArea(fd.tripAreaSqM);
   FC.tripDist.textContent = fmtUnit(fd.tripDistanceM, 'm', 0);
-  if (total > 0) {
-    const left = Math.max(0, total - worked);
+  // h:mm, — with no job (the rows are the fork's: hidden with Ground left and time left off).
+  FC.workTime.textContent = Number.isFinite(fd.workS) ? fmtHoursMinutes(fd.workS) : '—';
+  FC.sectionsOn.textContent = Number.isFinite(fd.sectionsOnS) ? fmtHoursMinutes(fd.sectionsOnS) : '—';
+  // The ground painted and the work time since AgOpenWeb was opened (the row is the fork's, hidden with them); — from a
+  // host from before it.
+  FC.session.textContent = Number.isFinite(fd.sessionSqM) && Number.isFinite(fd.sessionWorkS)
+    ? tr('{area} in {time}', { area: fmtArea(fd.sessionSqM), time: fmtHoursMinutes(fd.sessionWorkS) }) : '—';
+  if (total > 0 && !extraOn(FX.FIELD_LEFT)) {
+    // Switched off on the Fork Extras page: the official app's rows (Actual remaining in Pace's place, by CSS).
+    const left = Math.max(0, total - worked), haPerHr = officialRateHa();
     FC.total.textContent = fmtArea(total);
     FC.remain.textContent = fmtArea(left) + '  (' + (left * 100 / total).toFixed(1) + '%)';
     FC.actRemain.textContent = fmtArea(Math.max(0, total - actual));
     // AgOpenGPS: no estimate below 2 km/h.
-    if (speedKmh > 2 && haPerHr > 0) {
-      const mins = Math.round(left / 10000 / haPerHr * 60);
-      FC.time.textContent = Math.floor(mins / 60) + ':' + String(mins % 60).padStart(2, '0');
-    } else FC.time.textContent = '∞';
+    FC.time.textContent = (lastTick ? lastTick.speed : 0) * 3.6 > 2 && haPerHr > 0
+      ? fmtHoursMinutes(left / 10000 / haPerHr * 3600) : '∞';
+  } else if (total > 0) {
+    // Until the host has counted the field: the boundary less the ground covered, as before.
+    const left = Number.isFinite(fd.unpaintedSqM) ? fd.unpaintedSqM : Math.max(0, total - actual);
+    FC.total.textContent = fmtArea(total);
+    FC.remain.textContent = fmtArea(left) + '  (' + fmtLeftPct(Math.min(100, left * 100 / total)) + '%)';
+    // At the job's pace; before the job has one (its first 2 minutes) at the speed times the
+    // whole implement, as AgOpenGPS (none below 2 km/h).
+    FC.time.textContent = fmtHoursMinutes(fd.timeLeftS);
+    FC.pace.textContent = Number.isFinite(fd.paceHaPerHour) ? fmtRate(fd.paceHaPerHour) : '—';
   }
 }
 
@@ -564,6 +807,7 @@ function renderStatusBar() {
   SB.hz.classList.toggle('bad', !!hz && s.dataQuality.some(q => q.faulty && q.name.startsWith('GPS ')));
   SB.rot.textContent = rotatingLineText();
   renderFieldCard();
+  renderAreaPanel();
   // Speed from the live tick (m/s), formatted per the host's unit preference.
   const mps = lastTick ? lastTick.speed : 0;
   SB.speed.textContent = toDisplayUnit(mps * 3.6, 'kmh').toFixed(1);
@@ -592,6 +836,7 @@ function renderStatusBar() {
     SB.gcHdop.textContent = Number.isFinite(s.hdop) ? s.hdop.toFixed(2) : '—';
     SB.gcFix.textContent = s.fixText || '—';
     SB.gcAge.textContent = Number.isFinite(s.age) ? s.age.toFixed(1) : '—';
+    SB.gcBase.textContent = baseDistanceText(s);
     // Incoming sentence (#157); flagged when Dual GPS is on but there's no dual heading.
     SB.gcSentence.textContent = (s.gpsSentence ? '$' + s.gpsSentence : '—')
       + (s.dualHeadingMissing ? ' ' + tr('(no dual heading)', {}) : '');
@@ -600,12 +845,13 @@ function renderStatusBar() {
     SB.gcRoll.textContent = (tick && typeof tick.roll === 'number') ? tick.roll.toFixed(1) + '°' : '—';
     SB.gcFps.textContent = fps.toFixed(0);
   }
-  // Dev diagnostics line (marker-gated). DOM text only — no canvas overlay — so reading FPS
+  renderImplementCard(s);
+  // Dev diagnostics line (the marker, or Fork Extras › Diagnostics line, fork only). DOM text only — no canvas overlay — so reading FPS
   // doesn't perturb the frame loop (an overlay/dialog did, hence the status-line approach).
   // Throttled to ~4 Hz; that tick also fires the link probe. FPS = client render rate; LINK =
   // server↔client round-trip (ms, from diag.ping/PONG); CTRL = backend→AiO control-loop
   // latency (GPS receive → PGN send, ms).
-  if (s.devOverlay) {
+  if (s.devOverlay || extraOn(FX.DIAG_LINE)) {
     if (SB.diagRow.style.display !== 'flex') SB.diagRow.style.display = 'flex';
     const nowMs = performance.now();
     if (nowMs - _diagT0 >= 250) {
@@ -640,6 +886,30 @@ function renderStatusBar() {
     SB.diagRow.style.display = 'none';
   }
 }
+// The implement receiver's button and card (fork only): the button is there only while the implement GPS is on, the
+// card holds what its own receiver sends, as the tractor's card does (Network IO has the rest: the pose, the board's
+// settings). While nothing is heard the numbers are dashes and the dot grey.
+function renderImplementCard(s) {
+  const g = s.implementGps;
+  if (SB.implBtn.hidden !== !g) SB.implBtn.hidden = !g;
+  if (!g) { SB.implCard.style.display = 'none'; return; }
+  SB.implDot.style.background = g.heard ? fixColor(g.fixQuality) : '#6b7280';
+  if (SB.implCard.style.display !== 'block') return;
+  const num = (v, d) => Number.isFinite(v) ? v.toFixed(d) : '—';
+  const ok = g.heard;
+  document.getElementById('ic-lat').textContent = ok ? num(g.latitude, 7) : '—';
+  document.getElementById('ic-lon').textContent = ok ? num(g.longitude, 7) : '—';
+  document.getElementById('ic-elev').textContent = ok && Number.isFinite(g.altitude) ? fmtUnit(g.altitude, 'm', 1) : '—';
+  document.getElementById('ic-sats').textContent = ok ? g.sats : '—';
+  document.getElementById('ic-hdop').textContent = ok ? num(g.hdop, 2) : '—';
+  document.getElementById('ic-fix').textContent = ok ? implGpsFixName(g.fixQuality) : tr('Nothing heard');
+  document.getElementById('ic-age').textContent = ok ? num(g.age, 1) : '—';
+  document.getElementById('ic-sentence').textContent = ok && g.sentence ? '$' + g.sentence : '—';
+  document.getElementById('ic-hdg').textContent = ok && Number.isFinite(g.receiverHeading)
+    ? (((g.receiverHeading % 360) + 360) % 360).toFixed(1) + '°' : '—';
+  document.getElementById('ic-roll').textContent = ok && Number.isFinite(g.rollUsed) ? g.rollUsed.toFixed(1) + '°' : '—';
+  document.getElementById('ic-rate').textContent = ok ? num(g.rateHz, 0) + ' Hz' : '—';
+}
 // Heading in AgOpen 000.0° form (constant width). Input degrees, any sign.
 function fmtHdg(deg) {
   const d = ((deg % 360) + 360) % 360;
@@ -651,15 +921,22 @@ function renderSimBar() {
   if (!s || s.simPanelVisible === false) return;
   SIM.enable.classList.toggle('on', !!s.simEnabled);
   SIM.tenx.classList.toggle('on', !!s.sim10x);
+  const real = simRealShown(!!s.simRealistic);
+  SIM.real.checked = real;
+  SIM.real.parentElement.classList.toggle('on', real);
+  // Bench test button: only where it can do something (simulator on, a steer module answering).
+  // The host drops the choice when either ends, so it is never on while hidden.
+  SIM.drive.classList.toggle('show', !!s.simEnabled && !!s.autoSteerOk);
+  SIM.drive.classList.toggle('on', !!s.simDrivesSteering);
   // Steer: reflect the host value unless the user is mid-drag (don't fight them).
   if (!_steerDragging) {
-    const deg = s.simSteerAngle || 0;
+    const lock = applySimSteerLock(), deg = Math.max(-lock, Math.min(lock, s.simSteerAngle || 0));
     SIM.steer.value = deg;
     SIM.steerVal.textContent = deg.toFixed(1) + '°';
   }
-  // Speed readout: apply 10× then format per units (mirrors SimulatorSpeedDisplay).
-  const eff = (s.simSpeedKph || 0) * (s.sim10x ? 10 : 1);
-  SIM.speedVal.textContent = fmtUnit(eff, 'kmh', 1);
+  // Speed readout, formatted per units (mirrors SimulatorSpeedDisplay). 10x is time-lapse:
+  // the speed shown is the speed driven (fork only); switched off on the Fork Extras page, ten times the speed set.
+  SIM.speedVal.textContent = fmtUnit((s.simSpeedKph || 0) * (s.sim10x && !extraOn(FX.TIME_LAPSE) ? 10 : 1), 'kmh', 1);
   // GPS (teleport) only while sim disabled.
   SIM.gps.disabled = !!s.simEnabled;
   SIM.gps.style.opacity = s.simEnabled ? '0.4' : '1';
@@ -709,6 +986,33 @@ function buildZoneRow(zones) {
   }
   sectionBar.appendChild(row);
 }
+// The strip's collapse button: a small arrow at its top right. A tap folds the strip down to its
+// coloured bars and a tap opens it again; only the view changes (the master Auto / On buttons are on the
+// right bar and work either way). Kept in this browser (localStorage), shared by no other screen.
+const SEC_MIN_KEY = 'sectionBarMinimized';
+let _secMinimized = false;
+try { _secMinimized = localStorage.getItem(SEC_MIN_KEY) === '1'; } catch (_) {}
+function setSectionBarMinimized(min) {
+  _secMinimized = !!min;
+  try { localStorage.setItem(SEC_MIN_KEY, _secMinimized ? '1' : '0'); } catch (_) {}
+  applySectionBarMinimized();
+}
+function applySectionBarMinimized() {
+  sectionBar.classList.toggle('minimized', _secMinimized);
+  const h = sectionBar.querySelector('.sec-handle');
+  if (h) {
+    const t = _secMinimized ? tr('Show the section buttons') : tr('Minimize the section buttons');
+    h.title = t; h.setAttribute('aria-label', t);
+  }
+}
+function ensureSectionHandle() {
+  if (!sectionBar.querySelector('.sec-handle')) { // the rows are rebuilt when the section count changes
+    const h = document.createElement('button');
+    h.className = 'sec-handle';
+    sectionBar.append(h); // after the section buttons, so the bar's first button is section 1 (it is placed by the CSS)
+  }
+  applySectionBarMinimized();
+}
 function renderSectionBar() {
   // Whenever a field is open, as AgOpenGPS shows them once a job starts (#681): each section
   // runs by its own state (a tap cycles Off, Auto, On) and the master buttons set them all.
@@ -724,6 +1028,7 @@ function renderSectionBar() {
   for (const b of sectionBar.querySelectorAll('button[data-zone]')) // zone colour = its last section
     b.style.background = SECTION_COLORS[secs[+b.dataset.last]] || SECTION_COLORS[0];
   sectionBar.classList.toggle('locked', !iHoldControl); // dim when we can't actuate
+  ensureSectionHandle();
   renderIsobusSections();
 }
 // Under the section buttons: what the ISOBUS implement reports for its own sections
@@ -749,6 +1054,116 @@ function renderIsobusSections() {
   }
   const cells = row.querySelectorAll('.sec-iso-cell');
   for (let i = 0; i < cells.length; i++) cells[i].classList.toggle('on', !!iso.reported[i]);
+}
+// Sprayer readout from the machine module: pressure, flow and the sections it has open (PGN 160),
+// and the rate, target, pressure for the target, pressure limits and alarms it works out with
+// the settings on its own page (PGN 161, sp.moduleChecks). The app has no sprayer settings.
+// The alarm turns the strip red; the host sounds it. Shown while the module is heard.
+const sprayerBar = document.getElementById('sprayerbar');
+const SPRAYER_ALARMS = [ // SprayerAlarms bits, in order
+  [1, tr('Low pressure')], [2, tr('High pressure')], [4, tr('Flow too low')], [8, tr('Flow too high')],
+  [16, tr('Flow with the sections off')], [32, tr('No data from the sprayer')],
+];
+// The module's target rate (L/ha) is only shown: the valves are on / off and the pressure is
+// set by hand. The actual rate is green within SPRAYER_RATE_TOLERANCE of it, orange outside.
+const SPRAYER_RATE_TOLERANCE = 0.10;
+// Each section: what the app asks (the section's relay bit) against what the module reports
+// open. A small square per section in the section buttons' colours: green open, red closed,
+// orange asked on but still closed, cyan asked off but still open. The module answers once a
+// second, so the line naming a section it doesn't follow only shows once the difference has
+// lasted SPRAYER_SECTION_LAG_MS.
+// The relay bit is SectionControlService.IsCommandedOn: on by hand (1), auto on (2), and from
+// the first moment of an on request (4, turning on: the look-ahead asks the valve early); off
+// from the first moment of an off request (3, turning off) when look-ahead off is set, and
+// still on through it when it is 0 (the turn-off delay, which the valve follows).
+// With nothing to compare (no tick yet, or the module silent: "No data") the squares are grey
+// and no section is named: the last sections a silent module reported are not its state now.
+const SPRAYER_SECTION_LAG_MS = 2000;
+const SPRAYER_NO_DATA = 32; // SprayerAlarms.NoData
+const sprayerDiffSince = []; // per section: when the two started to differ (0 = they agree)
+function sprayerSectionAsked(code, earlyOff) {
+  return code === 1 || code === 2 || code === 4 || (code === 3 && !earlyOff);
+}
+function sprayerSections(sp, n) {
+  const asked = tick && tick.sections, now = performance.now();
+  const states = [], notOpened = [], notClosed = [];
+  if (!asked || (sp.alarms & SPRAYER_NO_DATA)) {
+    sprayerDiffSince.length = 0;
+    for (let i = 0; i < n; i++) states.push('');
+    return { states, warn: [] };
+  }
+  const earlyOff = !!(config && config.tool && config.tool.lookAheadOff > 0);
+  for (let i = 0; i < n; i++) {
+    const on = sprayerSectionAsked(asked[i], earlyOff), open = ((sp.sections >> i) & 1) === 1;
+    states.push(on ? (open ? 's-on' : 's-goingon') : (open ? 's-goingoff' : 's-off'));
+    if (on === open) { sprayerDiffSince[i] = 0; continue; }
+    if (!sprayerDiffSince[i]) sprayerDiffSince[i] = now;
+    if (now - sprayerDiffSince[i] >= SPRAYER_SECTION_LAG_MS) (on ? notOpened : notClosed).push(i + 1);
+  }
+  const warn = [];
+  if (notOpened.length) warn.push(tr('Module did not open section {s}', { s: notOpened.join(', ') }));
+  if (notClosed.length) warn.push(tr('Module did not close section {s}', { s: notClosed.join(', ') }));
+  return { states, warn };
+}
+// The target and the pressure hint from the module (PGN 161): the module works out the
+// pressure that gives its target at this speed; outside its limits, the speed that gives the
+// target at that limit (flow grows with the square root of the pressure, so at a fixed rate
+// the speed does too: v = v now × √(limit ÷ needed)).
+function sprayerModuleTarget(sp, speed) {
+  const rate = sp.targetLha;
+  if (!(rate > 0)) return null;
+  const head = tr('target {r} L/ha', { r: Math.round(rate) });
+  const p = sp.pressureNeededBar;
+  if (!(p > 0) || !(speed > 0.3)) return { rate, text: head };
+  const kmhAt = limit => speed * 3.6 * Math.sqrt(limit / p);
+  let hint;
+  if (sp.maxPressureBar > 0 && p > sp.maxPressureBar)
+    hint = tr('{p} bar needed, slow down to {v} km/h', { p: p.toFixed(1), v: kmhAt(sp.maxPressureBar).toFixed(1) });
+  else if (sp.minPressureBar > 0 && p < sp.minPressureBar)
+    hint = tr('{p} bar needed, speed up to {v} km/h', { p: p.toFixed(1), v: kmhAt(sp.minPressureBar).toFixed(1) });
+  else hint = tr('set {p} bar', { p: p.toFixed(1) });
+  return { rate, text: head + ' · ' + hint };
+}
+function renderSprayerBar() {
+  const sp = statusBar && statusBar.sprayer;
+  sprayerBar.classList.toggle('open', !!sp);
+  if (!sp) return;
+  const n = Math.max(1, Math.min(8, (config && config.tool && config.tool.numSections) || 5));
+  if (+sprayerBar.dataset.n !== n) {
+    sprayerBar.dataset.n = n;
+    sprayerDiffSince.length = 0; // other sections now: a difference being timed was the old ones'
+    sprayerBar.innerHTML = '<div class="spr-row"><span class="spr-val" translate="no"></span><div class="spr-cells"></div></div>'
+      + '<div class="spr-row"><span class="spr-note"></span></div><div class="spr-warn"></div><div class="spr-msg"></div>';
+    const val = sprayerBar.querySelector('.spr-val'); // value + unit pairs; units are symbols, not text
+    for (const [cls, unit] of [['spr-p', ' bar  '], ['spr-f', ' L/min  '], ['spr-r', ' L/ha']]) {
+      const b = document.createElement('b'); b.className = cls; val.appendChild(b);
+      val.appendChild(document.createTextNode(unit));
+    }
+    const cells = sprayerBar.querySelector('.spr-cells');
+    for (let i = 0; i < n; i++) { const c = document.createElement('div'); c.className = 'spr-cell'; cells.appendChild(c); }
+  }
+  const secs = sprayerSections(sp, n);
+  const cells = sprayerBar.querySelectorAll('.spr-cell');
+  for (let i = 0; i < cells.length; i++) cells[i].className = 'spr-cell ' + secs.states[i];
+  // The module's L/ha (NaN while stopped, or from a module program without PGN 161).
+  const speed = lastTick ? lastTick.speed : 0;
+  const lha = sp.moduleChecks ? sp.rateLha : NaN;
+  sprayerBar.querySelector('.spr-p').textContent = sp.pressureBar.toFixed(1);
+  sprayerBar.querySelector('.spr-f').textContent = sp.flowLpm.toFixed(1);
+  const rateEl = sprayerBar.querySelector('.spr-r');
+  rateEl.textContent = Number.isFinite(lha) ? Math.round(lha) : '—';
+  const target = sp.moduleChecks ? sprayerModuleTarget(sp, speed) : null;
+  rateEl.classList.toggle('on-target', !!target && Number.isFinite(lha) && Math.abs(lha - target.rate) <= target.rate * SPRAYER_RATE_TOLERANCE);
+  rateEl.classList.toggle('off-target', !!target && Number.isFinite(lha) && Math.abs(lha - target.rate) > target.rate * SPRAYER_RATE_TOLERANCE);
+  const note = [];
+  if (target) note.push(target.text);
+  note.push(sp.totalLitres.toFixed(0) + ' L');
+  if (!sp.masterOn) note.push(tr('master off'));
+  sprayerBar.querySelector('.spr-note').textContent = note.join(' · ');
+  sprayerBar.querySelector('.spr-warn').textContent = secs.warn.join(' · ');
+  const msgs = SPRAYER_ALARMS.filter(([bit]) => sp.alarms & bit).map(([, text]) => text);
+  sprayerBar.querySelector('.spr-msg').textContent = msgs.join(' · ');
+  sprayerBar.classList.toggle('alarm', msgs.length > 0);
 }
 // Bottom nav. Swap icons only on change; reflect Tick toggle state.
 function bnIcon(img, name) { const p = '/icons/' + name; if (img && !img.src.endsWith(p)) img.src = p; }
@@ -789,7 +1204,7 @@ const RN = {
   autoI: document.getElementById('rn-auto-i'), youturnI: document.getElementById('rn-youturn-i'),
   isobus: document.getElementById('rn-isobus'), isobusI: document.getElementById('rn-isobus-i'),
   cycle: document.getElementById('rn-cycle'), cycleBack: document.getElementById('rn-cycleback'),
-  autoTrack: document.getElementById('rn-autotrack'), autoTrackI: document.getElementById('rn-autotrack-i'),
+  allLines: document.getElementById('rn-alllines'), autoTrack: document.getElementById('rn-autotrack'), autoTrackI: document.getElementById('rn-autotrack-i'),
   steerI: document.getElementById('rn-steer-i'), readonly: document.getElementById('rn-readonly'),
 };
 // Swap an icon only when it actually changes (no per-frame churn).
@@ -808,20 +1223,25 @@ function renderRightNav() {
   RN.contourLock.style.display = op.contour ? '' : 'none';
   rnIcon(RN.contourLockI, scene.contourLocked ? 'ColorLocked.png' : 'ColorUnlocked.png');
   RN.youturnI.parentElement.style.display = op.contour ? 'none' : '';
-  // Track picking (#336), AgOpenGPS's rule: two or more visible tracks, one active, no contour.
+  // Track picking (#336): shown as soon as the field has a line to pick, out of contour mode.
+  // AgOpenGPS shows them only with a track active, so with none chosen yet (a field just
+  // opened) there was no button to choose one by: two or more visible tracks, or one with
+  // none active (the cycle buttons pick it, Auto Track picks the closest).
   const tl = scene.trackList || [];
   const visible = tl.filter(t => t.visible);
-  const apPassCount = scene.autoPathPassCount || 0;
   const activeName = tick.activeTrackName || '';
-  const showPick = (visible.length > 1 || apPassCount > 1) && !!activeName && !op.contour;
+  // Fork (T, 17 Dec 2026): shown whenever a field is open, even with no lines yet, from the first frame.
+  const showPick = !op.contour;
   for (const b of [RN.cycle, RN.cycleBack, RN.autoTrack]) b.style.display = showPick ? '' : 'none';
+  RN.allLines.style.display = showPick ? '' : 'none'; // show all lines (fork): js/all-lines.js
+  allLinesWatch(op);
   rnIcon(RN.autoTrackI, tick.tools && tick.tools.autoTrack ? 'AutoTrack.png' : 'AutoTrackOff.png');
   // Name and "n/total" after a cycle tap, like AgOpenGPS's guidance-line label.
   if (activeName !== rnLastTrack) {
     if (rnLastTrack !== null && Date.now() - rnCycleAt < 2000) {
-      const apNum = scene.autoPathActivePassNumber || 0;
+      const apNum = scene.sureTrackActivePassNumber || 0; // an SureTrack pass: its number of the set's passes
       const n = apNum > 0 ? apNum : (visible.findIndex(t => t.name === activeName) + 1);
-      const tot = apNum > 0 ? apPassCount : visible.length;
+      const tot = apNum > 0 ? (scene.sureTrackPassCount || 0) : visible.length;
       flashHint(n > 0 ? activeName + '  ' + n + '/' + tot : activeName);
     }
     rnLastTrack = activeName;
@@ -881,6 +1301,7 @@ function renderUTurnIndicator() {
   UTI.root.classList.toggle('none', !planned);
   UTI.dist.textContent = planned ? fmtUnit(op.distToTrigger, 'm', 0) : '—';
   UTI.arrow.classList.toggle('left', !!op.turnLeft);
-  const style = (config && config.uturn && config.uturn.style) || 0;
+  // The turn style is the method's before the planner; a planner turn has none, whatever a profile still holds.
+  const style = document.body.classList.contains('fs-no-oldturn') ? 0 : (config && config.uturn && config.uturn.style) || 0;
   UTI.typePath.setAttribute('d', UTURN_GLYPH[style] || UTURN_GLYPH[0]);
 }

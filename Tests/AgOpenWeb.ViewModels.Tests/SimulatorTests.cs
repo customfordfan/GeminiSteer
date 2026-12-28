@@ -2,6 +2,11 @@
 // Copyright (C) 2024-2026 AgOpenWeb Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+using AgOpenWeb.Models;
+using AgOpenWeb.Models.GPS;
+using AgOpenWeb.Services.Interfaces;
+using NSubstitute;
+
 namespace AgOpenWeb.ViewModels.Tests;
 
 [TestFixture]
@@ -29,6 +34,25 @@ public class SimulatorTests
         vm.ToggleSimulatorPanelCommand!.Execute(null);
 
         Assert.That(vm.IsSimulatorPanelVisible, Is.Not.EqualTo(initialVisible));
+    }
+
+    // The map draws the simulated tractor's front wheels from the angle the last step drove them at. Turned on
+    // again, the simulator starts with its wheels straight; the angle kept from the last run was drawn until the
+    // first step (fork only; Sourcery on fork #573).
+    [Test]
+    public void Turned_on_again_the_wheels_shown_start_straight_not_where_the_last_run_left_them()
+    {
+        var b = new MainViewModelBuilder();
+        var vm = b.Build();
+        vm.IsSimulatorEnabled = true;
+        b.SimulatorService.GpsDataUpdated += Raise.EventWith(new object(), new GpsSimulationEventArgs(
+            new SimulatedGpsData { Position = new Wgs84(39.5, -8.2), SteerAngleDegrees = 20 }));
+        Assert.That(vm.State.Simulator.WheelAngle, Is.EqualTo(20), "the wheels as the last step drove them");
+
+        vm.IsSimulatorEnabled = false;
+        vm.IsSimulatorEnabled = true;
+
+        Assert.That(vm.State.Simulator.WheelAngle, Is.EqualTo(0));
     }
 
     [Test]

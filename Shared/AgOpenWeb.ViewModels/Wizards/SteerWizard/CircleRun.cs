@@ -2,6 +2,8 @@
 // Copyright (C) 2024-2026 AgOpenWeb Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+using System.Globalization;
+
 namespace AgOpenWeb.ViewModels.Wizards.SteerWizard;
 
 /// <summary>
@@ -67,11 +69,12 @@ internal sealed class CircleRun
     /// <summary>Why this run can't give a result, or null when it can.</summary>
     public string? Error(double diameter, bool rightHand)
     {
+        // Invariant: the text is kept in the calibration history on the disk too.
         if (PathM < MinPathPerDiameter * diameter)
-            return $"Couldn't calculate: the circle wasn't finished ({PathM:F0} m driven for a {diameter:F1} m circle). "
+            return string.Create(CultureInfo.InvariantCulture, $"Couldn't calculate: the circle wasn't finished ({PathM:F0} m driven for a {diameter:F1} m circle). ")
                  + "Drive at least half a circle without stopping.";
         if (MaxAngle - MinAngle > MaxAngleSpreadDeg)
-            return $"Couldn't calculate: the steer angle moved from {MinAngle:F1}° to {MaxAngle:F1}° during the circle. "
+            return string.Create(CultureInfo.InvariantCulture, $"Couldn't calculate: the steer angle moved from {MinAngle:F1}° to {MaxAngle:F1}° during the circle. ")
                  + "Hold the steering wheel still.";
         if (rightHand ? MeanAngle < 0 : MeanAngle > 0)
             return rightHand

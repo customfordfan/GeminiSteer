@@ -96,8 +96,13 @@ public static class SwathOrderingService
     /// the others. A pass outside the range is put first, followed by the order from
     /// <paramref name="minPath"/> up. Each pass of the range is in it once. The snake order
     /// skipped one row whatever the operator chose (a tester's field, 25 Nov 2026).
+    /// <para><paramref name="way"/> +1 or -1 starts the tractor's lane towards higher or lower
+    /// passes whatever the moves cost: the way a turn the operator sent to the other side with the
+    /// U-turn arrow went, so the turns after it carry on that way (fork only). With a way asked for,
+    /// a pass outside the range is followed by the order from the end of the range beside it, into
+    /// the field.</para>
     /// </summary>
-    public static List<int> SkipAndFillFrom(int minPath, int maxPath, int current, int step)
+    public static List<int> SkipAndFillFrom(int minPath, int maxPath, int current, int step, int way = 0)
     {
         if (maxPath < minPath) return new List<int> { current };
         // A step as long as the range or longer puts each pass in a lane of its own: the same
@@ -105,13 +110,18 @@ public static class SwathOrderingService
         step = Math.Clamp(step, 1, maxPath - minPath + 1);
         if (current < minPath || current > maxPath)
         {
-            var fromStart = SkipAndFill(minPath, maxPath, minPath, +1, step);
+            // After a turn the arrow sent past the end of the range: on from the end it is beside,
+            // into the field. From minPath up, the next turn went back across the whole field
+            // (Sourcery on fork #474). Without a way asked for, as before.
+            bool above = way != 0 && current > maxPath;
+            var fromStart = SkipAndFill(minPath, maxPath, above ? maxPath : minPath, above ? -1 : +1, step);
             fromStart.Insert(0, current);
             return fromStart;
         }
 
         var up = SkipAndFill(minPath, maxPath, current, +1, step);
         var down = SkipAndFill(minPath, maxPath, current, -1, step);
+        if (way != 0) return way > 0 ? up : down;
         int upCost = CrossingCost(up, step), downCost = CrossingCost(down, step);
         if (upCost != downCost) return upCost < downCost ? up : down;
         return ((current - minPath) % step) % 2 == 0 ? up : down;

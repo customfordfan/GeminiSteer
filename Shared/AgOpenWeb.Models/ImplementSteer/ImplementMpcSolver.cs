@@ -11,14 +11,14 @@ namespace AgOpenWeb.Models.ImplementSteer;
 /// </summary>
 public sealed record ImplementMpcOptions
 {
-    /// <summary>Number of discrete prediction steps along the lookahead horizon (default 18).</summary>
-    public int HorizonSteps { get; init; } = 18;
+    /// <summary>Number of discrete prediction steps along the lookahead horizon (default 22).</summary>
+    public int HorizonSteps { get; init; } = 22;
 
     /// <summary>Minimum temporal prediction horizon in seconds for trailed implements (default 3.0 s).</summary>
     public double MinHorizonSec { get; init; } = 3.0;
 
-    /// <summary>Maximum temporal prediction horizon in seconds at very low speeds (default 5.4 s).</summary>
-    public double MaxHorizonSec { get; init; } = 5.4;
+    /// <summary>Maximum temporal prediction horizon in seconds at very low speeds (default 8.5 s).</summary>
+    public double MaxHorizonSec { get; init; } = 8.5;
 
     /// <summary>Minimum forward speed (m/s) required for active predictive steering (default 0.25 m/s).</summary>
     public double MinOperatingSpeedMs { get; init; } = 0.25;
@@ -30,25 +30,28 @@ public sealed record ImplementMpcOptions
     public int ColdSqpIterations { get; init; } = 2;
 
     /// <summary>Stage weight on implement working-point cross-track error (1/m^2).</summary>
-    public double WorkingPointErrorWeight { get; init; } = 160.0;
+    public double WorkingPointErrorWeight { get; init; } = 300.0;
 
     /// <summary>Terminal cost multiplier on the final horizon steps to anchor closed-loop stability.</summary>
-    public double TerminalErrorMultiplier { get; init; } = 3.0;
+    public double TerminalErrorMultiplier { get; init; } = 4.0;
 
     /// <summary>Weight on working-point lateral course velocity (damps overshoot with zero bias on side hills).</summary>
-    public double WorkingPointLateralRateWeight { get; init; } = 14.0;
+    public double WorkingPointLateralRateWeight { get; init; } = 44.0;
 
     /// <summary>Small nominal preference keeping tractor near the line when implement tracking allows it.</summary>
     public double TractorNominalOffsetWeight { get; init; } = 0.04;
 
     /// <summary>Small regularization around kinematic path curvature feedforward steering angle (1/rad^2).</summary>
-    public double SteerFeedforwardRegWeight { get; init; } = 0.20;
+    public double SteerFeedforwardRegWeight { get; init; } = 0.5;
 
     /// <summary>Continuous-time scaled penalty on steering rate across the horizon to prevent hunting.</summary>
-    public double SteerHorizonRateWeight { get; init; } = 1.1;
+    public double SteerHorizonRateWeight { get; init; } = 48.0;
 
     /// <summary>Rate-scaled penalty on immediate command change from previous cycle to prevent wheel chatter.</summary>
-    public double ImmediateCommandSmoothnessWeight { get; init; } = 0.55;
+    public double ImmediateCommandSmoothnessWeight { get; init; } = 26.0;
+
+    /// <summary>Hydraulic valve and link transport delay before a new steering command moves the wheels (seconds).</summary>
+    public double ActuatorDeadTimeSec { get; init; } = 0.05;
 
     /// <summary>Maximum allowed hitch articulation angle (deg) before soft jackknife protection engages.</summary>
     public double MaxHitchArticulationDeg { get; init; } = 50.0;
@@ -57,7 +60,7 @@ public sealed record ImplementMpcOptions
     public bool EnableOffsetFreeIntegrator { get; init; } = true;
 
     /// <summary>Offset-free disturbance observer integral gain (1/s).</summary>
-    public double OffsetIntegratorGainPerSec { get; init; } = 0.25;
+    public double OffsetIntegratorGainPerSec { get; init; } = 0.16;
 
     /// <summary>Maximum magnitude (m) of the offset-free disturbance correction.</summary>
     public double MaxOffsetIntegratorM { get; init; } = 0.20;

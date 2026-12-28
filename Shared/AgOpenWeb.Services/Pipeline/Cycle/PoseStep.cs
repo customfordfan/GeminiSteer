@@ -8,6 +8,7 @@ using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
+using AgOpenWeb.Models.Timing;
 using AgOpenWeb.Services.Gps;
 using AgOpenWeb.Services.Interfaces;
 
@@ -19,7 +20,8 @@ namespace AgOpenWeb.Services.Pipeline;
 /// again after a long jump with no field open) and the far-from-field warning, the fused heading,
 /// reversing, the filtered roll, the antenna, and the pivot moved by the drift. Its state is its
 /// own: the plane it made until the host loop commits it, the latch of the far warning, the plane
-/// the heading's stored fixes are in, the heading fusion, reversing and the roll.
+/// the heading's stored fixes are in, whether the last fix was the simulator's, the heading fusion,
+/// reversing and the roll.
 ///
 /// <para><b>Thread.</b> The GPS cycle's worker only. The host loop's "a field was opened" reaches
 /// it through the cycle's start (<see cref="FieldOpened"/>).</para>
@@ -51,10 +53,10 @@ internal sealed class PoseStep
     private const double FieldOriginWarnDistanceM = 10_000.0;
 
     private LocalPlane? _headingPlane; // plane the heading's stored fixes are in
+    private bool _lastFixSimulator;    // the last fix was the simulator's, not a receiver's
     private bool _isReverse;           // this cycle's reverse detection (#125)
     private double _sentenceHeading;   // heading field of this cycle's sentence, before fusion
     private double _roll;              // filtered roll, degrees (#110)
-    private long _lastPoseTicks;
 
     // One-shot latch so the field-far warning fires once per loaded field.
     // SetHasActiveField clears it on the false->true transition (new field
@@ -70,6 +72,20 @@ internal sealed class PoseStep
     private LocalPlane? _cycleLocalPlane;
 
     private int _lastJumpCount; // the fusion's JumpCount already told
+
+    // ── Hold the line when RTK is lost (fork only) ──────────────────────
+    // The receiver's step taken out (RtkLossHold), the position source it was made for.
+    private readonly RtkLossHold _rtkHold = new();
+    private bool _rtkHoldSimulator;
+
+    /// <summary>The simulator is the position source of this fix: the RTK hold is never used with it (fork only).</summary>
+    public bool SimulatorEnabled { get; set; }
+    /// <summary>The RTK hold: its offset is this fix's (fork only).</summary>
+    public RtkLossHold RtkHold => _rtkHold;
+    /// <summary>What the operator is told of the RTK hold this fix, null for nothing (fork only).</summary>
+    public string? RtkHoldNotice { get; private set; }
+    /// <summary>The RTK hold reached its limit this fix (fork only).</summary>
+    public bool RtkHoldLimitReached { get; private set; }
 
     /// <summary>This fix's reverse detection (#125).</summary>
     public bool IsReverse => _isReverse;
@@ -173,7 +189,40 @@ internal sealed class PoseStep
         if (!ReferenceEquals(headingPlane, _headingPlane))
         {
             _headingFusion.Reset();
+            _rtkHold.Reset();
             _headingPlane = headingPlane;
+        }
+
+        // ── Hold the line when RTK is lost (fork only) ──────────────────
+        // The step the receiver's position makes when it leaves RTK fixed (no corrections in a
+        // valley) is taken out here, before the heading and everything after it, so neither the
+        // heading nor AutoSteer sees a jump; it goes out gently when RTK fixed is back.
+        if (SimulatorEnabled != _rtkHoldSimulator)
+        {
+            _rtkHold.Reset(); // another position source
+            _rtkHoldSimulator = SimulatorEnabled;
+        }
+        RtkHoldNotice = null;
+        RtkHoldLimitReached = false;
+        if (data.FixQuality > 0)
+        {
+            var clock = Clock.Current;
+            var held = _rtkHold.Update(data.FixQuality, posEasting, posNorthing,
+                clock.GetTimestamp() / (double)clock.Frequency,
+                _configStore.Connections.RtkHold && !SimulatorEnabled);
+            RtkHoldNotice = GpsPipelineService.RtkHoldNotice(held, _rtkHold.OffsetM);
+            RtkHoldLimitReached = held.What == RtkLossHold.Change.LimitReached;
+            posEasting += _rtkHold.OffsetE;
+            posNorthing += _rtkHold.OffsetN;
+        }
+
+        // Another position source than the last fix's (the simulator switched on or off): the
+        // heading the other source's antennas gave is not this one's to go on from.
+        bool fromSimulator = data.SentenceType == GpsSentenceType.Simulator;
+        if (fromSimulator != _lastFixSimulator)
+        {
+            _headingFusion.AnotherSource();
+            _lastFixSimulator = fromSimulator;
         }
 
         // Stage 3 (Phase B C2): Heading fusion. Replaces the raw NMEA heading
@@ -202,20 +251,7 @@ internal sealed class PoseStep
         // Roll filter (AgOpenGPS ahrs.rollFilter: roll = roll × f + new × (1 − f)). AgOpenGPS
         // smooths the steer module's IMU roll; AgOpenWeb's roll comes with the GPS
         // sentence, so it's filtered here (#110). 0 = no filtering (the default).
-        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        double dt = 0.1;
-        if (_lastPoseTicks > 0)
-        {
-            double elapsed = (nowTicks - _lastPoseTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
-            if (elapsed >= 0.005)
-            {
-                dt = Math.Clamp(elapsed, 0.005, 0.5);
-            }
-        }
-        _lastPoseTicks = nowTicks;
-
-        double configFilter = Math.Clamp(_configStore.Ahrs.RollFilter, 0, 0.99);
-        double rollFilter = configFilter > 0 ? Math.Pow(configFilter, dt / 0.1) : 0;
+        double rollFilter = Math.Clamp(_configStore.Ahrs.RollFilter, 0, 0.99);
         _roll = _roll * rollFilter + data.ImuRoll * (1 - rollFilter);
 
         // Antenna in local metres (AgOpenGPS pn.fix): contour Pure Pursuit measures its

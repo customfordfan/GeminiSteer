@@ -1,0 +1,11 @@
+{
+  "format": "agopenweb-machine-picture",
+  "version": 1,
+  "name": "Example tractor",
+  "author": "AgOpenWeb fork example",
+  "licence": "CC BY 4.0",
+  "kind": "tractor",
+  "pixelsPerMetre": 200,
+  "rearAxle": [270, 770],
+  "frontAxle": [270, 250]
+}

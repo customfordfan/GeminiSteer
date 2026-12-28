@@ -68,6 +68,16 @@ public sealed class MapBroadcaster : IAsyncDisposable
     private PromptDto _lastPrompt = PromptDto.None;
     // Host-driven Boundary read-frame (menu list + live drive-around recording state).
     public Func<BoundaryDto?>? BoundaryProvider { get; set; }
+    // The guided hand tests (fork only): a version that changes with every change, and the state as JSON,
+    // made on the host loop; read every tick, sent when the version changes.
+    public Func<(long Version, string Json)?>? HandTestsProvider { get; set; }
+    private long _lastHandTestsVersion = long.MinValue;
+    // GPS_Out started with the app (fork only): the same, from GpsOutService.
+    public Func<(long Version, string Json)?>? GpsOutProvider { get; set; }
+    private long _lastGpsOutVersion = long.MinValue;
+    // The restore points (fork only): as the hand tests, a version and the state as JSON made on the host loop.
+    public Func<(long Version, string Json)?>? RestorePointsProvider { get; set; }
+    private long _lastRestorePointsVersion = long.MinValue;
     private long _lastBoundaryFp = long.MinValue;
     // Host-supplied persisted web-camera view (pitch radians, zoom px/m). Read once
     // per connection and sent in the seed so the client restores its last tilt+zoom.
@@ -121,6 +131,12 @@ public sealed class MapBroadcaster : IAsyncDisposable
         };
         if (VtSeedProvider?.Invoke() is { } vt)
             frames.AddRange(vt);
+        if (HandTestsProvider?.Invoke() is { } ht)
+            frames.Add(WireCodec.EncodeHandTests(ht.Json));
+        if (GpsOutProvider?.Invoke() is { } go)
+            frames.Add(WireCodec.EncodeGpsOut(go.Json));
+        if (RestorePointsProvider?.Invoke() is { } rp)
+            frames.Add(WireCodec.EncodeRestorePoints(rp.Json));
         if (HeldToastsProvider?.Invoke() is { } held)
             frames.AddRange(held);
         if (ViewPrefsProvider?.Invoke() is { } vp)
@@ -131,8 +147,8 @@ public sealed class MapBroadcaster : IAsyncDisposable
         if (_coverageProjector.BuildInit() is { } init)
         {
             frames.Add(WireCodec.EncodeCoverageInit(init, reset: true)); // fresh client → rebuild from the seed snapshot
-            if (_coverageProjector.Snapshot() is { } snap)
-                frames.Add(WireCodec.EncodeCoverageCells(snap));
+            foreach (var chunk in _coverageProjector.SnapshotRuns())
+                frames.Add(WireCodec.EncodeCoverageRuns(chunk));
         }
         return frames;
     }
@@ -284,6 +300,27 @@ public sealed class MapBroadcaster : IAsyncDisposable
             await _ws.BroadcastAsync(WireCodec.EncodeWebCards(_projector.BuildWebCards()), ct).ConfigureAwait(false);
         }
 
+        // Guided hand tests (fork only): a test started, a step, a result, a pack loaded.
+        if (HandTestsProvider?.Invoke() is { } hts && hts.Version != _lastHandTestsVersion)
+        {
+            _lastHandTestsVersion = hts.Version;
+            await _ws.BroadcastAsync(WireCodec.EncodeHandTests(hts.Json), ct).ConfigureAwait(false);
+        }
+
+        // GPS_Out (fork only): a path typed, started, stopped running.
+        if (GpsOutProvider?.Invoke() is { } gos && gos.Version != _lastGpsOutVersion)
+        {
+            _lastGpsOutVersion = gos.Version;
+            await _ws.BroadcastAsync(WireCodec.EncodeGpsOut(gos.Json), ct).ConfigureAwait(false);
+        }
+
+        // Restore points (fork only): a point made, deleted or put back, the differences asked for.
+        if (RestorePointsProvider?.Invoke() is { } rps && rps.Version != _lastRestorePointsVersion)
+        {
+            _lastRestorePointsVersion = rps.Version;
+            await _ws.BroadcastAsync(WireCodec.EncodeRestorePoints(rps.Json), ct).ConfigureAwait(false);
+        }
+
         // Field Operations read-frame: field/job add / delete / open.
         var fofp = _projector.FieldOpsFingerprint();
         if (fofp != _lastFieldOpsFp)
@@ -360,7 +397,7 @@ public sealed class MapBroadcaster : IAsyncDisposable
         //
         //  • Cold start / field reload / cell-size change → a full snapshot is needed
         //    (the client has nothing usable). Snapshot now enumerates ONLY painted cells
-        //    (CoverageProjector.Snapshot → GetPaintedDisplayCells, O(worked area) — it no
+        //    (CoverageProjector.SnapshotRuns → GetPaintedDisplayRuns, O(worked area) — it no
         //    longer walks the whole field), and it's built + broadcast on a BACKGROUND
         //    task so the scan can't stall the 10 Hz pose/tick feed (which was the freeze:
         //    the map stopped, then jumped when it resumed). Per-client send gates
@@ -400,8 +437,8 @@ public sealed class MapBroadcaster : IAsyncDisposable
                         try
                         {
                             await _ws.BroadcastAsync(WireCodec.EncodeCoverageInit(cvInit, reset: true), ct).ConfigureAwait(false);
-                            if (_coverageProjector.Snapshot() is { } full)
-                                await _ws.BroadcastAsync(WireCodec.EncodeCoverageCells(full), ct).ConfigureAwait(false);
+                            foreach (var chunk in _coverageProjector.SnapshotRuns())
+                                await _ws.BroadcastAsync(WireCodec.EncodeCoverageRuns(chunk), ct).ConfigureAwait(false);
                         }
                         catch { /* tolerate transient coverage-layer races / cancellation */ }
                         finally { _snapshotInFlight = false; }
@@ -521,6 +558,11 @@ public sealed class MapBroadcaster : IAsyncDisposable
             h = h * 31 + it.AreaHa.GetHashCode();
             h = h * 31 + (it.DriveThru ? 1 : 0);
             h = h * 31 + (it.Hard ? 1 : 0);
+            h = h * 31 + (it.Low ? 1 : 0); // fork only
+            h = h * 31 + (it.IsInner ? 1 : 0);
+            h = h * 31 + it.AtObstacle;
+            h = h * 31 + it.SizeM.GetHashCode();
+            h = h * 31 + it.CircleD.GetHashCode();
         }
         h = h * 31 + b.SelectedIndex;
         h = h * 31 + (b.PlayerVisible ? 1 : 0);

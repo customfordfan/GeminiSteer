@@ -17,6 +17,21 @@ namespace AgOpenWeb.Models
         // (appstate.json), not here.
         public bool StartFullscreen { get; set; } = false;
         public bool ImageryVisible { get; set; } = true;
+        public bool RollingWheels { get; set; } = true;
+        /// <summary>How solid the field data card's background is, percent (<see cref="Configuration.DisplayConfig.FieldCardOpacity"/>; fork only).</summary>
+        public int FieldCardOpacity { get; set; } = 100;
+        /// <summary>The keys of the fork's extras switched off on this computer (<see cref="ForkExtras"/>; fork
+        /// only). Only the ones off are named, so an extra added later starts on.</summary>
+        public List<string> ForkExtrasOff { get; set; } = new();
+        /// <summary>The keys of the fork's extras off by default (<see cref="ForkExtraInfo.OffByDefault"/>) switched on
+        /// on this computer (fork only).</summary>
+        public List<string> ForkExtrasOn { get; set; } = new();
+        /// <summary>The keys of the buttons hidden from the map's bars on this computer (<see cref="BarButtons"/>; fork
+        /// only).</summary>
+        public List<string> BarButtonsHidden { get; set; } = new();
+        /// <summary>The keys of the quick buttons on the bottom bar on this computer, at most five (<see cref="QuickButtons"/>;
+        /// fork only).</summary>
+        public List<string> QuickButtons { get; set; } = new();
         public bool SvennArrowVisible { get; set; } = false;
         public bool KeyboardEnabled { get; set; } = false;
         public bool HeadlandDistanceVisible { get; set; } = true;
@@ -61,7 +76,9 @@ namespace AgOpenWeb.Models
         public bool GridVisible { get; set; } = true;
         public bool CompassVisible { get; set; } = true;
         public bool SpeedVisible { get; set; } = true;
-        public bool ElevationLogEnabled { get; set; } = false;
+        /// <summary>The Elevation Log. A name of its own, so a settings file from when it was off by default opens with it on;
+        /// one switched off since stays off.</summary>
+        public bool GroundLogEnabled { get; set; } = true;
 
         // Display option toggles (preferences). Defaults mirror DisplayConfig.
         public bool PolygonsVisible { get; set; } = true;
@@ -113,8 +130,6 @@ namespace AgOpenWeb.Models
         // GPS settings
         public int GpsUpdateRate { get; set; } = 10; // Hz
         public bool UseRtk { get; set; } = true;
-        public int ImplementReceiverSource { get; set; } = 3; // 0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP
-        public int ImplementReceiverPort { get; set; } = 9990;
 
         // Module presence — which modules the user expects to be present.
         // Drives the aggregate Module-status indicator in the top status strip.
@@ -141,8 +156,25 @@ namespace AgOpenWeb.Models
         /// GPS module when its address is known).</summary>
         public bool RtcmBroadcast { get; set; } = false;
 
+        /// <summary>A GPS on a trailed implement on UDP 9990 (fork only, ConnectionConfig.ImplementGps*).</summary>
+        public bool ImplementGpsEnabled { get; set; } = false;
+        public double ImplementGpsAntennaHeight { get; set; } = 2.0;
+        public double ImplementGpsAntennaRight { get; set; } = 0;
+        public double ImplementGpsAntennaBehindHitch { get; set; } = 0;
+        public bool ImplementGpsRollInvert { get; set; } = false;
+        public double ImplementGpsRollZero { get; set; } = 0;
+        public bool ImplementGpsWorkSwitch { get; set; } = false;
+        /// <summary>Steer the tractor for the implement (fork only, phase 8; ConnectionConfig.ImplementSteerEnabled).</summary>
+        public bool ImplementSteerEnabled { get; set; } = false;
+
         /// <summary>Send PGN 100 (corrected position) for seed monitors and rate controllers.</summary>
         public bool SendCorrectedPosition { get; set; } = false;
+
+        /// <summary>Where GPS_Out.exe is on this computer (GpsOutService): typed on Network IO, "" for none.</summary>
+        public string GpsOutPath { get; set; } = "";
+
+        /// <summary>Start GPS_Out with the app, as AgIO's "Auto run GPS_Out" (Windows only; GpsOutService).</summary>
+        public bool GpsOutAutoStart { get; set; } = false;
 
         /// <summary>NTRIP on/off (Network IO). Off: the app does not connect to a caster.</summary>
         public bool NtripEnabled { get; set; } = true;
@@ -179,6 +211,10 @@ namespace AgOpenWeb.Models
         // Vehicle profile settings
         public string LastUsedVehicleProfile { get; set; } = string.Empty;
         public string LastUsedToolProfile { get; set; } = string.Empty;
+
+        // Implement GPS receiver stream (0=Disabled, 1=GPS2 :2222, 2=GPS1 :2211, 3=Custom UDP port)
+        public int ImplementReceiverSource { get; set; } = 3;
+        public int ImplementReceiverPort { get; set; } = 9990;
 
         // Hotkey bindings (empty = use defaults)
         public Dictionary<string, string> HotkeyBindings { get; set; } = new();

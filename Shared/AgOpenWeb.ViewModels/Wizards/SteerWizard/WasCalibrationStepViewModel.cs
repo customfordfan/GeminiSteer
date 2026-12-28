@@ -7,6 +7,7 @@ using System.Globalization;
 using System.Threading.Tasks;
 using System.Windows.Input;
 
+using AgOpenWeb.Models.Calibration;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Services.Interfaces;
 
@@ -175,13 +176,18 @@ public class WasCalibrationStepViewModel : WizardStepViewModel
         _confirmUtc = default;
 
         var autoSteer = _configService.Store.AutoSteer;
-        if (!WasCalibration.TryZero(autoSteer.WasOffset, actualAngle, autoSteer.CountsPerDegree, out int zeroed))
+        int before = autoSteer.WasOffset;
+        if (!WasCalibration.TryZero(before, actualAngle, autoSteer.CountsPerDegree, out int zeroed))
         {
             TestResult = string.Create(CultureInfo.InvariantCulture,
                 $"Cannot zero: the offset would be beyond ±{WasCalibration.MaxOffset} counts. Check the sensor's mounting and counts per degree.");
+            _configService.Store.Calibrations.Add(WasCalibration.ZeroRecord(CalibrationOutcomes.NotSet, "Steer Wizard",
+                $"Not zeroed: the offset would be beyond ±{WasCalibration.MaxOffset} counts.", actualAngle, before, null, autoSteer.CountsPerDegree));
             return;
         }
         WasOffset = zeroed;
+        _configService.Store.Calibrations.Add(WasCalibration.ZeroRecord(CalibrationOutcomes.Set, "Steer Wizard",
+            "Centre set in the Steer Wizard.", actualAngle, before, zeroed, autoSteer.CountsPerDegree));
         _zeroPending = true;
         _zeroSentUtc = now;
         TestResult = "Centre set: straight ahead now reads 0°.";

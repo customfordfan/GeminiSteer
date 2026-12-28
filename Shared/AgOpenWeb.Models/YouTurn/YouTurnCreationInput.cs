@@ -22,16 +22,37 @@ namespace AgOpenWeb.Models.YouTurn
         public List<BoundaryTurnLine> BoundaryTurnLines { get; set; } = new List<BoundaryTurnLine>();
 
         /// <summary>
-        /// Function to check if a point is inside the turn area.
-        /// Returns: 0 if inside field, non-zero boundary index if inside turn area.
+        /// Function to check if a point is inside the turn area, as AgOpenGPS's
+        /// IsPointInsideTurnArea: 0 in the workable area, -1 outside the outer turn line
+        /// (<see cref="BoundaryTurnLines"/>[0]), k inside obstacle turn line k.
         /// </summary>
         public Func<Vec3, int> IsPointInsideTurnArea { get; set; }
 
         /// <summary>
+        /// Whether a point of a turn being laid out is blocked: inside a turn line
+        /// (<see cref="IsPointInsideTurnArea"/> not 0) or in the room kept round a Go around
+        /// obstacle, which a turn keeps out of as the bent pass does. The generator seats its
+        /// arcs and slides them to the turn line by this test; the crossing a turn is made at
+        /// is still found by the turn lines. Null: the turn lines alone.
+        /// </summary>
+        public Func<Vec3, bool>? IsPointBlockedForTurn { get; set; }
+        /// The longest stretch of the pass outside the turn area that is driven across instead
+        /// of turned at, in metres (GuidanceConfig.UTurnCrossGap); 0 turns at the first crossing.
+        /// </summary>
+        public double MaxGapCrossing { get; set; }
+
+        /// <summary>
+        /// True where a point of the pass may be driven across with the sections off: inside the
+        /// field's outer boundary, outside the headland line and outside every obstacle that is
+        /// not driven through. Null when the field is not known; no gap is crossed then.
+        /// </summary>
+        public Func<Vec3, bool>? IsPointInHeadlandStrip { get; set; }
+
+        /// <summary>
         /// True where a pass may run outside the turn line without ending there: inside the field's
-        /// outer boundary (the test the tractor's own pass gets in PassEnds.Find). The next pass's
-        /// end is found with it too. Null when the field is not known: every point outside the
-        /// turn line is then an end.
+        /// outer boundary and in no U-turn obstacle's turn area (the test the tractor's own pass
+        /// gets in PassEnds.Find). The next pass's end is found with it too. Null when the field
+        /// is not known: every point outside the turn line is then an end.
         /// </summary>
         public Func<Vec3, bool>? IsPointDrivenThrough { get; set; }
 
@@ -43,6 +64,15 @@ namespace AgOpenWeb.Models.YouTurn
         /// Null with a soft fence: the stretch is judged by the pass's line alone.
         /// </summary>
         public Func<Vec3, Vec3, bool>? RigFitsBetween { get; set; }
+
+        /// <summary>
+        /// Rows wider than twice the turn radius get the omega turn (one shape, square to the
+        /// track, landing abreast) and not the wide turn that follows the turn line to the end
+        /// of the next pass. Set for the second try after a wide turn of no U-turn's shape:
+        /// where the next pass runs on far past this one's end, the wide turn runs along the
+        /// turn line all that way.
+        /// </summary>
+        public bool NoWideTurn { get; set; }
 
         // Guidance line data
         /// <summary>
@@ -73,6 +103,21 @@ namespace AgOpenWeb.Models.YouTurn
         /// CABCurve.BuildNewOffsetList, which always offsets the reference curve).
         /// </summary>
         public List<Vec3> ReferenceCurvePoints { get; set; } = new List<Vec3>();
+
+        /// <summary>
+        /// Bends a pass (offset that far from the reference) round the field's Go around
+        /// obstacles, as the pipeline steers it: the pass a turn lands on is built with it, so
+        /// the exit leg joins the line that is driven. Null: passes are not bent.
+        /// </summary>
+        public Func<double, List<Vec3>, List<Vec3>>? BendPass { get; set; }
+
+        /// <summary>
+        /// The current pass before its Go around bends, extended as <see cref="GuidancePoints"/> is;
+        /// null when nothing bends it. An arc seated on a bend is built from the bend's heading to
+        /// land on the next pass at its own (<c>SagittaTurnGeometry.BuildToLine</c>), and a turn
+        /// started on a bend is judged from the heading it starts at. Fork only.
+        /// </summary>
+        public List<Vec3>? StraightGuidancePoints { get; set; }
 
         /// <summary>
         /// For curves: Is vehicle heading same way as curve direction?
@@ -167,17 +212,30 @@ namespace AgOpenWeb.Models.YouTurn
         public double LegLength { get; set; } = 0;
 
         /// <summary>
-        /// When true, prefer the zero-outward-kick exit-counter-arc S-turn
-        /// (<see cref="SagittaTurnGeometry.BuildFenceSafeSTurn"/>) when the target pass is within
-        /// <c>2 * TurnRadius</c> (used beside a hard side fence where Sagitta/Keyhole swings outward).
+        /// The least the exit leg along the next pass is, in metres; the entry leg keeps
+        /// <see cref="LegLength"/>. A turn planned for a front implement's centre needs a few of its
+        /// reaches of straight after the arc for the tractor behind it to come onto the pass.
+        /// 0: the exit leg is the entry leg's length. Fork only.
         /// </summary>
-        public bool PreferFenceSafeSTurn { get; set; }
+        public double MinExitLegLength { get; set; } = 0;
 
         /// <summary>
-        /// When true, allow falling back to <see cref="SagittaTurnGeometry.BuildFenceSafeSTurn"/>
-        /// if both Sagitta/Keyhole and Omega fail to fit inside the turn line beside a side fence.
-        /// Enabled for passive implement steering; left false for legacy tractor-only turns.
+        /// The turn's shape when it is sized for a trailed implement
+        /// (<see cref="Tool.TrailedOpenTurn"/>): it takes the place of the style's own arc, seated
+        /// and held to the turn line the same way, and where it fits nowhere no turn is made (the
+        /// planner then plans as without it). It ends further along the next pass than the turn
+        /// planned for the tractor (<see cref="Tool.TrailedOpenTurn.Shape.RunsOn"/>), so its exit
+        /// leg is shorter by that much: the path ends at the same place. Null: the style's own
+        /// shape. Fork only.
         /// </summary>
-        public bool AllowFenceSafeSTurnFallback { get; set; }
+        public Tool.TrailedOpenTurn.Shape? OpenShape { get; set; }
+
+        /// <summary>
+        /// The turn is the teardrop (<see cref="TeardropTurnGeometry"/>) in place of the style's own
+        /// arc, onto a pass nearer than twice the radius: seated and held to the turn line the same
+        /// way, never on a bend round a Go around obstacle, and where it fits nowhere no turn is made
+        /// (no omega in its place). Fork only.
+        /// </summary>
+        public bool Teardrop { get; set; }
     }
 }

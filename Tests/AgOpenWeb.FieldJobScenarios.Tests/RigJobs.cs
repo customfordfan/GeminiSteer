@@ -81,6 +81,7 @@ public static class RigJobs
             // AgOpenWeb draws the plough 0.9 m from where it works: its map is off by that much at the field's sides.
             Expected = new[] { "MAP-SHOWS-UNSPRAYED", "SPRAYED-NOT-ON-MAP", "TOOL-POSITION-OFF" },
         };
+        foreach (var j in ImplementSteerJobs.Jobs()) yield return j;
         foreach (var j in SkipWorkedJobs.Jobs()) yield return j;
     }
 

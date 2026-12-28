@@ -48,6 +48,8 @@ public sealed record RuntimeStateCapture(string Json, string? FieldDirectory)
                 state.Field.HeadlandDistance,
                 TrackCount = state.Field.Tracks.Count,
                 ActiveTrack = state.Field.ActiveTrack?.Name,
+                // what the active track keeps between sessions: its pass times the pass width plus its nudge (fork only)
+                ActiveTrackNudgeDistance = state.Field.ActiveTrack?.NudgeDistance,
                 OriginLat = state.Field.OriginLatitude,
                 OriginLon = state.Field.OriginLongitude,
                 state.Field.DriftEasting,
@@ -58,6 +60,25 @@ public sealed record RuntimeStateCapture(string Json, string? FieldDirectory)
                 state.Guidance.CrossTrackError,
                 state.Guidance.SteerAngle,
                 state.Guidance.HeadingError,
+                // The pass and the nudge (m, + right of A to B) the line is on: a line 1 m off all day was a nudge
+                // the dump did not show (fork only, 3 Dec 2026). With the track they are for: the GPS cycle sets them,
+                // so until its next fix they are the line steered before Field.ActiveTrack was chosen (Sourcery on
+                // fork #479).
+                Track = state.Guidance.ActiveTrack?.Name,
+                state.Guidance.HowManyPathsAway,
+                state.Guidance.CurrentLineLabel,
+                state.Guidance.NudgeOffset,
+                state.Guidance.IsHeadingSameWay,
+            },
+            // The right-hand buttons as the operator left them: automatic U-turns off was in no
+            // log nor here, and a planned turn lost to it looked like a U-turn bug. Fork only.
+            Operation = new
+            {
+                state.Operation.IsAutoSteerEngaged,
+                state.Operation.IsYouTurnEnabled,
+                state.Operation.IsContourOn,
+                state.Operation.IsSectionAutoMaster,
+                state.Operation.IsSectionManualAll,
             },
             // The skip settings pick the U-turn's target pass (#418).
             FieldTools = new

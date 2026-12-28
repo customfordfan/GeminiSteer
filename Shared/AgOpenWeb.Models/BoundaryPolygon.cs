@@ -45,6 +45,8 @@ public class BoundaryPolygon
         public required Dictionary<(int, int), List<int>> Grid { get; init; } // cell -> segment indices
         public required int GridOffsetE { get; init; } // makes grid indices non-negative
         public required int GridOffsetN { get; init; }
+        public required long Outline { get; init; } // every corner, to the centimetre (OutlineStamp)
+        public required bool Finite { get; init; } // every corner a number (IsFinite); fork only
     }
 
     private Index? _index;
@@ -68,6 +70,8 @@ public class BoundaryPolygon
     private static Index Build(List<BoundaryPoint> points)
     {
         double minE = 0, maxE = 0, minN = 0, maxN = 0;
+        long outline = points.Count;
+        bool finite = true;
         if (points.Count > 0)
         {
             minE = minN = double.MaxValue;
@@ -78,8 +82,23 @@ public class BoundaryPolygon
                 if (pt.Easting > maxE) maxE = pt.Easting;
                 if (pt.Northing < minN) minN = pt.Northing;
                 if (pt.Northing > maxN) maxN = pt.Northing;
+                outline = Mix(Mix(outline ^ Cm(pt.Easting)) ^ Cm(pt.Northing));
+                if (!double.IsFinite(pt.Easting) || !double.IsFinite(pt.Northing)) finite = false;
             }
         }
+
+        // A corner that is no number (fork only): no grid or inside index is built (an infinite corner made the grid's
+        // loop run without end), so nothing is inside and no edge is found near a point; the fork's planner guard counts
+        // such an outline as met (IsFinite, BoxOverlaps). The app's own inputs never give one (a drawn corner is read
+        // only as a finite number, field.geojson holds no NaN): an outline made in code, or a file written elsewhere.
+        if (!finite)
+            return new Index
+            {
+                Source = points, Count = points.Count, Slabs = null, Clear = null,
+                MinEasting = minE, MaxEasting = maxE, MinNorthing = minN, MaxNorthing = maxN,
+                Grid = new Dictionary<(int, int), List<int>>(), GridOffsetE = 0, GridOffsetN = 0,
+                Outline = outline, Finite = false,
+            };
 
         // Grid-based spatial index for fast segment lookup
         var grid = new Dictionary<(int, int), List<int>>();
@@ -120,8 +139,42 @@ public class BoundaryPolygon
             Clear = PolygonClearGrid.Build(slabs),
             MinEasting = minE, MaxEasting = maxE, MinNorthing = minN, MaxNorthing = maxN,
             Grid = grid, GridOffsetE = offsetE, GridOffsetN = offsetN,
+            Outline = outline,
+            Finite = true,
         };
     }
+
+    private static long Cm(double metres) => (long)Math.Round(metres * 100);
+
+    // Scrambles the stamp after each coordinate (splitmix64's last step), so one corner's move is
+    // never undone by a move of its other coordinate: summed as 31 x east + north, a corner moved
+    // 1 cm east and 31 cm south left the stamp as it was.
+    private static long Mix(long value)
+    {
+        unchecked
+        {
+            ulong z = (ulong)value + 0x9E3779B97F4A7C15UL;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            return (long)(z ^ (z >> 31));
+        }
+    }
+
+    /// <summary>
+    /// A fingerprint of the whole outline: every corner, to the centimetre. Worked out with the
+    /// polygon's index (when <see cref="Points"/> is replaced or changes length, or after
+    /// <see cref="UpdateBounds"/>), so reading it costs nothing: the U-turn reads it for every
+    /// obstacle on every cycle a turn is planned (YouTurnCreationService.ObstacleStamp).
+    /// </summary>
+    public long OutlineStamp => Current().Outline;
+
+    /// <summary>
+    /// Whether every corner of the outline is a number (fork only): one that is not (NaN, infinity) can't be judged
+    /// against a place, so the planner's obstacle guard (<c>GpsPipelineService.ObstacleNearSegment</c>) counts such an
+    /// outline as met rather than as clear. Read from the polygon's index: nothing more once it is built, and the first
+    /// read after <see cref="Points"/> is replaced or changes length builds it, as any read of the index does.
+    /// </summary>
+    public bool IsFinite => Current().Finite;
 
     /// <summary>
     /// Get segment indices near a point (from spatial index)
@@ -152,9 +205,97 @@ public class BoundaryPolygon
     }
 
     /// <summary>
-    /// Whether this is a drive-through boundary (true) or avoid boundary (false)
+    /// What the tractor does at this inner boundary when a pass meets it (an outer boundary
+    /// keeps the default and never uses it).
     /// </summary>
-    public bool IsDriveThrough { get; set; } = false;
+    public ObstacleAction AtObstacle { get; set; } = ObstacleAction.Turn;
+
+    /// <summary>
+    /// The circle this inner boundary was made from (a tree), or null for a drawn shape. The
+    /// points are its polygon (<see cref="ObstacleCircle.ToPoints"/>); set both together with
+    /// <see cref="SetCircle"/>.
+    /// </summary>
+    public ObstacleCircle? Circle { get; set; }
+
+    /// <summary>This boundary becomes <paramref name="circle"/>: its polygon and the circle.</summary>
+    public void SetCircle(ObstacleCircle circle)
+    {
+        Points = circle.ToPoints();
+        Circle = circle;
+        UpdateBounds();
+    }
+
+    /// <summary>
+    /// Whether this is a drive-through boundary (true) or avoid boundary (false): the
+    /// <see cref="ObstacleAction.DriveThrough"/> choice, as AgOpenGPS's flag. Clearing it makes
+    /// a drive-through boundary a U-turn one and leaves the other choices as they are.
+    /// </summary>
+    public bool IsDriveThrough
+    {
+        get => AtObstacle == ObstacleAction.DriveThrough;
+        set
+        {
+            if (value) AtObstacle = ObstacleAction.DriveThrough;
+            else if (AtObstacle == ObstacleAction.DriveThrough) AtObstacle = ObstacleAction.Turn;
+        }
+    }
+
+    /// <summary>
+    /// The longest distance across the polygon, between its two farthest points, metres: an
+    /// obstacle's size in the boundary list. The two farthest points are corners of its convex
+    /// hull, found round the hull with rotating calipers: the boundary list measures every
+    /// obstacle each time it is shown, and every pair of a recorded pond's thousands of points
+    /// held up the host.
+    /// </summary>
+    public double LongestSpan()
+    {
+        var hull = ConvexHull(Points);
+        int h = hull.Count;
+        if (h < 2) return 0;
+        if (h == 2) return Math.Sqrt(Distance2(hull[0], hull[1]));
+        double best = 0;
+        int k = 1;
+        for (int i = 0; i < h; i++)
+        {
+            var a = hull[i];
+            var b = hull[(i + 1) % h];
+            // The corner farthest from edge a-b; it moves on round the hull as the edge does.
+            while (Area2(a, b, hull[(k + 1) % h]) > Area2(a, b, hull[k])) k = (k + 1) % h;
+            best = Math.Max(best, Math.Max(Distance2(a, hull[k]), Distance2(b, hull[k])));
+        }
+        return Math.Sqrt(best);
+    }
+
+    private static double Distance2((double E, double N) a, (double E, double N) b) =>
+        (a.E - b.E) * (a.E - b.E) + (a.N - b.N) * (a.N - b.N);
+
+    private static double Area2((double E, double N) a, (double E, double N) b, (double E, double N) c) =>
+        Math.Abs((b.E - a.E) * (c.N - a.N) - (b.N - a.N) * (c.E - a.E));
+
+    // Andrew's monotone chain: the convex hull's corners counter-clockwise, none in a line.
+    private static List<(double E, double N)> ConvexHull(List<BoundaryPoint> points)
+    {
+        var p = new List<(double E, double N)>(points.Count);
+        foreach (var pt in points) p.Add((pt.Easting, pt.Northing));
+        p.Sort((x, y) => x.E != y.E ? x.E.CompareTo(y.E) : x.N.CompareTo(y.N));
+        if (p.Count < 3) return p;
+        var hull = new List<(double E, double N)>(p.Count + 1);
+        static double Cross((double E, double N) o, (double E, double N) a, (double E, double N) b) =>
+            (a.E - o.E) * (b.N - o.N) - (a.N - o.N) * (b.E - o.E);
+        foreach (var pt in p)
+        {
+            while (hull.Count >= 2 && Cross(hull[^2], hull[^1], pt) <= 0) hull.RemoveAt(hull.Count - 1);
+            hull.Add(pt);
+        }
+        int lower = hull.Count + 1;
+        for (int i = p.Count - 2; i >= 0; i--)
+        {
+            while (hull.Count >= lower && Cross(hull[^2], hull[^1], p[i]) <= 0) hull.RemoveAt(hull.Count - 1);
+            hull.Add(p[i]);
+        }
+        hull.RemoveAt(hull.Count - 1);
+        return hull;
+    }
 
     /// <summary>
     /// Hard boundary: there are obstacles/objects (fence, building, trees) right
@@ -162,7 +303,48 @@ public class BoundaryPolygon
     /// U-turn. Soft boundaries (default) allow the implement to swing close, as
     /// today. Used by the U-turn clearance check to keep the implement clear.
     /// </summary>
-    public bool IsHard { get; set; } = false;
+    public bool IsHard
+    {
+        get => _isHard;
+        set
+        {
+            _isHard = value;
+            if (!value) _isLow = false; // a soft obstacle is never low (fork only)
+        }
+    }
+    private bool _isHard;
+
+    private bool _isLow;
+    /// <summary>
+    /// A low obstacle (a ditch, a drain): <see cref="ObstacleLevel.Low"/>. Only an obstacle that is
+    /// <see cref="IsHard"/> is low (set on a soft one, it stays not low), and a low one is hard for
+    /// the tractor everywhere: everything that reads <see cref="IsHard"/> keeps the tractor and the
+    /// implement out of it, as before. Only an implement whose tool profile passes over low obstacles
+    /// may go over it. Fork only.
+    /// </summary>
+    public bool IsLow
+    {
+        get => _isLow;
+        set => _isLow = value && _isHard;
+    }
+
+    /// <summary>
+    /// Whether the implement must keep out of this boundary: <see cref="IsHard"/>, unless it is low and the implement
+    /// loaded passes over low obstacles (<see cref="Configuration.ToolConfig.MayPassOverLowObstacles"/>). Only the
+    /// implement's checks ask this; the tractor keeps out of a low obstacle as of a hard one. Fork only.
+    /// </summary>
+    public bool IsHardForImplement(bool implementPassesOverLow) => IsHard && !(IsLow && implementPassesOverLow);
+
+    /// <summary>Soft, low or hard (<see cref="IsHard"/> and <see cref="IsLow"/> together); fork only.</summary>
+    public ObstacleLevel Level
+    {
+        get => !IsHard ? ObstacleLevel.Soft : IsLow ? ObstacleLevel.Low : ObstacleLevel.Hard;
+        set
+        {
+            IsHard = value != ObstacleLevel.Soft;
+            IsLow = value == ObstacleLevel.Low;
+        }
+    }
 
     /// <summary>
     /// Area in square meters (calculated from points)
@@ -211,6 +393,25 @@ public class BoundaryPolygon
     {
         if (Points.Count < 3) return false;
         return Current().Slabs?.Contains(easting, northing) ?? false;
+    }
+
+    /// <summary>
+    /// Whether the polygon's bounding box overlaps the box given. Read from the polygon's index (as
+    /// <see cref="IsPointInside"/>): nothing more once it is built (the first read after <see cref="Points"/> is replaced
+    /// or changes length builds it), so a look for a piece near the outline leaves out an outline whose
+    /// box is nowhere near before walking its edges (fork only: the planner's obstacle guard,
+    /// <c>GpsPipelineService.ObstacleNearSegment</c>, walked every edge of every obstacle for each piece of its reach).
+    /// </summary>
+    public bool BoxOverlaps(double minEasting, double maxEasting, double minNorthing, double maxNorthing)
+    {
+        if (Points.Count == 0) return false;
+        var index = Current();
+        // An outline with a corner that is no number has no box to judge by: it overlaps every box, so a look for an
+        // obstacle near a piece never passes it over as clear (Sourcery's fourteenth review of fork #678: its box, made
+        // of the corners that are numbers, left it out).
+        if (!index.Finite) return true;
+        return index.MaxEasting >= minEasting && index.MinEasting <= maxEasting
+            && index.MaxNorthing >= minNorthing && index.MinNorthing <= maxNorthing;
     }
 
     /// <summary>

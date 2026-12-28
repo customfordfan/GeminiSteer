@@ -322,6 +322,56 @@ public class CorrectedPositionPgnPipelineTests
         Assert.That(_toGpsLoopback[0][43], Is.EqualTo(0));
     }
 
+    // A fix at (east, north) metres from the origin, the tractor's nose east (IMU 90°),
+    // the receiver's own course the way it moves.
+    private static GpsData Moving(double east, double north, double course)
+    {
+        var at = new LocalPlane(Origin, new SharedFieldProperties()).ConvertGeoCoordToWgs84(new GeoCoord(north, east));
+        return new GpsData
+        {
+            CurrentPosition = new Position
+            {
+                Latitude = at.Latitude, Longitude = at.Longitude,
+                Heading = course, Speed = 2.0,
+            },
+            FixQuality = 4,
+            ImuValid = true,
+            ImuHeading = 90,
+            IsValid = true,
+        };
+    }
+
+    private double LastHeading() => BinaryPrimitives.ReadDoubleLittleEndian(_toModules[^1].AsSpan(21, 8));
+
+    [Test]
+    public void Reversing_HeadingIsTheWayItMoves_AndForwardAgainTheNose()
+    {
+        // GPS_Out puts PGN 100's heading in $GPRMC / $GPVTG as the track angle. A display
+        // reading NMEA (a John Deere 2630) takes it as the way the position moves; the fused
+        // heading faces the nose in reverse, so backing it was 180° out and the trailed
+        // implement flicked to one side as the tractor drove forward again (a tester's
+        // AgOpenGPS 6.8.6, the same change made there).
+        double e = 0;
+        for (int i = 0; i < 30; i++) { e += 0.2; _gps.UpdateGpsData(Moving(e, 0, 90)); }
+        Assert.That(LastHeading(), Is.EqualTo(90).Within(1), "forward: the nose");
+
+        for (int i = 0; i < 30; i++) { e -= 0.2; _gps.UpdateGpsData(Moving(e, 0, 270)); }
+        Assert.That(LastHeading(), Is.EqualTo(270).Within(1), "reversing: the way it moves");
+
+        for (int i = 0; i < 30; i++) { e += 0.2; _gps.UpdateGpsData(Moving(e, 0, 90)); }
+        Assert.That(LastHeading(), Is.EqualTo(90).Within(1), "forward again: the nose");
+    }
+
+    [TestCase(90, false, 90)]
+    [TestCase(90, true, 270)]
+    [TestCase(270, true, 90)]
+    [TestCase(180, true, 0)]
+    [TestCase(359.5, true, 179.5)]
+    public void CorrectedPositionHeading_TurnsOnlyInReverse(double heading, bool reverse, double sent)
+    {
+        Assert.That(GpsPipelineService.CorrectedPositionHeading(heading, reverse), Is.EqualTo(sent).Within(1e-9));
+    }
+
     [Test]
     public void GpsData_SentOncePerFix_AsItCameIn()
     {

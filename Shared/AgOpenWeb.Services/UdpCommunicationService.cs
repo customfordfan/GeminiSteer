@@ -15,6 +15,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.GPS;
 using AgOpenWeb.Services.AutoSteer;
 using AgOpenWeb.Services.Interfaces;
+using AgOpenWeb.Models.State;
 using AgOpenWeb.Services.Network;
 
 namespace AgOpenWeb.Services;
@@ -57,28 +58,42 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
         public readonly bool SwitchControlOnly;
         public readonly byte[] Buffer = new byte[1024];
         public EndPoint Remote = new IPEndPoint(IPAddress.Any, 0);
-        public Listener(Socket socket, GpsSource source, bool switchControlOnly = false)
+        /// <summary>The socket tells which network link each datagram came in on, and nothing is
+        /// used from a module heard on two (null: it can't tell, everything is used, as before).
+        /// The service's one detector, shared by every such socket. Set to null if the system turns
+        /// out not to give the link after all.</summary>
+        public TwoLinkDetector? Links;
+        public Listener(Socket socket, GpsSource source, bool switchControlOnly = false, TwoLinkDetector? links = null)
         {
-            Socket = socket; Source = source; SwitchControlOnly = switchControlOnly;
+            Socket = socket; Source = source; SwitchControlOnly = switchControlOnly; Links = links;
         }
     }
     private readonly List<Listener> _listeners = new();
+
+    // One for every socket that gives the link: a module found on two links on one port is held back
+    // on the others too (one each, its datagrams went on being used on the GPS ports until each
+    // found it too; Sourcery on fork #328). A new one at each start, as the sockets are.
+    private TwoLinkDetector _linkDetector = new();
     private CancellationTokenSource? _cancellationTokenSource;
     private bool _isDisposed;
 
     // AutoSteer service for zero-copy GPS processing
     private IAutoSteerService? _autoSteerService;
-    private IImplementReceiverService? _implementReceiverService;
 
     // Auto-discovery: broadcast on all interfaces until a module responds
     private List<IPEndPoint> _discoveryEndpoints = new();
-    private IPEndPoint? _lockedEndpoint;
+    // Once a module answers: where the module PGNs go (the locked endpoint first, then loopback,
+    // or loopback alone for a module that answers from loopback: the HAT's daemon, the
+    // simulator). One array, swapped whole, so the send path never sees half a change.
+    private IPEndPoint[]? _lockedTargets;
     private DateTime _lastModuleResponse = DateTime.MinValue;
     // Set by the network watcher (an address changed, or its heartbeat), so a link that
     // comes up after the app started (Ethernet to the AiO, Wi-Fi at boot) is broadcast to
     // on the next send (#385).
     private int _refreshRequested;
     private static readonly IPEndPoint _localhostEndpoint = new(IPAddress.Loopback, 8888);
+    // After _localhostEndpoint: static fields are made in the order they are written.
+    private static readonly IPEndPoint[] _loopbackOnly = { _localhostEndpoint };
     // AgIO's loopback port: AgOpenGPS sends PGNs to the loopback broadcast so every program
     // bound to 17777 gets a copy. Apple platforms accept a loopback broadcast but never
     // deliver it, so there it goes to 127.0.0.1 (one listener).
@@ -113,8 +128,8 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
     private const int HELLO_TIMEOUT_MS = 3000; // 3 seconds for hello response (tolerates Wi-Fi jitter)
     private const int DATA_TIMEOUT_STEER_MACHINE_MS = 1500; // 50Hz data, allow 1500ms for Wi-Fi latency jitter
-    // The machine module's own PGN 237 (five times a second or more)
-    // counts in the same window as its hello reply.
+    // The machine module's own messages (PGN 237 five times a second or more; a sprayer's 160 and
+    // 161 once a second) count in the same window as its hello reply.
     private const int DATA_TIMEOUT_MACHINE_MS = HELLO_TIMEOUT_MS;
     private const int DATA_TIMEOUT_IMU_MS = 1500; // 10Hz data, allow 1500ms for Wi-Fi latency jitter
 
@@ -163,11 +178,6 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
         _autoSteerService = autoSteerService;
     }
 
-    public void SetImplementReceiverService(IImplementReceiverService? service)
-    {
-        _implementReceiverService = service;
-    }
-
     public async Task StartAsync()
     {
         if (IsConnected) return;
@@ -176,6 +186,9 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
         {
             // Get local IP address
             LocalIPAddress = GetLocalIPAddress();
+
+            // Every link, but for a harness: a real module on the network is no part of its run.
+            var listenOn = _localNetworkInfoProvider.LoopbackOnly ? IPAddress.Loopback : IPAddress.Any;
 
             // Create UDP socket on port 9999
             _udpSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
@@ -195,9 +208,10 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                 _udpSocket.IOControl((IOControlCode)SIO_UDP_CONNRESET, new byte[] { 0 }, null);
             }
 
-            _udpSocket.Bind(new IPEndPoint(IPAddress.Any, ModulePort));
+            _udpSocket.Bind(new IPEndPoint(listenOn, ModulePort));
             _listeners.Clear();
-            _listeners.Add(new Listener(_udpSocket, GpsSource.ModulePort));
+            var detector = _linkDetector = new TwoLinkDetector();
+            _listeners.Add(new Listener(_udpSocket, GpsSource.ModulePort, links: TryAskLinkInfo(_udpSocket) ? detector : null));
 
             // Ace's GPS ports: a bridge that keeps two receivers apart sends GPS1 to 2211 and
             // GPS2 to 2222. Text only; a port another program holds is logged and skipped.
@@ -208,8 +222,8 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                     var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                     s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                     s.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReceiveBuffer, 65536);
-                    s.Bind(new IPEndPoint(IPAddress.Any, port));
-                    _listeners.Add(new Listener(s, source));
+                    s.Bind(new IPEndPoint(listenOn, port));
+                    _listeners.Add(new Listener(s, source, links: TryAskLinkInfo(s) ? detector : null));
                 }
                 catch (Exception ex)
                 {
@@ -235,7 +249,7 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
             // Discover broadcast endpoints on all network interfaces
             _discoveryEndpoints = GetBroadcastEndpoints();
-            _lockedEndpoint = null;
+            _lockedTargets = null;
 
             IsConnected = true;
 
@@ -283,7 +297,25 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
     internal IReadOnlyList<IPEndPoint> DiscoveryEndpoints => _discoveryEndpoints;
 
-    public void SendToModules(byte[] data)
+    /// <summary>Where a module packet goes: the found module's, or every interface's broadcast
+    /// (and loopback) while none is found, or when none has answered for
+    /// <see cref="ModuleTimeoutSeconds"/>. The hello goes to every interface whatever is found
+    /// (once a second): a module on the cable beside one on loopback is found too (#1088).</summary>
+    internal IReadOnlyList<IPEndPoint> ModuleTargets(bool hello)
+    {
+        if (_lockedTargets != null &&
+            (DateTime.UtcNow - _lastModuleResponse).TotalSeconds > ModuleTimeoutSeconds)
+            _lockedTargets = null;
+        if (hello) return _discoveryEndpoints;
+        return (IReadOnlyList<IPEndPoint>?)_lockedTargets ?? _discoveryEndpoints;
+    }
+
+    internal void RefreshDiscoveryForTest() => _discoveryEndpoints = GetBroadcastEndpoints();
+    internal void ModuleLastHeardForTest(DateTime utc) => _lastModuleResponse = utc;
+
+    public void SendToModules(byte[] data) => SendToModules(data, hello: false);
+
+    private void SendToModules(byte[] data, bool hello)
     {
         if (!IsConnected || _udpSocket == null) return;
 
@@ -296,25 +328,9 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
         RefreshDiscoveryIfDue();
 
-        // Check for module timeout -> go back to discovery
-        if (_lockedEndpoint != null &&
-            (DateTime.UtcNow - _lastModuleResponse).TotalSeconds > ModuleTimeoutSeconds)
-        {
-            _lockedEndpoint = null;
-        }
-
-        if (_lockedEndpoint != null)
-        {
-            // Connected: send to locked endpoint + localhost only
-            SendPacket(data, _lockedEndpoint);
-            SendPacket(data, _localhostEndpoint);
-        }
-        else
-        {
-            // Discovery: broadcast on all interfaces
-            foreach (var ep in _discoveryEndpoints)
-                SendPacket(data, ep);
-        }
+        var targets = ModuleTargets(hello);
+        for (int i = 0; i < targets.Count; i++)
+            SendPacket(data, targets[i]);
 
         if (perf)
         {
@@ -389,7 +405,7 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
     public void SendHelloPacket()
     {
-        SendToModules(PgnBuilder.BuildHelloPacket());
+        SendToModules(PgnBuilder.BuildHelloPacket(), hello: true);
     }
 
     public bool IsModuleHelloOk(ModuleType moduleType)
@@ -441,10 +457,164 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
     {
         try
         {
+            if (l.Links != null)
+            {
+                try
+                {
+                    l.Socket.BeginReceiveMessageFrom(l.Buffer, 0, l.Buffer.Length, SocketFlags.None,
+                        ref l.Remote, ReceiveCallback, l);
+                    return;
+                }
+                catch (Exception ex) when (ex is not ObjectDisposedException)
+                {
+                    // Never lose the modules over it: receive as before, every datagram taken.
+                    NoLinkInfo(l, ex);
+                }
+            }
             l.Socket.BeginReceiveFrom(l.Buffer, 0, l.Buffer.Length, SocketFlags.None,
                 ref l.Remote, ReceiveCallback, l);
         }
         catch { }
+    }
+
+    private void NoLinkInfo(Listener l, Exception ex)
+    {
+        l.Links = null;
+        _logger.LogWarning("[UDP] port {Port}: the system does not say which network link a datagram came in on "
+            + "({Message}); a module heard on two links can't be detected, everything is used", (l.Socket.LocalEndPoint as IPEndPoint)?.Port, ex.Message);
+    }
+
+    /// <summary>
+    /// Ask the socket to say which network link each datagram came in on (IP_PKTINFO). A socket
+    /// bound to every address gets a broadcast once per link on the modules' subnet: a tablet on
+    /// cable and on Wi-Fi to the same router got each fix and each PGN 253 twice, the Wi-Fi copy
+    /// late (0.3 to 1.7 s), and AutoSteer went off over and over (a tester's Puma,
+    /// 20 Nov 2026). False where the system can't: everything is then taken, as before.
+    /// </summary>
+    private static bool TryAskLinkInfo(Socket s)
+    {
+        try
+        {
+            s.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The datagram in <paramref name="l"/>'s buffer comes from a module heard on two network links
+    /// (<see cref="TwoLinkDetector"/>): not used. Each detection and its end is logged with both links.
+    /// Only what the app uses counts (<see cref="TwoLinkDetector.IsModuleData"/>).
+    /// </summary>
+    private bool IsFromModuleOnTwoLinks(Listener l, int link, int bytes)
+    {
+        if (l.Links == null || link <= 0 || l.Remote is not IPEndPoint remote) return false;
+        Span<byte> addr = stackalloc byte[16];
+        if (!remote.Address.TryWriteBytes(addr, out int n) || n != 4) return false;
+        uint sender = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(addr);
+
+        bool take = l.Links.Take(sender, link, l.Buffer.AsSpan(0, bytes), Environment.TickCount64, out var change);
+        if (change != TwoLinkDetector.Change.None)
+        {
+            var (a, b) = l.Links.Links(sender);
+            var from = remote.Address;
+            // Off the receive path: listing the system's links can take a while.
+            _ = Task.Run(() =>
+            {
+                if (change == TwoLinkDetector.Change.Detected)
+                    _logger.LogWarning("[UDP] {Module} is heard on two network links, {A} and {B}: nothing from it is used "
+                        + "until {Fix} (on cable and Wi-Fi to the same router everything comes twice, the Wi-Fi copy "
+                        + "late; module data needs the cable)", from, LinkWords(a), LinkWords(b),
+                        IsCableAndWiFi(a, b) ? "the Wi-Fi is off" : "one is disconnected");
+                else
+                    _logger.LogWarning("[UDP] {Module} is heard on one network link again: used", from);
+            });
+        }
+        return !take;
+    }
+
+    private readonly List<TwoLinkDetector.ModuleOnTwoLinks> _twoLinks = new();
+
+    /// <summary>The detector of each listening socket (null: it does not give the link), for the tests.</summary>
+    internal TwoLinkDetector?[] SocketDetectors() => _listeners.Select(l => l.Links).ToArray();
+
+    /// <inheritdoc />
+    public IReadOnlyList<AgOpenWeb.Models.State.SecondLink> GetSecondLinks()
+    {
+        lock (_twoLinks)
+        {
+            _twoLinks.Clear();
+            // The one detector, read once: no copy of the sockets' list made on every call (the
+            // host loop asks ten times a second), and none read while a start or stop changes it.
+            var detector = _linkDetector;
+            if (detector.Any()) detector.AddTo(_twoLinks, Environment.TickCount64);
+            if (_twoLinks.Count == 0) return Array.Empty<AgOpenWeb.Models.State.SecondLink>();
+            var list = new AgOpenWeb.Models.State.SecondLink[_twoLinks.Count];
+            for (int i = 0; i < list.Length; i++)
+            {
+                var m = _twoLinks[i];
+                string ip = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{m.Sender >> 24}.{(m.Sender >> 16) & 255}.{(m.Sender >> 8) & 255}.{m.Sender & 255}");
+                var (nameA, kindA) = CachedLink(m.LinkA);
+                var (nameB, kindB) = CachedLink(m.LinkB);
+                list[i] = new AgOpenWeb.Models.State.SecondLink(ip, nameA, kindA, nameB, kindB, m.NotUsed, m.Times, m.Now);
+            }
+            return list;
+        }
+    }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string Name, LinkKind Kind)> _links = new();
+
+    // A link's name and kind without waiting: the first time, its index while it is looked up.
+    private (string Name, LinkKind Kind) CachedLink(int index)
+    {
+        if (_links.TryGetValue(index, out var link)) return link;
+        _links[index] = ($"link {index}", LinkKind.Unknown);
+        _ = Task.Run(() => Link(index));
+        return _links[index];
+    }
+
+    /// <summary>A network link's name and kind ("Wi-Fi", Wi-Fi), or its index.</summary>
+    private (string Name, LinkKind Kind) Link(int index)
+    {
+        try
+        {
+            foreach (var nic in System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces())
+            {
+                try
+                {
+                    if (nic.GetIPProperties().GetIPv4Properties()?.Index == index)
+                        return _links[index] = (nic.Name, KindOf(nic.NetworkInterfaceType));
+                }
+                catch (Exception) { /* no IPv4 on it */ }
+            }
+        }
+        catch (Exception) { /* the system won't list them */ }
+        return ($"link {index}", LinkKind.Unknown);
+    }
+
+    /// <summary>Cable or Wi-Fi, as the operator would say it.</summary>
+    internal static LinkKind KindOf(System.Net.NetworkInformation.NetworkInterfaceType type) => type switch
+    {
+        System.Net.NetworkInformation.NetworkInterfaceType.Wireless80211 => LinkKind.WiFi,
+        System.Net.NetworkInformation.NetworkInterfaceType.Ethernet
+            or System.Net.NetworkInformation.NetworkInterfaceType.Ethernet3Megabit
+            or System.Net.NetworkInformation.NetworkInterfaceType.FastEthernetT
+            or System.Net.NetworkInformation.NetworkInterfaceType.FastEthernetFx
+            or System.Net.NetworkInformation.NetworkInterfaceType.GigabitEthernet => LinkKind.Cable,
+        _ => LinkKind.Unknown,
+    };
+
+    // For the log: "Ethernet 2 (cable)".
+    private bool IsCableAndWiFi(int a, int b) => SecondLink.IsCableAndWiFi(Link(a).Kind, Link(b).Kind);
+
+    private string LinkWords(int index)
+    {
+        var (name, kind) = Link(index);
+        return kind switch { LinkKind.Cable => $"{name} (cable)", LinkKind.WiFi => $"{name} (Wi-Fi)", _ => name };
     }
 
     private void ReceiveCallback(IAsyncResult ar)
@@ -454,9 +624,23 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
         try
         {
-            int bytesReceived = l.Socket.EndReceiveFrom(ar, ref l.Remote);
+            int bytesReceived;
+            int link = 0;
+            if (l.Links != null)
+            {
+                SocketFlags flags = SocketFlags.None;
+                bytesReceived = l.Socket.EndReceiveMessageFrom(ar, ref flags, ref l.Remote, out IPPacketInformation info);
+                link = info.Interface;
+            }
+            else
+            {
+                bytesReceived = l.Socket.EndReceiveFrom(ar, ref l.Remote);
+            }
 
-            if (bytesReceived > 0)
+            // When it came off the socket, before anything else is done with it (the order of two
+            // datagrams on two sockets, each with a receive loop of its own).
+            long received = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (bytesReceived > 0 && !IsFromModuleOnTwoLinks(l, link, bytesReceived))
             {
                 // ZERO-COPY PATH: GPS text (a line, or the rest of a line a bridge cut)
                 // goes to the line splitter + parser straight from the receive buffer
@@ -468,26 +652,18 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                 {
                     if (bytesReceived > 3 && datagram[0] == PgnMessage.HEADER1 && datagram[1] == PgnMessage.HEADER2
                         && datagram[3] == PgnNumbers.SWITCH_CONTROL)
-                        ProcessReceivedData(datagram.ToArray(), (IPEndPoint)l.Remote);
+                        ProcessReceivedData(datagram.ToArray(), (IPEndPoint)l.Remote, received);
                 }
                 else
                 {
-                    bool isText = Gps.NmeaLineSplitter.IsTextDatagram(datagram);
-                    if (isText && _implementReceiverService != null && _implementReceiverService.ShouldInterceptUdpSource(l.Source))
-                    {
-                        _implementReceiverService.ProcessGpsDatagram(datagram, l.Source, l.Remote as IPEndPoint);
-                    }
-                    else
-                    {
-                        if (_autoSteerService != null && isText)
-                            _autoSteerService.ProcessGpsDatagram(datagram, l.Source);
+                    if (_autoSteerService != null && Gps.NmeaLineSplitter.IsTextDatagram(datagram))
+                        _autoSteerService.ProcessGpsDatagram(datagram, l.Source);
 
-                        // Now copy for other consumers (events, logging, etc.)
-                        byte[] data = new byte[bytesReceived];
-                        Array.Copy(l.Buffer, data, bytesReceived);
+                    // Now copy for other consumers (events, logging, etc.)
+                    byte[] data = new byte[bytesReceived];
+                    Array.Copy(l.Buffer, data, bytesReceived);
 
-                        ProcessReceivedData(data, (IPEndPoint)l.Remote);
-                    }
+                    ProcessReceivedData(data, (IPEndPoint)l.Remote, received);
                 }
             }
         }
@@ -502,6 +678,10 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
             // Socket closed during shutdown — stop the receive loop. From PR #278.
             return;
         }
+        catch (NotSupportedException ex) when (l.Links != null)
+        {
+            NoLinkInfo(l, ex);
+        }
         catch (Exception ex)
         {
             // Unexpected — at least trace instead of silently swallowing.
@@ -513,7 +693,7 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
             BeginReceive(l);
     }
 
-    private void ProcessReceivedData(byte[] data, IPEndPoint remoteEndPoint)
+    private void ProcessReceivedData(byte[] data, IPEndPoint remoteEndPoint, long receivedTicks)
     {
         // PERF-05 #6 (UDP RX). Cycle = one inbound packet processed.
         // Captures DataReceived subscriber cost (NMEA parse, GpsData alloc,
@@ -540,7 +720,8 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                     Data = data,
                     RemoteEndPoint = remoteEndPoint,
                     PGN = pgn,
-                    Timestamp = DateTime.Now
+                    Timestamp = DateTime.Now,
+                    ReceivedTicks = receivedTicks
                 });
             }
             else if (data.Length > 0 && (data[0] == (byte)'$' || data[0] == (byte)'#' || data[0] == (byte)'%'))
@@ -557,7 +738,8 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                     Data = data,
                     RemoteEndPoint = remoteEndPoint,
                     PGN = 0, // Special PGN for NMEA text
-                    Timestamp = DateTime.Now
+                    Timestamp = DateTime.Now,
+                    ReceivedTicks = receivedTicks
                 });
             }
         }
@@ -682,7 +864,7 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
                 _lastModuleResponse = DateTime.UtcNow;
                 break;
 
-            // Machine module: its hello reply here, its own PGN 237 below.
+            // Machine module: its hello reply here, its own messages (237, 160, 161) below.
             case PgnNumbers.HELLO_FROM_MACHINE:  // 123
                 _lastHelloFromMachine = now;
                 _machineIp = remoteIp;
@@ -720,10 +902,14 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
             // five times a second or more; on the hello alone the Modules dot went amber for
             // seconds with the module working.
             case PgnNumbers.FROM_MACHINE: // 237 - what the module's outputs do
+            case PgnNumbers.SPRAYER_DATA: // 160 - sprayer readings from the machine module; SprayerService reads it
+            case PgnNumbers.SPRAYER_PROCESS_DATA: // 161 - the module's own rate, target and alarms; SprayerService reads it
                 _lastDataFromMachine = now;
                 _machineIp = remoteIp;
                 _lastModuleResponse = DateTime.UtcNow;
-                _machineStream.Record();
+                // System Data's line is PGN 237's own stream: the sprayer's 160 and 161 come at
+                // their own rates, and counted in they made its rate and gaps wrong.
+                if (pgn == PgnNumbers.FROM_MACHINE) _machineStream.Record();
                 break;
 
             default:
@@ -774,8 +960,9 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
 
     public string? GetActiveModuleSubnet()
     {
-        var locked = _lockedEndpoint;
-        if (locked != null)
+        // Not a module on loopback: the corrections go to the subnet's broadcast (#1088).
+        var locked = _lockedTargets?[0];
+        if (locked != null && !IPAddress.IsLoopback(locked.Address))
         {
             var b = locked.Address.GetAddressBytes();
             return $"{b[0]}.{b[1]}.{b[2]}";
@@ -848,25 +1035,39 @@ public class UdpCommunicationService : IUdpCommunicationService, IDisposable
     /// </summary>
     private void ResetDiscovery()
     {
-        _lockedEndpoint = null;
+        _lockedTargets = null;
         _discoveryEndpoints = GetBroadcastEndpoints();
     }
 
     /// <summary>
     /// Lock outgoing packets to the subnet of a responding module.
-    /// Assumes /24 subnet (most common for field hardware).
+    /// Assumes /24 subnet (most common for field hardware). A module that answers from
+    /// loopback (the HAT's daemon, the simulator) locks to loopback: until #1088 it left the
+    /// app in discovery, every PGN broadcast on every interface (the tablets' Wi-Fi too). A
+    /// module on a LAN after one on loopback moves the lock to its subnet; loopback keeps
+    /// every packet either way.
     /// </summary>
     private void LockToSubnet(IPAddress remoteIP)
     {
         _lastModuleResponse = DateTime.UtcNow;
 
-        if (_lockedEndpoint != null || IPAddress.IsLoopback(remoteIP))
+        if (IPAddress.IsLoopback(remoteIP))
+        {
+            if (_lockedTargets == null)
+            {
+                _lockedTargets = _loopbackOnly;
+                System.Diagnostics.Debug.WriteLine("Auto-discovery: locked to loopback");
+            }
+            return;
+        }
+        if (_lockedTargets != null && _lockedTargets != _loopbackOnly)
             return;
 
         var ipBytes = remoteIP.GetAddressBytes();
         ipBytes[3] = 255;
-        _lockedEndpoint = new IPEndPoint(new IPAddress(ipBytes), 8888);
-        System.Diagnostics.Debug.WriteLine($"Auto-discovery: locked to subnet {_lockedEndpoint}");
+        var locked = new IPEndPoint(new IPAddress(ipBytes), 8888);
+        _lockedTargets = new[] { locked, _localhostEndpoint };
+        System.Diagnostics.Debug.WriteLine($"Auto-discovery: locked to subnet {locked}");
     }
 
     /// <summary>

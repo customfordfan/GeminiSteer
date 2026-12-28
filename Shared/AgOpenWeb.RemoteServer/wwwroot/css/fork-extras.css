@@ -1,0 +1,329 @@
+/* The Fork Extras page and the official ways the extras switched off there bring back (fork only, js/fork-extras.js). */
+
+#fx-list { display: flex; flex-direction: column; margin-top: 8px; max-width: 420px; }
+/* The groups (FX_GROUPS in js/fork-extras.js): a header as wide as the list and a finger's height, saying how many of
+   its extras are on (orange with some off), folded until tapped; its rows indented under it. */
+.fx-group { border-top: 1px solid var(--border); }
+.fx-ghead { width: 100%; min-height: 44px; display: flex; align-items: center; gap: 10px; padding: 6px 2px;
+  background: none; border: 0; color: var(--text); font-size: 14px; font-weight: 700;
+  text-align: left; cursor: pointer; }
+.fx-garrow { width: 14px; flex: none; color: var(--text-muted); }
+.fx-gname { flex: 1; }
+.fx-gcount { flex: none; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+.fx-gcount.some-off { color: #f59e0b; }
+.fx-grows { display: flex; flex-direction: column; gap: 10px; padding: 0 0 10px 24px; }
+.fx-row { border-top: 1px solid var(--border); padding-top: 8px; }
+.fx-head { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  font-size: 13px; font-weight: 700; color: var(--text-2); }
+.fx-what { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+.fx-what.cur { color: var(--text-2); }
+.fx-wait:empty { display: none; }
+.fx-wait { font-size: 11px; color: #f59e0b; margin-top: 3px; }
+.fx-note:empty { display: none; }
+.fx-note { font-size: 11px; color: var(--text-muted); font-style: italic; margin-top: 3px; }
+.fx-always { max-width: 420px; }
+
+/* Field card beside the buttons, switched off: under the fix readout, as official. */
+body.fx-off-fieldCard #sb-fieldcard { position: absolute; top: calc(100% + 8px); left: 0; right: auto; }
+/* Field card see-through and compact (fieldCardLook): the card, and the area panel in its place, let the map show
+   through as Screen & Alerts › Field Card Background sets (--fc-bg, applyFieldCardLook in js/overlays.js: 100% with the
+   extra off), their words with an outline and a halo in the card's own colour so they still read over the map, the
+   row names in the full text colour, their buttons solid.
+   Its rows and rules closer and its two buttons side by side, so it stands lower on a screen at UI size 115 % and
+   150 %. Switched off: solid, and spaced as official. A browser without color-mix keeps the solid background. */
+body.fx-off-fieldCardLook [data-fx="fieldCardLook"] { display: none !important; }
+#sb-fieldcard, #area-panel { background: color-mix(in srgb, var(--panel) var(--fc-bg, 100%), transparent); }
+body.fc-see :is(#sb-fieldcard, #area-panel) { box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+body.fc-see :is(#sb-fieldcard, #area-panel) :is(.gc-ll, .gc-k, .gc-v) {
+  text-shadow: -1px -1px 0 var(--panel), 1px -1px 0 var(--panel), -1px 1px 0 var(--panel), 1px 1px 0 var(--panel),
+    0 0 2px var(--panel), 0 0 4px var(--panel), 0 0 6px var(--panel); }
+body.fc-see :is(#sb-fieldcard, #area-panel) .gc-k { color: var(--text); font-weight: 600; }
+body.fc-see :is(#sb-fieldcard, #area-panel) .gc-v { color: var(--text); }
+body.fc-see :is(#sb-fieldcard, #area-panel) .gc-rule { background: rgba(var(--ov), 0.45); }
+body.fc-see :is(#sb-fieldcard, #area-panel) button { background: var(--panel); }
+/* The gauge, the camera pad and the clock left under the card (placeCorner, js/skia-setup.js) would show through it. */
+body.fc-see .fc-covered { visibility: hidden; }
+body:not(.fx-off-fieldCardLook) :is(#sb-fieldcard, #area-panel) { padding: 7px 10px; }
+body:not(.fx-off-fieldCardLook) :is(#sb-fieldcard, #area-panel) .gc-rule { margin: 3px 0; }
+body:not(.fx-off-fieldCardLook) :is(#sb-fieldcard, #area-panel) .gc-row { padding: 0; gap: 10px; }
+/* As wide as its widest row at every UI size, not 230 px whatever it holds (a tester: "the card is wide for the text in
+   it", 12 Dec 2026); never under what the two buttons need side by side, Unpainted in an area on two lines. The width is
+   in the card's own pixels, so it follows the UI size with the words. The title asks no width either: the field's name,
+   then the job's, which goes on the next line when both do not fit, each cut with … when longer than the card. */
+body:not(.fx-off-fieldCardLook) :is(#sb-fieldcard, #area-panel) { min-width: 160px; }
+body:not(.fx-off-fieldCardLook) #fc-name { display: flex; flex-wrap: wrap; column-gap: 7px; width: 0; min-width: 100%;
+  max-width: none; white-space: normal; }
+body:not(.fx-off-fieldCardLook) #fc-name > span { min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+body:not(.fx-off-fieldCardLook) #fc-name .fc-job { font-weight: 500; }
+body:not(.fx-off-fieldCardLook) #fc-name .fc-job::before { content: none; }
+/* The two buttons: laid out as the card's own children with the extra off (official's: one under the other, and the
+   card as wide as the two side by side would be). With it on, side by side: Reset trip as wide as its words, the other
+   the rest of the row, on two lines when it must; the row asks no width of the card (width 0, min-width 100 %), so
+   the card is as wide as its rows. Their height stays the status bar's 40 px for a finger. */
+.fc-btns { display: contents; }
+body:not(.fx-off-fieldCardLook) .fc-btns { display: flex; gap: 6px; width: 0; min-width: 100%; }
+body:not(.fx-off-fieldCardLook) :is(#fc-reset, #fc-area) { width: auto; margin-top: 5px; line-height: 1.15; }
+body:not(.fx-off-fieldCardLook) #fc-reset { flex: 1 0 auto; }
+body:not(.fx-off-fieldCardLook) #fc-area { flex: 999 1 0; min-width: 0; }
+
+/* Ground left and time left: the Pace, Work time, Sections on and Session rows are the fork's, Actual remaining the
+   official app's. */
+body.fx-off-fieldLeft #sb-fieldcard .fx-fork-row,
+body:not(.fx-off-fieldLeft) #sb-fieldcard .fx-official-row { display: none; }
+
+/* Go around, low obstacles and the obstacle tools, switched off: the boundary list as official's (U-turn or drive
+   through, hard or soft), no circles, drawing, rounding or ticks, and none of their settings (js/hud-tools.js shows a
+   Go around obstacle as U-turn and a low one as hard). */
+body.fx-off-obstacles [data-fx="obstacles"],
+body.fx-off-obstacles .bm-tick,
+body.fx-off-obstacles .bm-choice.bm-goRound { display: none !important; }
+body.fx-off-obstacles .bm-lhdr,
+body.fx-off-obstacles .bm-row { grid-template-columns: 1fr 0.9fr 0.85fr 0.85fr 0.75fr; }
+body.fx-off-obstacles .bm-row .bm-none { grid-column: span 2; }
+
+/* The U-turn tab's extras, switched off: the tab as official's (style, extension, smoothing, radius, distance). */
+body.fx-off-uTurnExtras [data-fx="uTurnExtras"] { display: none !important; }
+
+/* The field tools, switched off: Move the field instead, Along the Passes, Unpainted in an area and its panel. */
+body.fx-off-fieldTools [data-fx="fieldTools"] { display: none !important; }
+
+/* The steering tests, switched off: Tune on Line (its button and panel) and the sim bar's Bench. */
+body.fx-off-steerTests [data-fx="steerTests"] { display: none !important; }
+
+/* Each implement's own steer angle in work, switched off: its setting under Tool > Switches and Smart WAS's card. */
+body.fx-off-steerTrim [data-fx="steerTrim"] { display: none !important; }
+
+/* The map drawings, switched off: the picture, colour, painted area, machine brand, wheels and rolling wheels settings. */
+body.fx-off-mapDrawings [data-fx="mapDrawings"] { display: none !important; }
+
+/* The XTE display filter (js/xte-filter.js), switched off (as by definition): its button in Screen & Alerts and its
+   panel's settings hidden. Switched on, the light bar's number is a button (lb-core.xf-tap, set each frame), its place
+   a finger's size (the ::before round it, so the readout and the cells beside it keep their places): the rest of the
+   light bar lets taps through to the map, as before. */
+body.fx-off-xteFilter [data-fx="xteFilter"] { display: none !important; }
+#lb .lb-core.xf-tap { pointer-events: auto; cursor: pointer; touch-action: manipulation; }
+#lb .lb-core.xf-tap::before { content: ''; position: absolute; inset: -10px -8px; }
+#xtefilter .xf-live { margin: 8px 0 2px; font: 600 15px system-ui, sans-serif; color: var(--text); }
+#xtefilter .xf-off { color: #f0a868; }
+
+/* The bug report, switched off: Take Screenshot, the background image choice and who the report goes to. */
+body.fx-off-bugReport [data-fx="bugReport"] { display: none !important; }
+
+/* The SIM button on the map only while the simulator is on (js/sim-bar.js marks it sim-on); the simulator is opened from
+   the app menu's Simulator. Switched off, it shows whenever the sim bar is closed, as official. */
+body:not(.fx-off-simButton) #sim-launch:not(.sim-on) { display: none !important; }
+
+/* The camera pad folded (js/hud-tools.js opens it: #campad.open): zoom − and + with the view button between them, the
+   tilt and the camera mode hidden, in one row. Switched off, the whole pad always shows, as official. */
+body.fx-off-cameraPad [data-fx="cameraPad"] { display: none !important; }
+#cp-view { grid-row: 2; grid-column: 2; display: flex; align-items: center; justify-content: center; }
+#campad.open #cp-view { display: none; }
+#campad:not(.open) { grid-template-rows: 44px; }
+#campad:not(.open) > button { grid-row: 1; }
+#campad:not(.open) :is(#cp-tiltup, #cp-mode, #cp-tiltdown) { display: none; }
+
+/* The Bar Buttons page (js/bar-buttons.js): a button the operator hid, while Fork Extras › barButtons is on. */
+.bb-hidden { display: none !important; }
+#bb-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 420px; }
+.bb-bar { margin-top: 8px; }
+.bb-row { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--border); padding-top: 6px; }
+.bb-ic { width: 32px; height: 32px; flex: none; object-fit: contain; }
+.bb-txt { display: flex; align-items: center; justify-content: center; font: 700 13px system-ui, sans-serif; color: var(--text-2);
+  border: 1px solid var(--border); border-radius: 6px; box-sizing: border-box; }
+.bb-svg { color: var(--text-2); }
+.bb-svg svg { width: 100%; height: 100%; }
+.bb-name { flex: 1; font-size: 13px; font-weight: 700; color: var(--text-2); }
+.bb-off { color: #f59e0b; }
+body:not(.fx-off-barButtons) #bb-off { display: none; }
+
+/* The implement's roll zero by turning round (#rollturn, renderRollTurn in js/network.js; fork only): the checks with a
+   mark, the turn in big figures, a bar from 20° left to 20° right of turned round with the 5° either side that is taken
+   in green, and the pin where the implement points now. */
+.rt-panel { width: 360px; overflow-y: auto; box-sizing: border-box; }
+.rt-step { margin-top: 8px; color: var(--text); font: 700 13px system-ui, sans-serif; }
+.rt-checks { margin-top: 4px; }
+.rt-check { display: flex; align-items: baseline; gap: 8px; margin-top: 4px; font: 500 12px system-ui, sans-serif; color: var(--text); }
+.rt-check:empty { display: none; }
+.rt-check::before { width: 14px; flex: none; text-align: center; font-weight: 700; }
+.rt-check.rt-ok::before { content: '✓'; color: #22c55e; }
+.rt-check.rt-bad::before { content: '✗'; color: #ef4444; }
+.rt-turnbox { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.rt-turned { font: 700 24px system-ui, sans-serif; text-align: center; }
+.rt-turned.rt-ok { color: #22c55e; }
+.rt-turned.rt-bad { color: #ef4444; }
+.rt-bar { position: relative; height: 18px; margin: 8px 6px 2px; border-radius: 4px; background: var(--border); }
+.rt-zone { position: absolute; left: 37.5%; width: 25%; top: 0; bottom: 0; background: rgba(34,197,94,0.35); }
+.rt-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text-muted); }
+.rt-pin { position: absolute; left: 50%; top: -4px; width: 6px; height: 26px; margin-left: -3px; border-radius: 3px;
+  background: #22c55e; box-shadow: 0 0 0 1px var(--panel); }
+.rt-pin.rt-bad { background: #ef4444; }
+.rt-scale { display: flex; justify-content: space-between; margin: 0 2px 4px; color: var(--text-muted); font: 400 10px system-ui, sans-serif; }
+/* The spot in a top view (drawRollTurnBox, rollTurnSpotView in js/network.js): the vehicle pointing up (a tractor whole,
+   its rear and front wheels), the first way's spot with its room in green and a tractor's wheel marks over it (drawn
+   after the vehicle, so a mark shows on the wheel standing on it), the point compared last, a grid 1, 5 or 10 m apart.
+   Its size is RT_VIEW_W x RT_VIEW_H; every place in it is set in pixels by the page. Under it, where the spot lies in
+   words. */
+.rt-view { position: relative; width: 300px; height: 240px; margin: 8px auto 2px; overflow: hidden; border-radius: 6px;
+  border: 1px solid var(--border); background-color: rgba(127,127,127,0.08);
+  background-image: linear-gradient(to right, rgba(127,127,127,0.28) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(127,127,127,0.28) 1px, transparent 1px); }
+.rt-view[hidden] { display: none; }
+.rt-vzone { position: absolute; box-sizing: border-box; transform-origin: 50% 50%;
+  background: rgba(34,197,94,0.22); border: 1px solid rgba(34,197,94,0.85); }
+.rt-vmark { position: absolute; box-sizing: border-box; border: 2px dashed #f59e0b; border-radius: 3px; }
+.rt-vmark.rt-ok { border-color: #22c55e; }
+.rt-vx { position: absolute; left: 50%; top: 50%; width: 10px; height: 10px; margin: -6px 0 0 -6px; border-radius: 50%;
+  border: 2px solid #22c55e; }
+.rt-vveh { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }   /* top: the point compared, set by drawRollTurnBox */
+.rt-vbody { position: absolute; box-sizing: border-box; border: 1.5px solid var(--text-muted); border-radius: 6px 6px 2px 2px; }
+.rt-vwheel { position: absolute; box-sizing: border-box; background: #4b5563; border: 1px solid #9ca3af; border-radius: 3px; }
+.rt-vdot { position: absolute; left: calc(50% - 5px); top: calc(50% - 5px); width: 10px; height: 10px; border-radius: 50%; background: #ef4444;
+  box-shadow: 0 0 0 1.5px var(--panel); }
+.rt-vdot.rt-ok { background: #22c55e; }
+.rt-dir { margin-top: 4px; text-align: center; color: var(--text); font: 600 13px system-ui, sans-serif; }
+.rt-dir:empty { display: none; }
+.rt-vscale { position: absolute; left: 6px; bottom: 4px; color: var(--text-muted); font: 400 10px system-ui, sans-serif; }
+/* The steer wizard's Roll step: the tractor's roll zero by turning round (wzRollTurn in js/wizards.js), drawn with the
+   implement's card's classes above */
+.wz-rt { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.wz-rt-btns { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+/* About: which build this is, Renato's fork (index.html #about, the link opened by app-menu.js). Not an extra: no switch,
+   the build is the fork whatever is switched off. The link is a finger's height. */
+.ab-fork { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px; margin-top: 2px;
+  color: var(--text); font: 700 13px system-ui, sans-serif; }
+.ab-forklink { min-height: 40px; padding: 0 6px; border: 0; background: none; cursor: pointer; color: #4A90D9;
+  font: 600 13px system-ui, sans-serif; text-decoration: underline; text-underline-offset: 3px; }
+.ab-desc.ab-forknote { color: var(--text-2); margin: 0 0 6px; }
+
+/* The "?" beside a setting that shows or hides the orange note explaining it (.cfg-why, data-why = the note's id;
+   wireCfgControls in js/cfg-controls.js). The notes start folded, so the U-turn tab fits a tablet's screen: unfolded,
+   they made it scroll by more than half its height (a tester, 12 Dec 2026). A finger's size (32 px) whose negative
+   margins keep the label's row its height; in the note's orange, filled while the note shows. The label it is in
+   (.cfg-whyrow, its words in a span) is a row: a long label wraps beside the "?", never under it. */
+.cfg-whyrow { display: flex; align-items: center; gap: 8px; }
+.cfg-why { display: inline-flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box;
+  width: 32px; height: 32px; margin: -8px 0; padding: 0;
+  border: 2px solid #f0a868; border-radius: 50%; background: transparent; color: #f0a868;
+  font: 700 16px system-ui, sans-serif; cursor: pointer; touch-action: manipulation; }
+.cfg-why.active { background: #f0a868; color: #fff; }
+[data-theme="day"] .cfg-why { border-color: #d9822b; color: #d9822b; }
+[data-theme="day"] .cfg-why.active { background: #d9822b; color: #fff; }
+
+/* Vehicle and Tool › Imported drawing (js/machine-pictures.js): the list, then its buttons in a row that wraps, a
+   finger's height each; Save the pack is a link drawn as the buttons. */
+.mp-block { display: flex; flex-direction: column; gap: 6px; }
+.mp-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.mp-btns .cfg-act { min-height: 40px; flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center;
+  text-decoration: none; }
+.mp-btns .cfg-act[hidden] { display: none; }
+.mp-status { color: var(--text); }
+
+/* Colours on the Steer Response slider (steerResponseColours, off by definition; an installer, 19 Dec 2026: "numbers are
+   often confusing to some"): a band under the slider's track, red from 1 to 2 (too aggressive), green from 2 to 3.5
+   (most used), orange from 3.5 to 10 (too slow), and a legend under the row. The slider and the − and + wireSliderNudge
+   puts beside it sit in .sr-slider, a row with the same gap as .as-valrow, so the row looks as official's. The band is
+   placed under the thumb's travel: the − button's 38 px less its -6 px margins, the 14 px gap, the slider's own 2 px
+   margin and half the 16 px thumb make 50 px from each side. The slider runs from 1 to 10, so the edges are at
+   (2 - 1) / 9 and (3.5 - 1) / 9 of the band. Fast and Slow above it lose their green and red, which would say the
+   opposite. A guide only: the value is the operator's. Off, as official: the slider alone. */
+.as-valrow .sr-slider { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; position: relative; }
+.sr-bands {
+  position: absolute; left: 50px; right: 50px; top: calc(50% + 10px); height: 5px; border-radius: 3px; pointer-events: none;
+  background: linear-gradient(to right, #e0453a 0 11.111%, #3cb44b 11.111% 27.778%, #f0932b 27.778% 100%);
+}
+body:not(.fx-off-steerResponseColours) #as-pp .as-lblrow .lblfast,
+body:not(.fx-off-steerResponseColours) #as-pp .as-lblrow .lblslow { color: var(--text-2); }
+.sr-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 14px; margin: -8px 0 14px;
+  font-size: 12px; line-height: 1.3; color: var(--text-2); }
+.sr-legend span { white-space: nowrap; }
+.sr-legend span::before { content: '●'; margin-right: 4px; }
+.sr-legend .sr-r::before { color: #e0453a; }
+.sr-legend .sr-g::before { color: #3cb44b; }
+.sr-legend .sr-o::before { color: #f0932b; }
+body.fx-off-steerResponseColours [data-fx="steerResponseColours"] { display: none !important; }
+
+/* The installer lock (js/installer-lock.js; fork only): a part locked by the installer's PIN is hidden (data-il), and a
+   note says so where part of a panel is (data-il-note). */
+.il-hidden { display: none !important; }
+.il-state { margin-top: 8px; color: var(--text); font: 700 13px system-ui, sans-serif; }
+.il-state.il-locked { color: #f59e0b; }
+#il-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 420px; }
+.il-row { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--border); padding-top: 6px; }
+.il-name { flex: 1; font-size: 13px; font-weight: 700; color: var(--text-2); }
+#il-list .il-tgl { min-width: 96px; }
+.il-tgl.on { background: rgba(245,158,11,0.25); border-color: #f59e0b; }
+.il-tgl:disabled { opacity: 0.6; }
+.il-box { margin-top: 12px; max-width: 420px; }
+.il-pins { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.il-pin { width: 180px; height: 40px; box-sizing: border-box; padding: 0 10px; font: 700 16px system-ui, sans-serif;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.il-note { color: #f59e0b; }
+
+/* Restore Settings (js/restore-points.js; fork only): the installer's setup, the points and what putting one back
+   changes. */
+#rsp-list, #rsp-installer { display: flex; flex-direction: column; gap: 0; margin-top: 6px; max-width: 640px; }
+.rsp-item { border-top: 1px solid var(--border); }
+.rsp-row { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 4px; cursor: pointer; border-radius: 6px; }
+.rsp-row.on { background: color-mix(in srgb, var(--accent, #2b7bd6) 12%, transparent); }
+.rsp-text { flex: 1; min-width: 0; }
+.rsp-head { font: 700 13px system-ui, sans-serif; color: var(--text); }
+.rsp-sub { font: 400 12px system-ui, sans-serif; color: var(--text-2); overflow-wrap: anywhere; }
+.rsp-bad { font: 700 12px system-ui, sans-serif; color: #f59e0b; }
+.rsp-mark { font: 400 16px system-ui, sans-serif; color: var(--text-2); width: 20px; text-align: center; }
+.rsp-actions { margin-top: 8px; max-width: 640px; }
+.rsp-actions .fo-btn[hidden], .rsp-diff .fo-btn[hidden] { display: none; }
+.rsp-diff { margin: 2px 0 8px; max-width: 640px; border: 1px solid var(--border); border-radius: 6px; padding: 8px; }
+.rsp-diff-scroll { max-height: 280px; overflow: auto; }
+.rsp-diff-table { width: 100%; border-collapse: collapse; font: 400 12px system-ui, sans-serif; color: var(--text); }
+.rsp-diff-table th { text-align: left; color: var(--text-2); font-weight: 700; padding: 4px; position: sticky; top: 0; background: var(--panel); }
+.rsp-diff-table td { padding: 4px; border-top: 1px solid var(--border); overflow-wrap: anywhere; vertical-align: top; }
+.rsp-diff-table td:nth-child(4) { color: #3cb44b; font-weight: 700; }
+
+/* Help › Check for Updates (js/update-check.js): what GitHub answered, and the beta's file. */
+#hu-box { margin: 6px 0; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+#hu-box[hidden], #hu-download[hidden] { display: none; } /* .fo-btn's display: flex would show it while hidden */
+#hu-line { color: var(--text); font: 600 13px system-ui, sans-serif; }
+#hu-how { margin-top: 3px; }
+#hu-how:empty { display: none; }
+.hu-btns { display: flex; gap: 6px; margin-top: 8px; }
+.hu-btns .fo-btn { flex: 1; justify-content: center; }
+/* A newer beta: a green dot on the way to it, as the module pages put on their Firmware tab. */
+body.beta-newer #ln-filemenu { position: relative; }
+body.beta-newer :is(#ln-filemenu, #fm-help, #hp-updates)::after { content: ""; flex: none; width: 10px; height: 10px;
+  border-radius: 50%; background: #3cb44b; }
+body.beta-newer #ln-filemenu::after { position: absolute; top: 4px; right: 4px; box-shadow: 0 0 0 2px var(--panel); }
+
+/* The tram passes highlighted (Tool > Tram > Highlight tram passes; fork only): "Tram pass" beside the pass label when
+   the pass shown is one, and the tab's hint. */
+#pass-hud-tram { display: inline-block; margin-left: calc(8px * var(--hud-s)); padding: 0 calc(6px * var(--hud-s));
+  border-radius: 5px; background: #e8710a; color: #fff; text-shadow: none; vertical-align: middle;
+  font: 700 calc(13px * var(--hud-s))/1.5 system-ui, sans-serif; }
+#pass-hud-tram[hidden] { display: none; }
+.tc-tram-hint { margin: 4px 0 0; font-size: 13px; color: var(--text-2); max-width: 520px; }
+.tc-tram-hint.warn { color: #f59e0b; }
+#tc-tram [data-show][hidden] { display: none; } /* .cfg-grid's display: grid would show it while hidden */
+
+/* The quick buttons on the bottom bar (js/bar-buttons.js): each shown while picked on the Bar Buttons page (qb-on),
+   after a thin divider beside the AB line button; none, and no divider, with Fork Extras › Buttons hidden on the Bar
+   Buttons page off. */
+body.fx-off-barButtons [data-fx="barButtons"] { display: none !important; }
+#bottomnav .bn-qb:not(.qb-on), #bn-qsep:not(.qb-on) { display: none; }
+#bn-qsep { flex: none; width: 2px; align-self: stretch; margin: 6px 2px; border-radius: 1px; background: rgba(var(--ov), 0.35); }
+#bb-quick { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; max-width: 420px; }
+/* The quick buttons' own pictures (fork only) brighter on the night theme, as css/base.css makes the bars' icons. */
+:root:not([data-theme="day"]) :is(img[src$="/ABTrackBoundaryCurve.png"], img[src$="/ABTrackLongestEdge.png"]) {
+  filter: brightness(1.45) saturate(1.15);
+}
+
+/* The Vehicle & Tool picker's list of implements for a new tool (js/wizards.js) is in the tool's column only: the
+   vehicle's name box and buttons stay level with the tool's. As wide as the column, not as its longest implement. */
+#vehtoolhub .hub-col { display: flex; flex-direction: column; }
+#vth-vehconfig { margin-bottom: auto; }
+#vth-implement { width: 0; min-width: 100%; }
+
+/* App Settings › Start with the Tablet (the Android app; js/app-menu.js). */
+#as-start-allow[hidden] { display: none; } /* .sa-act's display: flex would show it while hidden */
+#as-start-hint { font-size: 12px; margin-top: 4px; }
+#as-start-hint.warn { color: #f59e0b; }
+[data-theme="day"] #as-start-hint.warn { color: #b45309; }

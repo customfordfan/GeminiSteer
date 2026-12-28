@@ -111,7 +111,9 @@ public class WideTurnAcuteCornerTests
         Assert.Multiple(() =>
         {
             // Walked into the tip, the path ran 27 m on along the west side's turn line and came
-            // straight back (cumulative turn 489°).
+            // straight back (cumulative turn 489°); the fork took that for no U-turn and made the
+            // omega instead, which leaves pass 0 at y 79, 30 m before its crop ends.
+            Assert.That(log.Lines, Has.None.Contains("Wide turn malformed"), "the wide turn is a U-turn");
             Assert.That(log.Lines, Has.None.Contains("Service path rejected"), "the wide turn is a U-turn");
             Assert.That(furthest, Is.LessThan(leavesAt + 8 + 1), "nothing of it runs further into the corner than its first arc");
             Assert.That(leavesAt, Is.GreaterThan(90), "it leaves the pass near its end (the end of the crop is at y 108.8)");

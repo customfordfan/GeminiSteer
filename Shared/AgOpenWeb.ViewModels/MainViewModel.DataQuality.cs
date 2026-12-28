@@ -43,9 +43,8 @@ public partial class MainViewModel
         var gps = _autoSteerService.GpsSentences?.DataSensors;
         if (gps != null)
             foreach (var sensor in gps) monitor.Add(sensor, idle: () => IsSimulatorEnabled);
-        var modules = _udpService.DataSensors;
-        if (modules != null)
-            foreach (var sensor in modules) monitor.Add(sensor);
+        foreach (var sensor in _udpService.DataSensors ?? []) monitor.Add(sensor);
+        foreach (var sensor in _implementGps.DataSensors) monitor.Add(sensor); // UDP 9990, with Implement GPS on
         monitor.Changed += OnDataQualityChanged;
         return monitor;
     }

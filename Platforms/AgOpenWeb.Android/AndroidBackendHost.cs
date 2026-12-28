@@ -68,6 +68,18 @@ internal sealed class AndroidBackendHost
         // platform-agnostic sequence (identical on the daemon, the WebView launcher, and iOS).
         var backend = await AgOpenWeb.RemoteWiring.WebBackend.StartAsync(provider, new AndroidImageryCapture());
         var remoteServer = backend.Server;
+        // "Check for updates" on the phone: the new app file's address opens in the browser, which downloads it
+        // for the person to tap (fork only). The app installs nothing itself: it asks for no permission to
+        // install apps, which Play Protect warned about.
+        if (provider.GetService<AgOpenWeb.Services.Update.UpdateService>() is { } updates)
+            updates.DownloadOpener = url =>
+            {
+                var intent = new global::Android.Content.Intent(global::Android.Content.Intent.ActionView,
+                    global::Android.Net.Uri.Parse(url));
+                intent.AddFlags(global::Android.Content.ActivityFlags.NewTask);
+                global::Android.App.Application.Context.StartActivity(intent);
+                return "";
+            };
         var configService = provider.GetRequiredService<IConfigurationService>();
         var persistentState = provider.GetRequiredService<IPersistentStateService>();
 

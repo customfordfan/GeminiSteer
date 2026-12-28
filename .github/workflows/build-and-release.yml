@@ -5,11 +5,21 @@ name: CI
 # check, so CI must trigger there too (otherwise PRs into develop block forever awaiting a
 # check that never starts). It does NOT package or publish anything — all artifacts, tagged
 # releases, and the beta prerelease are produced by build-deploy-bundles.yml.
+#
+# renatorgr fork: no run on a push to implements-extras. Every change gets there by a pull request,
+# and its run tests the pull request merged into implements-extras, so the run after the merge was
+# the same 20 minutes again. GitHub stopped the fork's workflows for the scale of their use
+# (21 Nov 2026). For a run on implements-extras itself (after a sync), start this workflow by hand
+# (workflow_dispatch).
+#
+# customfordfan's copy (customfordfan/AgOpenWeb-Renatogr): GitHub blocked its workflows too (9 Dec
+# 2026, "repository invocation blocked"), after 17 runs of up to an hour in two days. There a pull
+# request leaves the Slide Simulator tests out (see that step); start the workflow by hand for all.
 on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, implements-extras]
   workflow_dispatch:
 
 concurrency:
@@ -34,11 +44,11 @@ jobs:
   # can't tell (a manual run, a push with no "before", a failed diff) counts as touching
   # everything, so a check is never skipped by mistake.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     outputs:
       ui: ${{ steps.diff.outputs.ui }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -66,9 +76,9 @@ jobs:
   # notes in CLAUDE.local.md (ignored by git). See CONTRIBUTING.md.
   claude-md:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -78,7 +88,7 @@ jobs:
           AUTHOR: ${{ github.event.pull_request.user.login }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-          ALLOWED: chriskinal
+          ALLOWED: chriskinal renatorgr customfordfan
         run: |
           if ! git diff --quiet "$BASE...$HEAD" -- CLAUDE.md; then
             for a in $ALLOWED; do [ "$AUTHOR" = "$a" ] && { echo "CLAUDE.md changed by $AUTHOR: allowed"; exit 0; }; done
@@ -88,14 +98,14 @@ jobs:
           echo "CLAUDE.md not changed"
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/sharpisoterm-cache
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -106,14 +116,21 @@ jobs:
       - name: Check licence headers
         run: python3 Tools/license-headers.py --check
 
+      # The harness round's tool (Tools/harness-round/round.py): what a round counts and what the
+      # upstream check accepts. Seconds.
+      - name: Test the harness round tool
+        run: python3 -W ignore::ResourceWarning -m unittest discover -s Tools/harness-round/tests
+
       # Language files are translated on Weblate; a PR edits only the English source.
       # Weblate's own PRs (from its fork, as the weblate user) are how they arrive.
       # HEAD is the PR's merge commit; its first parent is the base branch as merged,
       # so a Weblate merge on develop while the PR is open isn't counted against it
       # (pull_request.base.sha can be older than that). This repo's develop -> main sync
       # carries Weblate's merges on develop, so it is not checked.
+      # Official repository only: this fork gets its translations with each update from it.
       - name: Check language files are untouched
         if: >-
+          github.repository == 'AgOpenGPS-Official/AgOpenWeb' &&
           github.event_name == 'pull_request' && github.event.pull_request.user.login != 'weblate' &&
           !(github.base_ref == 'main' && github.head_ref == 'develop' &&
             github.event.pull_request.head.repo.full_name == github.repository)
@@ -141,15 +158,25 @@ jobs:
       - name: Run Model Tests
         run: dotnet test Tests/AgOpenWeb.Models.Tests/ --verbosity normal
 
-      # The hot-path budgets run in their own job (below), in Release.
+      # The hot-path budgets run in their own job (below), in Release. The U-turn planner's whole-corpus
+      # sweeps and the tests on its whole fields (Category Corpus, some 20 minutes) run nightly (corpus-nightly.yml): a planner PR runs them before
+      # it is merged.
       - name: Run Service Tests
-        run: dotnet test Tests/AgOpenWeb.Services.Tests/ --verbosity normal --filter "TestCategory!=HotPath"
+        run: dotnet test Tests/AgOpenWeb.Services.Tests/ --verbosity normal --filter "TestCategory!=HotPath&TestCategory!=Corpus"
 
       - name: Run ViewModels Tests
         run: dotnet test Tests/AgOpenWeb.ViewModels.Tests/ --verbosity normal
 
       - name: Run RemoteServer Tests
         run: dotnet test Tests/AgOpenWeb.RemoteServer.Tests/ --verbosity normal
+
+      - name: Run Slide Simulator Tests
+        # Release: the gates drive thousands of simulated passes (a Debug build runs them 2 to 3 times slower)
+        # customfordfan's copy: 36 of a run's 57 minutes, and GitHub blocked that copy's workflows for
+        # the scale of their use (9 Dec 2026). There a pull request leaves them out; a run started by
+        # hand (workflow_dispatch) runs them. The work's own thread runs them before the pull request.
+        if: github.repository != 'customfordfan/AgOpenWeb-Renatogr' || github.event_name != 'pull_request'
+        run: dotnet test Tests/AgOpenWeb.SlideSimulator.Tests/ -c Release --verbosity normal --filter "TestCategory!=Hardening&TestCategory!=MapPreview&TestCategory!=Learning&TestCategory!=StrongerLearning"
 
       - name: Run Guidance Algorithm Tests
         run: dotnet run --project TestRunner/TestRunner.csproj
@@ -212,14 +239,14 @@ jobs:
   # Then the host loop and the 10 Hz broadcast with a field open (the Vehicle & Tool
   # harness's HostLoopBudgetTests: the whole backend, about 16 s; also files read).
   hot-path-budgets:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/sharpisoterm-cache
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -239,15 +266,15 @@ jobs:
   translations-fit:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ui == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     container: mcr.microsoft.com/playwright/python:v1.64.0-noble
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/sharpisoterm-cache
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -280,16 +307,16 @@ jobs:
 
   # Compile-check each platform head (no packaging — build-deploy-bundles.yml does the publishes).
   # The Desktop and Android heads compile on every PR so a broken head is caught before
-  # merge; iOS needs a macOS runner and compiles after merge.
+  # merge. (The iOS head's compile check, build-ios below, is switched off.)
   build-desktop:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/sharpisoterm-cache
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -299,25 +326,29 @@ jobs:
         run: dotnet build Platforms/AgOpenWeb.Desktop/AgOpenWeb.Desktop.csproj -c Release -p:DesktopOnly=true
 
   build-android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ./.github/actions/sharpisoterm-cache
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'microsoft'
           java-version: '17'
 
       - name: Install Android workload
         run: |
+          # renatorgr fork: build with the SDK pinned above. Runner images from 11 Nov 2026 also carry
+          # .NET SDK 11.0.100, which dotnet picks when no global.json says otherwise, and its workload
+          # manifests conflict with the pinned SDK's, so the android workload did not install.
+          printf '{ "sdk": { "version": "%s" } }\n' "$DOTNET_VERSION" > global.json
           for i in 1 2 3; do
             dotnet workload install android --version "$DOTNET_VERSION" && break
             echo "Attempt $i failed, retrying in 10s..."
@@ -336,32 +367,34 @@ jobs:
             unzip -l "$APK" "lib/$abi/libisoshim.so" > /dev/null || { echo "::error::$APK has no lib/$abi/libisoshim.so"; exit 1; }
           done
 
-  build-ios:
-    # The Xcode 27 image (macos-26 tops out at Xcode 26.6): the iOS workload in workload set
-    # 10.0.404, 27.2.10000, needs Xcode 27.2 or later, as on a Mac kept up to date.
-    runs-on: xcode-27
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: ./.github/actions/sharpisoterm-cache
-
-      - name: Select Xcode 27.2
-        # The image's default is 27.1; the workload checks the version (ValidateXcodeVersion).
-        run: sudo xcode-select -s /Applications/Xcode_27.2.app
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-
-      - name: Install iOS workload (workload set 10.0.404, iOS 27.2.10000)
-        run: |
-          for i in 1 2 3; do
-            dotnet workload install ios --version "$DOTNET_VERSION" \
-              && break
-            echo "Attempt $i failed, retrying in 10s..."
-            sleep 10
-          done
-
-      - name: Compile iOS
-        run: dotnet build Platforms/AgOpenWeb.iOS/AgOpenWeb.iOS.csproj -c Debug -f net10.0-ios -r iossimulator-arm64
+  # Moved (2026-12-24): the iOS compile check runs once a day in build-deploy-bundles.yml (job ios), on
+  # a Blacksmith macOS runner; GitHub's macOS runners held up PR checks and releases. Kept for reference.
+  # build-ios:
+  #   # The Xcode 27 image (macos-26 tops out at Xcode 26.6): the iOS workload in workload set
+  #   # 10.0.404, 27.2.10000, needs Xcode 27.2 or later, as on a Mac kept up to date.
+  #   runs-on: xcode-27
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #
+  #     - uses: ./.github/actions/sharpisoterm-cache
+  #
+  #     - name: Select Xcode 27.2
+  #       # The image's default is 27.1; the workload checks the version (ValidateXcodeVersion).
+  #       run: sudo xcode-select -s /Applications/Xcode_27.2.app
+  #
+  #     - name: Setup .NET
+  #       uses: actions/setup-dotnet@v4
+  #       with:
+  #         dotnet-version: ${{ env.DOTNET_VERSION }}
+  #
+  #     - name: Install iOS workload (workload set 10.0.404, iOS 27.2.10000)
+  #       run: |
+  #         for i in 1 2 3; do
+  #           dotnet workload install ios --version "$DOTNET_VERSION" \
+  #             && break
+  #           echo "Attempt $i failed, retrying in 10s..."
+  #           sleep 10
+  #         done
+  #
+  #     - name: Compile iOS
+  #       run: dotnet build Platforms/AgOpenWeb.iOS/AgOpenWeb.iOS.csproj -c Debug -f net10.0-ios -r iossimulator-arm64

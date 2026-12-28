@@ -23,7 +23,8 @@ internal readonly record struct ToolPositionSnapshot(
     Vec3 TankPosition,
     Vec3 HitchPosition,
     bool IsToolPositionReady,
-    bool HasPosition);
+    bool HasPosition,
+    int Rig);
 
 /// <summary>
 /// Calculates tool/implement position relative to vehicle pivot point.
@@ -107,6 +108,16 @@ public class ToolPositionService : IToolPositionService
     public Vec3 ToolPivotPosition => Read().ToolPivotPosition;
     public double ToolHeading => Read().ToolHeading;
     public Vec3 TankPosition => Read().TankPosition;
+
+    /// <inheritdoc/>
+    public ToolPose Pose
+    {
+        get
+        {
+            var s = Read();
+            return new ToolPose(s.ToolPosition, s.ToolHeading, s.HasPosition) { Rig = s.Rig };
+        }
+    }
     public Vec3 HitchPosition => Read().HitchPosition;
 
     /// <summary>
@@ -122,17 +133,25 @@ public class ToolPositionService : IToolPositionService
     /// </summary>
     public bool HasPosition => Read().HasPosition;
 
-    /// <summary>Caller holds _writeLock (the one writer at a time the seqlock needs).</summary>
-    private void PublishSnapshot()
+    /// <summary>Caller holds _writeLock (the one writer at a time the seqlock needs). <paramref name="rig"/> is
+    /// <see cref="RigStamp"/> of the update.</summary>
+    private void PublishSnapshot(int rig)
     {
         Interlocked.Increment(ref _version);   // odd: being written
         _snapshot = new ToolPositionSnapshot(
             _toolPosition, _toolPivotPosition, _toolHeading,
             _tankPosition, _hitchPosition,
             _startCounter >= STARTUP_FRAMES,
-            HasPosition: true);
+            HasPosition: true,
+            rig);
         Interlocked.Increment(ref _version);   // even: done
     }
+
+    /// <summary>The <see cref="ToolPose.Rig"/> an update publishes (fork only): <c>RigGeometry.Stamp</c> of the
+    /// settings it read, taken before and after it worked the place out, so a setting changed while it did gives a
+    /// stamp of its own, neither the old settings' nor the new ones'.</summary>
+    private static int RigStamp(int before, VehicleConfig vehicle, ToolConfig tool)
+        => HashCode.Combine(before, RigGeometry.Stamp(vehicle, tool));
 
     public void Update(Vec3 vehiclePivot, double vehicleHeading)
     {
@@ -140,6 +159,7 @@ public class ToolPositionService : IToolPositionService
         {
             var tool = _configStore.Tool;
             var vehicle = _configStore.Vehicle;
+            int rigBefore = RigGeometry.Stamp(vehicle, tool);
 
             // The point the tool hangs on (RigGeometry): a fixed tool's working point, or the
             // tractor's hitch pin for a trailed one.
@@ -157,29 +177,7 @@ public class ToolPositionService : IToolPositionService
             // as AgOpenGPS's section positions do), so this is the tool's point on the
             // tractor's line. Shifting it as well painted the coverage at twice the offset (#446).
 
-            PublishSnapshot();
-        }
-    }
-
-    public void ApplyMeasuredImplementPose(
-        Vec3 toolCenterPosition,
-        Vec3 toolPivotPosition,
-        double toolHeading,
-        Vec3 tankPosition,
-        Vec3 hitchPosition)
-    {
-        lock (_writeLock)
-        {
-            _toolPosition = toolCenterPosition;
-            _toolPivotPosition = toolPivotPosition;
-            _toolHeading = toolHeading;
-            _tankPosition = tankPosition;
-            _hitchPosition = hitchPosition;
-            if (_startCounter < STARTUP_FRAMES)
-            {
-                _startCounter = STARTUP_FRAMES;
-            }
-            PublishSnapshot();
+            PublishSnapshot(RigStamp(rigBefore, vehicle, tool));
         }
     }
 
@@ -245,6 +243,9 @@ public class ToolPositionService : IToolPositionService
             return;
         }
 
+        // Its drawbar against a rear tyre: held at the largest angle the profile gives (fork only)
+        _toolHeading = RigGeometry.HoldTrailedAngle(_toolHeading, vehicleHeading, RigGeometry.TrailedMaxAngle(tool));
+
         // Calculate tool pivot position - trails behind hitch
         _toolPivotPosition = new Vec3(
             _hitchPosition.Easting - Math.Sin(_toolHeading) * tool.TrailingHitchLength,
@@ -307,6 +308,8 @@ public class ToolPositionService : IToolPositionService
         // The tank jackknifed against the tractor: spring it back behind the hitch (AgOpenGPS)
         if (AngleBetween(tankHeading, vehicleHeading) > TANK_JACKKNIFE)
             tankHeading = vehicleHeading;
+        // The tank's drawbar against a rear tyre: held at the largest angle the profile gives (fork only)
+        tankHeading = RigGeometry.HoldTrailedAngle(tankHeading, vehicleHeading, RigGeometry.TrailedMaxAngle(tool));
 
         // Tank position trails behind hitch
         _tankPosition = new Vec3(
@@ -459,6 +462,7 @@ public class ToolPositionService : IToolPositionService
 
             var tool = _configStore.Tool;
             var vehicle = _configStore.Vehicle;
+            int rigBefore = RigGeometry.Stamp(vehicle, tool);
 
             _hitchPosition = RigGeometry.AlongTractor(vehiclePivot, vehicleHeading, RigGeometry.AttachX(vehicle, tool));
 
@@ -471,7 +475,7 @@ public class ToolPositionService : IToolPositionService
                 SnapToolBehindVehicle(vehicleHeading, tool);
             }
 
-            PublishSnapshot();
+            PublishSnapshot(RigStamp(rigBefore, vehicle, tool));
         }
     }
 }

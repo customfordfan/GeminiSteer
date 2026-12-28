@@ -7,6 +7,18 @@ using AgOpenWeb.Models.Base;
 
 namespace AgOpenWeb.Services.Interfaces;
 
+/// <summary>The tool's position (<see cref="IToolPositionService.ToolPosition"/>), heading (radians,
+/// <see cref="IToolPositionService.ToolHeading"/>) and <see cref="IToolPositionService.HasPosition"/> of one update
+/// (<see cref="IToolPositionService.Pose"/>). Fork only.</summary>
+public readonly record struct ToolPose(Vec3 Position, double Heading, bool HasPosition)
+{
+    /// <summary>A stamp of the settings that placed the implement on the tractor in that update
+    /// (<c>RigGeometry.Stamp</c>, read before and after it worked the place out): another one is a place worked out
+    /// with other settings, so a change of the settings shows with the place it moves, however late the 100 Hz
+    /// update that takes it comes (Sourcery on fork #686). 0 from a service that does not stamp.</summary>
+    public int Rig { get; init; }
+}
+
 /// <summary>
 /// Service for calculating tool/implement position relative to vehicle pivot point.
 /// Handles fixed (front/rear), trailing, and TBT (Tow-Between-Tractor) configurations.
@@ -33,6 +45,15 @@ public interface IToolPositionService
     /// <c>IsToolPositionReady</c> it is true for a fixed tool too.
     /// </summary>
     bool HasPosition { get; }
+
+    /// <summary>
+    /// The tool's position, heading and <see cref="HasPosition"/> read together, from one update, with the stamp of
+    /// the settings it was worked out with (<see cref="ToolPose.Rig"/>): read one after the other, the 100 Hz control
+    /// loop can publish an update between them, and a check of where the implement's points are (the in-turn fence
+    /// check) took one update's centre turned by the next update's heading (Sourcery on fork #686). The GPS cycle reads
+    /// it once and every check of the cycle goes by that one read. Fork only.
+    /// </summary>
+    ToolPose Pose { get; }
 
     /// <summary>
     /// Tank trailer position for TBT mode (zero if not TBT)
@@ -88,14 +109,6 @@ public interface IToolPositionService
     /// <param name="vehicleHeading">Vehicle heading in radians</param>
     void ResetTrailingState(Vec3 vehiclePivot, double vehicleHeading);
 
-    /// <summary>
-    /// Publishes an estimator-fused implement pose (centerline before lateral offset, axle pivot,
-    /// heading, TBT tank pose, and tractor hitch pose) directly into the seqlock snapshot.
-    /// </summary>
-    void ApplyMeasuredImplementPose(
-        Vec3 toolCenterPosition,
-        Vec3 toolPivotPosition,
-        double toolHeading,
-        Vec3 tankPosition,
-        Vec3 hitchPosition) { }
+    /// <summary>Applies a measured passive-implement pose from the state estimator onto the tool state.</summary>
+    void ApplyMeasuredImplementPose(Vec3 toolCenter, Vec3 toolPivot, double toolHeading, Vec3 tankPosition, Vec3 hitchPosition) { }
 }

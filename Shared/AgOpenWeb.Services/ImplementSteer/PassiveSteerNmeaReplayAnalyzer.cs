@@ -906,5 +906,6 @@ public static class PassiveSteerNmeaReplayAnalyzer
         public System.Net.IPAddress? GetGpsSourceAddress(double maxAgeSeconds = 10) => null;
         public void ScanModules() { }
         public void SetModuleSubnet(byte octet1, byte octet2, byte octet3) { }
+        public IReadOnlyList<AgOpenWeb.Models.State.SecondLink> GetSecondLinks() => Array.Empty<AgOpenWeb.Models.State.SecondLink>();
     }
 }

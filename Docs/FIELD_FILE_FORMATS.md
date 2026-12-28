@@ -24,9 +24,15 @@ A field is a folder named after the field, under the user's Fields folder (defau
 | `background.png` | Background (satellite) image | PNG | Carry |
 | `contours.geojson` | Contour guidance strips | GeoJSON, WGS84 | Parse and carry |
 | `recorded-paths.geojson` | Recorded paths for playback | GeoJSON, WGS84 | Parse and carry |
-| `elevation.csv` | Elevation log, one row per GPS sample | CSV | Parse and carry |
+| `elevation.bin` | The ground under the tractor, a point every 0.61 m (fork only; section 4) | Binary, packed | Carry; parse to display |
+| `elevation.csv` | The same as a table: AgOpenGPS's import, older builds, the official app | CSV | Parse and carry |
+| `elevation-original.csv.gz` | The `elevation.csv` that was taken into `elevation.bin`, as it was (fork only) | CSV, gzip | Carry; nothing reads it |
+| `elevation-unread.bin` | An `elevation.bin` that did not read whole, kept (fork only) | | Need not carry; nothing reads it |
 | `HeadlandSegments.json` | Headland builder segments | JSON, plane metres | Carry as an opaque file |
 | `TramConfig.json`, `TramSystems.json` | Tram line settings | JSON | Carry as opaque files |
+| `UTurnSkip.json` | The U-turn skip button's mode and row count for this field | JSON | Carry as an opaque file |
+| `ActiveTrack.txt` | The name of the track last chosen in this field, opened with it again | Text, one line | Carry |
+| `PerImplement.json` | Each implement's own headland, U-turn skip choice and chosen line in this field, and which implement's the field's files hold (fork only; section 4) | JSON, plane metres | Carry as an opaque file |
 | `agshare.txt` | The AgShare field GUID this folder came from or was uploaded to | Text, one GUID | Write on download |
 | `jobs/<task>/job.json` | One job (work session) on the field | JSON | Parse and carry |
 | `jobs/<task>/coverage/` | That job's worked area | Tiles (section 5) | Carry; decode to display |
@@ -59,7 +65,7 @@ N &= (\varphi - \varphi_0)\, m_{lat} \qquad E = (\lambda - \lambda_0)\, m_{lon}(
 A tool that needs only the field's outline reads two roles and can ignore the rest:
 
 - the feature with `"role": "outer-boundary"` (none or one): the field's edge, a Polygon with one closed ring;
-- every feature with `"role": "inner-boundary"`: holes in the field (a pond, a building). `isDriveThrough: true` marks one the tractor may drive across.
+- every feature with `"role": "inner-boundary"`: holes in the field (a pond, a building, a tree). `atObstacle` says what the tractor does there.
 
 Their points are `[longitude, latitude, heading]`: drop the third value, which is a heading in radians, not an altitude (a generic GeoJSON to KML conversion would write it as one). There is no other projection to undo; the coordinates are WGS84 as they stand.
 
@@ -69,9 +75,9 @@ Their points are `[longitude, latitude, heading]`: drop the third value, which i
 | --- | --- | --- | --- |
 | `metadata` | Point at the origin | Exactly 1, first | `formatVersion`, `name`, `originLatitude`, `originLongitude`, `convergence`, `areaHectares`, `createdDate`, `lastModifiedDate` |
 | `outer-boundary` | Polygon, 1 ring, closed, with headings | 0 or 1 | `isDriveThrough`, `isHard`, `areaHectares` |
-| `inner-boundary` | Polygon, as above | 0 or more | `isDriveThrough`, `isHard`, `areaHectares` |
+| `inner-boundary` | Polygon, as above | 0 or more | `atObstacle`, `isDriveThrough`, `isHard`, `isLow`, `areaHectares`, `circleCenter`, `circleDiameter` |
 | `headland` | Polygon, as above | 0 or 1 | `isDriveThrough`, `isHard`, `areaHectares` (only geometry is read) |
-| `track` | LineString with headings, ≥ 2 points | 0 or more | `name`, `trackType`, `isClosed`, `noPassOffset`, `nudgeDistance`, `isVisible` |
+| `track` | LineString with headings, ≥ 2 points | 0 or more | `name`, `trackType`, `isClosed`, `noPassOffset`, `nudgeDistance`, `isVisible`, `passWidth` and `nudge` (optional) |
 | `flag` | Point `[lon, lat]` | 0 or more | `name`, `color`, `id`, `notes` (optional) |
 | `headland-line` | LineString with headings | 0 or more | `name`, `moveDistance`, `mode`, `aPointIndex` |
 | `background-image` | Polygon: image corners NW, NE, SE, SW, NW | 0 or 1 | `image` (file name, normally `background.png`); optional `mercatorMinX`, `mercatorMaxX`, `mercatorMinY`, `mercatorMaxY` |
@@ -83,8 +89,12 @@ Property details:
 - **Dates:** ISO 8601 round-trip format with offset, e.g. `2026-09-22T13:27:47.7408110-05:00`.
 - **`areaHectares`:** informational, written by AgOpenWeb, ignored on read.
 - **`isHard`:** hard boundary (autosteer stops at it). **`isDriveThrough`:** an inner boundary the tractor may drive through.
-- **`trackType`:** integer. `2` AB line (2 points, infinite extension), `4` curve, `8` boundary outer, `16` boundary inner, `32` boundary curve, `64` water pivot, `128` recorded path, `256` contour, `512` individual finite row path (open, driven directly with no parallel pass offset, nudge, or U-turn; optional AutoPath properties `rowSetId`, `rowSetName`, `rowSpacing`, `sourcePassIndex`, `rowIndexInPass`). Unknown values read as `2`. AgShare's AB and curve lines map to `2` and `4`.
+- **`isLow`** (inner boundaries only; fork only): a low obstacle, a ditch or a drain. Written for every inner boundary, true only with `isHard` true: a low obstacle is hard for the tractor, whose wheels always keep out of it, and so a reader that does not know `isLow` keeps everything out of it. Only an implement whose tool profile passes over low obstacles may go over it. Read as low only with `isHard` true: an obstacle another program made soft is soft. Set in the boundary list (Hard, Low, Soft).
+- **`atObstacle`** (inner boundaries only): `"turn"` (a U-turn before it, the default, as AgOpenGPS's Drive thru = No), `"goRound"` (the tractor goes round it, tractor and implement outside it) or `"driveThrough"` (no turn, as `isDriveThrough: true`). Chosen in the boundary list. `isDriveThrough` is still written, true exactly for `driveThrough`; a file without `atObstacle` is read from `isDriveThrough` (true = `driveThrough`, else `turn`).
+- **`circleCenter`**, **`circleDiameter`** (inner boundaries only, together or not at all): a round obstacle, such as a tree. `circleCenter` is `[lon, lat]`, `circleDiameter` metres (0.5 to 100). The geometry is still written: a regular 24-sided polygon round the centre whose sides touch the circle, so all of the circle is inside it. A reader that does not know circles uses the polygon. On reading, the circle is kept only while the polygon is still that circle's (24 corners in turn round it, either way, each within 5 cm of where the circle puts one); a polygon edited in another program keeps its shape and loses the circle.
+- **`trackType`:** integer. `2` AB line (2 points, infinite extension), `4` curve, `8` boundary outer, `16` boundary inner, `32` boundary curve, `64` water pivot, `128` recorded path, `256` contour, `512` individual finite row path (open, driven directly with no parallel pass offset, nudge, or U-turn; optional SureTrack properties `rowSetId`, `rowSetName`, `rowSpacing`, `sourcePassIndex`, `rowIndexInPass`, and `rowsInPass`, how many rows the implement that made the pass has, left out when not known; with `rowSpacing` it says how far the row lay from the implement's middle). Unknown values read as `2`. AgShare's AB and curve lines map to `2` and `4`.
 - **`isClosed`:** the curve is a loop. **`noPassOffset`:** don't offset this track by pass width. **`nudgeDistance`:** metres, signed. **`isVisible`:** defaults to `true` when absent.
+- **`nudgeDistance`** is where the track was left, metres, + right of A→B: the pass worked times the pass width (the implement's width less its overlap) plus the operator's nudge. **`passWidth`** (fork only; written once known, over 0.1 m and under 1000 m): the pass width, metres, it was counted in. A reader splits `nudgeDistance` into pass and nudge in that width; read in another width (the next day's implement), the remainder is not the nudge (a track left on pass -16 with an 8 m boom, -128, read with a 3 m drill was pass -43 and a nudge of +1 m nobody made). Without `passWidth` (AgOpenGPS, other programs, older files) AgOpenWeb takes the width in use when `nudgeDistance` is a whole number of its passes, else the widest of its tool profiles' pass widths it is a whole number of (a track saved with an 8 m sprayer and opened with a 2.956 m drill), else it reads it in the width in use; the next save writes the width it took. **`nudge`** (fork only; written with `passWidth`, under 1000 m either way, and read only beside it; a `passWidth` or a `nudge` outside those bounds is neither written nor read): the nudge, metres, + right of A→B, that `nudgeDistance` holds. One number cannot tell a nudge of half a pass or more from the nudge the other way on the next pass (12 m with an 8 m pass width is pass 1 and +4 m, or pass 2 and -4 m): the same lines with that width, lines 1 m apart with a 3 m one. A reader takes the pass as (`nudgeDistance` - `nudge`) / `passWidth` when that is a whole number, else splits `nudgeDistance` as above (a program that wrote `nudgeDistance` and left `nudge` as it was).
 - **Flag `color`:** `0` red, `1` green, `2` yellow, `3` blue, `4` orange, `5` purple, `6` cyan, `7` pink, `8` white, `9` black. **`id`:** the flag's unique number.
 - **`headland-line`:** headland guidance paths built from the boundary. `moveDistance` in metres; `mode` and `aPointIndex` are AgOpenWeb builder state, preserve them as read.
 - **`headland`:** a headland polygon kept with the boundary: an import's (AgOpenWeb's ISO-XML import writes the task's headland here), or another tool's. When the operator makes or removes the headland in the Field Builder, the `headland` feature is removed and the `headland-line` features (or none) are the field's headland.
@@ -154,7 +164,14 @@ These sit beside `field.geojson` so that data appended while driving never rewri
 
 - **`contours.geojson`:** a FeatureCollection of LineStrings `[lon, lat, heading]`, each with `"role": "contour"` and no other properties. One feature per finished contour strip, appended as strips finish.
 - **`recorded-paths.geojson`:** a FeatureCollection of LineStrings `[lon, lat, heading]`, each with `"role": "recorded-path"`. The path in use has `"current": true` and no name; saved paths have a `name` instead. Per-vertex arrays in properties, one entry per coordinate: `speeds` (km/h, minimum 1.0) and `autoSteer` (booleans: section master on at that point). The file is deleted when it has no features.
-- **`elevation.csv`:** UTF-8 without a byte-order mark. Header `latitude,longitude,elevation,fixQuality,easting,northing,heading,roll`, then one row per sample, logged after the vehicle moves at least 2.9 m. Elevation is GPS altitude minus antenna height, in metres. Easting and northing are plane metres; **heading and roll here are degrees**, unlike the radians in the GeoJSON files.
+- **`elevation.bin`** (fork only): the ground under the tractor, a point every 0.61 m driven, RTK fixed only, never from the simulator; about three bytes a point. All numbers little endian. The header is the 7 ASCII bytes `AOWGRND` and a version byte, 1. Then blocks, one after another: type (1 byte), length of the content (4 bytes, signed), the content, and the CRC-32 (IEEE, as in gzip; 4 bytes) of type, length and content together. The first block that does not read ends the file (a save cut short by a power cut); the next save goes in its place.
+  - **Whole numbers** in the contents are zigzag varints: `(n << 1) ^ (n >> 31)` in groups of 7 bits, the lowest first, the top bit set on every byte but the last.
+  - **Type 1, points**, compressed with raw DEFLATE: the count, then one column after another for all points: session number, easting, northing, height (whole centimetres on the field's plane), heading, roll, pitch (tenths of a degree; roll + right side down, pitch + nose up; 20000 is no reading). Each value is written as its difference from the one before (the first from 0), easting and northing as the change of that difference. A session is one time the field was driven, 1 to 65535.
+  - **Type 2, points taken out**: the same with only the first four columns. Each names points of earlier blocks by session, easting, northing and height; they are the ground no longer (it changed). A point in a later block with the same four numbers is there again.
+  - **Type 3, a session's height shift**: the session number and the millimetres its heights read above the older ones'. The heights in the file are as logged, the shift not taken off.
+  - A file of more than 400 blocks is written again as few when the field opens (aside, then put in its place whole); past 1.5 million points every other point on smooth ground is left out then.
+- **`elevation.csv`:** UTF-8 without a byte-order mark. Header `latitude,longitude,elevation,fixQuality,easting,northing,heading,roll,pitch`, then one row per sample, from the tractor's receiver only (never an implement's). This fork writes it no more in a field folder: one found there is read once into `elevation.bin` (its rows with `fixQuality` 4; a row more than 20 m from the one before starts another session) and kept as `elevation-original.csv.gz`; *Export Elevation* makes the same table to download. Each row is **the ground under the tractor**: the antenna taken back down the tractor's own up axis by the antenna height, through the roll and the pitch, so latitude, longitude, easting, northing and elevation (metres) are all the ground's, not the antenna's. Easting and northing are plane metres; **heading, roll and pitch here are degrees**, unlike the radians in the GeoJSON files (roll + right side down, pitch + nose up; a roll or pitch that is no reading, over 45° or not a number, is written and used as 0). A row with an **empty `pitch` cell is older**: written before the column, it is the antenna's place less its height straight down. AgOpenWeb reads it corrected from its own roll with pitch 0 and the antenna height in use, and marks it as older. A row whose **`pitch` cell is `agopengps`** was imported from AgOpenGPS's `Elevation.txt`: its easting and northing are AgOpenGPS's fix, already moved sideways by the roll when it read one (the antenna's place when it read none); its elevation the antenna's less the antenna height straight down; its heading converted to degrees (AgOpenGPS writes radians); its roll `NaN` where AgOpenGPS read none (88888). AgOpenWeb reads it with its place as it is, its height brought down the tilted axis, no pitch, and no roll where none was read (nor in a file whose every roll is 0). Older rows that AgOpenGPS wrote, imported before this mark, are told by their headings (all within one turn of radians, passes driven more than one way) and read the same.
+- **`PerImplement.json`** (fork only): what each implement (a tool profile, by its name, matched ignoring case) keeps of its own in the field. `fieldHolds` names the implement whose headland, skip and line the field's own files (`HeadlandSegments.json` and the `headland-line` features, `UTurnSkip.json`, `ActiveTrack.txt`) hold now. Under `implements.<name>`: `headland` holds the implement's copy (`segments` as in `HeadlandSegments.json`, `line` as `[easting, northing, heading]` in plane metres, heading in radians, and `distance`, the headland line's distance in metres); `uTurnSkip` its skip choice as in `UTurnSkip.json` (`mode`, `rows`); `chosenLine` the name of its chosen track, null for none. A key that is not there is nothing kept yet; with no `fieldHolds` the field's files are no implement's in particular (the extra switched off with the field open). A `headland` that does not read whole (no `segments`, or a segment or a point that does not read) is read as none kept. The field's own files always hold the ones in use, so a reader that does not know this file reads those. Keys a reader does not know are kept when the file is written again.
 - **`background.png`:** the background image, placed by the `background-image` feature in `field.geojson`. The `image` property names the file, so a reader should use it rather than assume `background.png`.
 
 All GeoJSON headings are radians, as in section 3.
@@ -174,7 +191,7 @@ A job's worked area is stored as square binary tiles on the field's plane grid: 
 
 ### job.json
 
-CamelCase JSON: `schemaVersion` (1), `id` (GUID), `fieldName`, `taskName` (same as the folder name; this build writes it without `< > : " / \ | ? *` or control characters, which become `-`, at most 100 characters long, without a dot or space at the end, and with a `_` in front of a Windows device name such as `CON` or `COM1`, so the folder is the same on every system), `workType`, `notes`, `startedAt`, `endedAt`, `lastOpenedAt` (ISO 8601), `status` (`"InProgress"`, `"Done"` or `"Abandoned"`), `distanceTraveledMeters`, `areaWorkedHectares`, `uTurnCount`. A `jobs/<task>/` folder without `job.json` is not listed as a job.
+CamelCase JSON: `schemaVersion` (1), `id` (GUID), `fieldName`, `taskName` (same as the folder name; this build writes it without `< > : " / \ | ? *` or control characters, which become `-`, at most 100 characters long, without a dot or space at the end, and with a `_` in front of a Windows device name such as `CON` or `COM1`, so the folder is the same on every system), `workType`, `notes`, `startedAt`, `endedAt`, `lastOpenedAt` (ISO 8601), `status` (`"InProgress"`, `"Done"` or `"Abandoned"`), `distanceTraveledMeters`, `areaWorkedHectares`, `uTurnCount`, and in this fork `workSeconds` and `workPaintedSqM` (the job's pace: seconds of work, the tractor moving on or near the field, and the ground painted in them, m²; the time left is worked out from them, `JobPace`) and `sectionsOnSeconds` (seconds with at least one section on; the field card shows it and `workSeconds` as hours and minutes). A `jobs/<task>/` folder without `job.json` is not listed as a job.
 
 `rig` (optional; absent in jobs saved before it was kept): the machine the job was worked with, a copy of the profiles, not their names only, kept up to date while the job is open. As ISO 11783-10, each part is measured from the connector it hangs on, in metres, distances positive in their own direction:
 
@@ -259,28 +276,30 @@ AgOpenWeb's current AgShare client uploads this payload (`AgShareUploaderService
 | `origin.latitude`, `origin.longitude` | `metadata.originLatitude`, `originLongitude` | Keep as is; also write `field.origin` |
 | `convergence` | `metadata.convergence` | Usually 0 |
 | `boundary.outer` | `outer-boundary` ring | Close the ring; compute headings |
-| `boundary.holes[]` | `inner-boundary` rings | `isDriveThrough`, `isHard` default false |
+| `boundary.holes[]` | `inner-boundary` rings | `isDriveThrough` true; `isHard` true, as every obstacle made or imported in AgOpenWeb (AgShare carries no hardness); a re-download keeps the choice and Hard of a hole that is still there |
 | `abLines[]` with `type: "AB"` | `track`, `trackType: 2`, 2 points | Both points carry the line's heading |
 | `abLines[]` with `type: "Curve"` | `track`, `trackType: 4`, N points | Heading per point, to the next point |
 | Field GUID | `agshare.txt` | One line, the GUID |
 | `isPublic`, `sourceId` | Not stored | AgShare-side only |
 
-Not carried by AgShare today, and required (AgShare must carry all of them): headland polygon, flags, headland lines, background image, contours, recorded paths, elevation, jobs and coverage, and the per-track `isClosed`, `noPassOffset`, `nudgeDistance`, `isVisible`.
+Not carried by AgShare today, and required (AgShare must carry all of them): headland polygon, flags, headland lines, background image, contours, recorded paths, elevation, jobs and coverage, and the per-track `isClosed`, `noPassOffset`, `nudgeDistance`, `isVisible`; in this fork also the U-turn skip choice (`UTurnSkip.json`), each implement's own (`PerImplement.json`) and the line chosen (`ActiveTrack.txt`): a field downloaded opens in Normal with no line chosen.
 
 | Part | Source in the field folder | Parse or carry |
 | --- | --- | --- |
 | Track settings `isClosed`, `noPassOffset`, `nudgeDistance`, `isVisible`, and track types other than AB and curve | `track` features | Parse |
-| Boundary flags `isHard`, `isDriveThrough` | Boundary features | Parse |
+| Boundary flags `isHard`, `isDriveThrough`, `atObstacle` | Boundary features | Parse |
 | Headland polygon | `headland` feature | Parse |
 | Flags | `flag` features | Parse |
 | Headland lines | `headland-line` features | Parse |
 | Background image | `background-image` feature + the PNG it names | Parse placement, carry image |
 | Contours | `contours.geojson` | Parse |
 | Recorded paths | `recorded-paths.geojson` | Parse |
-| Elevation log | `elevation.csv` | Parse |
+| Elevation log | `elevation.csv`; in this fork `elevation.bin` | Parse; or carry `elevation.bin` as an opaque file |
 | Jobs | `jobs/<task>/job.json` | Parse |
 | Coverage | `jobs/<task>/coverage/` | Carry; decode to display |
 | Headland builder and tram settings | `HeadlandSegments.json`, `TramConfig.json`, `TramSystems.json` | Carry as opaque files |
+| U-turn skip mode and row count | `UTurnSkip.json` | Carry as an opaque file |
+| Each implement's own headland, U-turn skip and chosen line | `PerImplement.json` | Carry as an opaque file |
 
 The simplest lossless design is to store each uploaded field folder's files as they are, and parse them for AgShare's own map, search and listing. Storing `field.geojson` whole also keeps feature roles and properties that a future AgOpenWeb adds. Ask the developer before choosing between that and a field-by-field API.
 
@@ -299,7 +318,7 @@ For reference, the AgOpenGPS files AgOpenWeb imports, and where they go:
 | `BackPic.txt` + `BackPic.png` | `background-image` feature + `background.png` |
 | `Contour.txt` | `contours.geojson` |
 | `RecPath.txt`, `*.rec` | `recorded-paths.geojson` |
-| `Elevation.txt` | `elevation.csv` |
+| `Elevation.txt` | `elevation.csv`; in this fork then `elevation.bin` |
 | `Sections.txt` | Coverage tiles |
 | `TramLines.txt` | Dropped (tram lines are regenerated) |
 
@@ -341,6 +360,7 @@ Repository: [AgOpenGPS-Official/AgOpenWeb](https://github.com/AgOpenGPS-Official
 | `Shared/AgOpenWeb.Models/Base/LocalPlane.cs` | WGS84 ↔ plane projection |
 | `Shared/AgOpenWeb.Models/Track/Track.cs` | `TrackType` values |
 | `Shared/AgOpenWeb.Models/Field/Flag.cs` | Flag colours |
+| `Shared/AgOpenWeb.Services/Fields/GroundFile.cs` | `elevation.bin` |
 | `Shared/AgOpenWeb.Services/ElevationLogService.cs` | `elevation.csv` |
 | `Shared/AgOpenWeb.Services/Fields/JobJsonService.cs` | `job.json` |
 | `Shared/AgOpenWeb.Services/Coverage/CoverageTileStore.cs` | Tile file format, RLE, CRC, manifest |

@@ -290,11 +290,6 @@ public partial class MainViewModel
     {
         // The tracks were the session's and went with it (State.Field.Tracks started again
         // from the new, empty list).
-        _recordingRow = false;
-        _rowSelectionService.Invalidate();
-        _autoPathRecorder.Reset();
-        _autoPathGuidance?.Reset();
-        OnPropertyChanged(nameof(IsAutoPathRecording));
         SelectedTrack = null;
         IsAutoTrackEnabled = false; // AgOpenGPS turns Auto Track off with the job
     }
@@ -341,12 +336,13 @@ public partial class MainViewModel
 
     // ── Contours ──────────────────────────────────────────────────────────────────────────────────
 
-    private Task OpenContours(FieldOpening o)
+    private async Task OpenContours(FieldOpening o)
     {
-        var fieldPath = o.FieldPath;
-        // Contour strips (#110)
-        LoadContoursFromField(fieldPath);
-        return Task.CompletedTask;
+        // Contour strips (#110), read off the host loop: a 5.9 MB file held it for over a second on a
+        // CM4 (#1159). Strips read for a field closed or replaced meanwhile are dropped.
+        int session = _fieldSession;
+        var strips = await Task.Run(() => ReadContours(o.FieldPath));
+        if (session == _fieldSession) _gpsPipelineService.LoadContours(strips);
     }
 
     private void CloseContours()
@@ -355,7 +351,7 @@ public partial class MainViewModel
         // (AgOpenGPS FileSaveContour, ResetContour, isContourBtnOn = false).
         SaveContoursToField();
         ExportFieldIsoXml(); // AgOpenGPS ExportFieldAs_ISOXMLv4 on close (#110)
-        LoadContoursFromField(null);
+        _gpsPipelineService.LoadContours(new List<List<Vec3>>());
         IsContourModeOn = false;
     }
 
@@ -522,15 +518,6 @@ public partial class MainViewModel
         var fieldName = o.FieldName;
         // Handle NTRIP profile
         _ = HandleNtripProfileForFieldAsync(fieldName);
-        return Task.CompletedTask;
-    }
-
-    // ── Elevation log ─────────────────────────────────────────────────────────────────────────────
-
-    private Task OpenElevationLog(FieldOpening o)
-    {
-        // Sync elevation log enabled state from config
-        _elevationLogService.IsEnabled = _configStore.Display.ElevationLogEnabled;
         return Task.CompletedTask;
     }
 

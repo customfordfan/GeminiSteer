@@ -58,6 +58,15 @@ public interface ISectionControlService
     bool IsReversing { get; set; }
 
     /// <summary>
+    /// How far every section is moved across from where the tool settings put it (m, + right of the tool), for an
+    /// implement that works on the side of the ground still to work, other each pass: a reversible plough, a
+    /// centre-pivot mower conditioner (<see cref="Section.ImplementWorkSide"/>; fork only). Set each GPS cycle by the
+    /// pipeline, read by the control loop and the map: the coverage, the sections' on and off and the tool's corners
+    /// (<see cref="GetSectionWorldPosition"/>) follow it; 0 for any other implement.
+    /// </summary>
+    double WorkSideShift { get; set; }
+
+    /// <summary>
     /// True while the machine module that works the valves has stopped answering (set by the
     /// module check). The sections keep their state and their bits still go out, so the
     /// valves work again as soon as the module hears them, but nothing is painted: the module

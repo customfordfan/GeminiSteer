@@ -141,8 +141,17 @@ public class UnicoreLogTests
         var config = new ConfigurationStore();
         var state = new VehicleState();
         for (int i = 0; i < 100; i++) NmeaParserServiceFast.TryParseIntoState(line, ref state, config, out _);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++) NmeaParserServiceFast.TryParseIntoState(line, ref state, config, out _);
-        Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.EqualTo(0));
+        // The least of a few rounds of 1000: in the whole suite the runtime's one-off work could land in
+        // one round on this thread (2320 and 4216 bytes in a round in CI, 2 Dec 2026: 2 and 4 bytes a
+        // call, under the smallest object), while an allocation on the path is in every round, 24 bytes
+        // a call at the least.
+        long least = long.MaxValue;
+        for (int round = 0; round < 5 && least > 0; round++)
+        {
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++) NmeaParserServiceFast.TryParseIntoState(line, ref state, config, out _);
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
+        Assert.That(least, Is.EqualTo(0));
     }
 }

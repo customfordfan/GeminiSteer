@@ -115,25 +115,26 @@ public class Track : INotifyPropertyChanged
     public bool IsVisible { get; set; } = true;
 
     /// <summary>
-    /// Accumulated nudge offset in meters.
-    /// Positive = right, Negative = left.
+    /// Where the track was left, in metres (+ right of A→B): the pass worked times the pass width
+    /// (<see cref="PassWidth"/>) plus the nudge. Read with <see cref="TrackPassPosition"/>.
     /// </summary>
     public double NudgeDistance { get; set; }
 
     /// <summary>
-    /// Pass width (implement width minus overlap, in meters) that <see cref="NudgeDistance"/>
-    /// was counted in. Zero when not kept (legacy/imported track).
+    /// The pass width (the implement's width less its overlap, m) <see cref="NudgeDistance"/> was counted in; 0 when
+    /// not known (a file from before it, an import), read in the width in use then. Fork only.
     /// </summary>
     public double PassWidth { get; set; }
 
     /// <summary>
-    /// Operator nudge offset (in meters) kept alongside <see cref="NudgeDistance"/> so nudges
-    /// of half a pass or more remain unambiguous when reopening with another implement.
+    /// The nudge (m, + right of A→B) <see cref="NudgeDistance"/> holds, kept beside it with <see cref="PassWidth"/>: a
+    /// nudge of half a pass or more cannot be told from the number alone (<see cref="TrackPassPosition"/>). Null when not
+    /// known (a file from before it, an import). Fork only.
     /// </summary>
     public double? Nudge { get; set; }
 
     /// <summary>
-    /// Optional AutoPath source-pass metadata for <see cref="TrackType.Row"/> tracks
+    /// Optional SureTrack source-pass metadata for <see cref="TrackType.Row"/> tracks
     /// generated during a planting or strip-till source pass.
     /// </summary>
     public RowMetadata? RowMeta { get; set; }

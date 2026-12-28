@@ -10,7 +10,6 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Guidance;
-using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
 using AgOpenWeb.Models.Tool;
@@ -44,14 +43,78 @@ public partial class YouTurnCreationService
         public bool ClearanceBlocked { get; init; }
 
         /// <summary>
+        /// Near a hard boundary, no turn of the right shape was built (the generator found none, or
+        /// the one it built was malformed): <see cref="ClearanceBlocked"/> too, but the operator is
+        /// told no turn fits here (with <see cref="OutsideTurnLineBy"/> when known), not that the
+        /// implement would swing into the boundary, which sent them looking at the fence. Fork only.
+        /// </summary>
+        public bool NoTurnBuilt { get; init; }
+
+        /// <summary>
+        /// With no <see cref="Path"/> after the generator failed: why (<see cref="YouTurnCreationOutput.Failure"/>).
+        /// The tractor at the turn line or past it (<see cref="TurnFailure.TooLate"/>) is said as such,
+        /// not as a turn that does not fit: <see cref="NoTurnBuilt"/> is set only for
+        /// <see cref="TurnFailure.DoesNotFit"/>. Fork only.
+        /// </summary>
+        public TurnFailure Failure { get; init; }
+
+        /// <summary>
         /// True when the turn built would hand over past the end of the next pass's line
         /// (<see cref="TurnLanding.PastLineEnd"/>), so it was not taken: <see cref="Path"/> is null.
         /// </summary>
         public bool LandsPastLineEnd { get; init; }
 
+        /// <summary>
+        /// Metres the pass the turn built lands on runs before it ends again, when that is under the
+        /// landing length, so the turn was not taken (<see cref="YouTurnStateMachine"/>'s
+        /// <c>RunAfterLanding</c>): <see cref="Path"/> is null. Fork only.
+        /// </summary>
+        public double? PassEndsAfterLanding { get; init; }
+
         /// <summary>Where the path leaves the current pass (see <see cref="YouTurnCreationOutput.ArcStart"/>);
         /// null for a fallback path, which has no entry leg.</summary>
         public Vec3? ArcStart { get; init; }
+
+        /// <summary>
+        /// For a turn that lands before a Go around bend of the next pass, its exit leg following the
+        /// bent pass (<c>LandsOnBend</c>): the point of <see cref="Path"/> where the arc lands. Up to it
+        /// the path keeps a turn's room from the obstacles, after it the bend's. Null otherwise. Fork only.
+        /// </summary>
+        public Vec3? ExitOnBendFrom { get; init; }
+
+        /// <summary>
+        /// With a turn planned for a front implement's centre (<see cref="FrontToolPlan"/>): where the
+        /// implement leaves the current pass, a reach ahead of <see cref="ArcStart"/>, where the pivot
+        /// does. What is left of the pass before the turn is measured from here. Null otherwise.
+        /// </summary>
+        public Vec3? ToolLeavesPassAt { get; init; }
+
+        /// <summary>
+        /// With a trailed implement and the operator's choice (<see cref="GuidanceConfig.UTurnForTrailedTool"/>):
+        /// the exit of <see cref="Path"/> was swung wide so the implement is square on the next pass
+        /// when the tractor is, and this is what was done. Null for a turn as planned for the tractor.
+        /// </summary>
+        public TrailedExitSwing.Result? ExitSwing { get; init; }
+
+        /// <summary>
+        /// With a turn sized for a trailed implement (<see cref="GuidanceConfig.UTurnTrailedOpen"/>):
+        /// the radius the tractor's arcs were made at, above the U-turn radius; 0 otherwise.
+        /// </summary>
+        public double OpenRadius { get; init; }
+
+        /// <summary>With such a turn made as one shape: the shape. Null for the wide turn (its exit is
+        /// <see cref="ExitSwing"/>) and for any other turn.</summary>
+        public TrailedOpenTurn.Shape? OpenShape { get; init; }
+
+        /// <summary>
+        /// The pass runs into an obstacle whose choice is a U-turn before it reaches the outer
+        /// turn line: the turn is made there. With no <see cref="Path"/>, no turn fits before the
+        /// obstacle and none is planned elsewhere; the operator has to take over.
+        /// </summary>
+        public bool AtObstacle { get; init; }
+
+        /// <summary>With <see cref="AtObstacle"/> and a path, the obstacle's index in the inner boundaries; else -1.</summary>
+        public int AtObstacleIndex { get; init; } = -1;
 
         /// <summary>
         /// No turn: no arc of this radius fitted inside the turn line anywhere along the pass, and
@@ -60,7 +123,56 @@ public partial class YouTurnCreationService
         /// distance from boundary by this much, or turn by hand.
         /// </summary>
         public double? OutsideTurnLineBy { get; init; }
+
+        /// <summary>
+        /// With a <see cref="Path"/>: how far the turn was seated back because an obstacle stopped it
+        /// nearer the end (it landed on a bend round a Go around obstacle, or its legs or exit met an
+        /// obstacle); 0 when none did. The end of the pass before the turn is left to do, and the
+        /// operator is told. Fork only.
+        /// </summary>
+        public double ObstacleSetback { get; init; }
+
+        /// <summary>With <see cref="ObstacleSetback"/>: the inner boundary whose crossing seated the
+        /// turn back last, or -1 (a bend of the next pass, whose obstacle is not known here).</summary>
+        public int SetbackObstacleIndex { get; init; } = -1;
+
+        /// <summary>The turn is the teardrop (<see cref="GuidanceConfig.UTurnTeardrop"/>,
+        /// <see cref="TeardropTurnGeometry"/>). Fork only.</summary>
+        public bool Teardrop { get; init; }
+
+        /// <summary>
+        /// With a <see cref="Path"/>: how much of the two passes the turn
+        /// leaves to do at this end, m: of this pass from where the work leaves it, and of the next
+        /// pass from where the work joins it, each to where the pass leaves the turn area (the turn
+        /// lines where they are), each looked at up to <see cref="TeardropUnworkedReach"/>. How the
+        /// teardrop is weighed against the turn the planner made (<see cref="TeardropInstead"/>), and
+        /// the snake's turn onto the pass beside against its turn onto another. NaN otherwise. Fork only.
+        /// </summary>
+        public double UnworkedAtEnds { get; init; } = double.NaN;
+
+        /// <summary>
+        /// With the setting <see cref="GuidanceConfig.UTurnNearCrop"/> and a <see cref="Path"/> moved towards the
+        /// crop (<see cref="NearCropInstead"/>): how much earlier it leaves its pass than the turn planned, m; 0
+        /// otherwise. Fork only.
+        /// </summary>
+        public double NearCropGain { get; init; }
+
+        /// <summary>
+        /// With <see cref="NearCropGain"/>: the speed the turn was driven at in the model, km/h. The state machine
+        /// plans it again when the tractor goes faster (Sourcery on fork #466). Fork only.
+        /// </summary>
+        public double NearCropKmh { get; init; }
+
+        /// <summary>
+        /// With <see cref="NearCropGain"/>: the turn as it was planned before it was moved towards the crop, at the
+        /// turn line. The state machine takes it in the moved turn's place when the tractor goes faster than
+        /// <see cref="NearCropKmh"/> too near the turn to plan it again (Sourcery on fork #514). Fork only.
+        /// </summary>
+        public TurnAsPlanned? NearCropAsPlanned { get; init; }
     }
+
+    /// <summary>A turn as planned, kept with the turn moved towards the crop (<see cref="TurnPathResult.NearCropAsPlanned"/>).</summary>
+    public sealed record TurnAsPlanned(TurnPathResult Turn);
 
     /// <summary>
     /// Maps the persisted <see cref="GuidanceConfig.UTurnStyle"/> integer onto the
@@ -75,11 +187,17 @@ public partial class YouTurnCreationService
         _ => YouTurnType.SagittaStyle,
     };
 
-    /// <summary>How many times <see cref="CreateTurnPath"/> was called: the tests that hold how often a turn is built.</summary>
+    /// <summary>How far a turn may be seated back from the end of its pass to keep the implement off a
+    /// hard fence, m (an obstacle may seat it further back).</summary>
+    private const double MaxExtraSetback = 30.0;
+
+    /// <summary>How many turn builds were started (<see cref="CreateTurnPath"/>, <see cref="StartTurnBuild"/>):
+    /// the tests that hold how often a turn is built.</summary>
     internal int TurnPathBuilds { get; private set; }
 
     /// <summary>
-    /// Build a complete U-turn path for the current vehicle state.
+    /// Build a complete U-turn path for the current vehicle state, all its tries in this call
+    /// (<see cref="StartTurnBuild"/> runs them a few at a time).
     /// The turn is smoothed as AgOpenGPS (<see cref="TurnPathSmoothing.SmoothYouTurn"/>, 6 points,
     /// not a K-turn); <see cref="GuidanceConfig.UTurnSmoothing"/> smooths only the simple fallback.
     /// </summary>
@@ -94,13 +212,243 @@ public partial class YouTurnCreationService
         YouTurnWorkingState turn,
         int uTurnSkipRows,
         double headlandCalculatedWidth,
+        double headlandDistance,
+        IReadOnlyList<Vec3>? cropLine = null) =>
+        StartTurnBuild(currentPosition, selectedTrack, headingRadians, abHeading, boundary, headlandLine,
+            guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance, cropLine).RunToEnd();
+
+    /// <summary>
+    /// <see cref="CreateTurnPath"/>'s tries, one step each (null), then its result: planned for a
+    /// front implement's centre, sized for a trailed implement or for the pivot (<see cref="CreatePlannedTurnPath"/>),
+    /// then, at the field's edge with the sections off in the headland, moved towards the crop
+    /// (<paramref name="cropLine"/>, <see cref="NearCropInstead"/>), and where an obstacle stops the pass,
+    /// the teardrop when it leaves less to do (fork only).
+    /// </summary>
+    private IEnumerable<TurnPathResult?> CreateTurnPathSteps(
+        Position currentPosition,
+        Models.Track.Track selectedTrack,
+        double headingRadians,
+        double abHeading,
+        Boundary? boundary,
+        IReadOnlyList<Vec3>? headlandLine,
+        GuidanceWorkingState guidance,
+        YouTurnWorkingState turn,
+        int uTurnSkipRows,
+        double headlandCalculatedWidth,
+        double headlandDistance,
+        IReadOnlyList<Vec3>? cropLine)
+    {
+        TurnPathResult made = default;
+        foreach (var step in CreatePlannedTurnPath(currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+            headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance))
+        {
+            if (step is { } result) made = result;
+            else yield return null;
+        }
+        foreach (var step in NearCropInstead(made, cropLine, currentPosition, selectedTrack, headingRadians, abHeading,
+            boundary, headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance))
+        {
+            if (step is { } result) made = result;
+            else yield return null;
+        }
+        foreach (var step in TeardropInstead(made, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+            headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance))
+        {
+            if (step is { } result) made = result;
+            else yield return null;
+        }
+        yield return made;
+    }
+
+    /// <summary><see cref="CreateTurnPath"/> without the teardrop: for a front implement's centre, sized
+    /// for a trailed implement, or for the pivot, as the operator chose. Its tries one step each (null),
+    /// then its result.</summary>
+    private IEnumerable<TurnPathResult?> CreatePlannedTurnPath(
+        Position currentPosition,
+        Models.Track.Track selectedTrack,
+        double headingRadians,
+        double abHeading,
+        Boundary? boundary,
+        IReadOnlyList<Vec3>? headlandLine,
+        GuidanceWorkingState guidance,
+        YouTurnWorkingState turn,
+        int uTurnSkipRows,
+        double headlandCalculatedWidth,
         double headlandDistance)
     {
-        TurnPathBuilds++;
+        // For a front implement's centre when the operator chose that (FrontToolPlan); where no
+        // such turn is made (it does not fit, an obstacle or a hard fence stops it, the tractor
+        // could not drive it), for the pivot, as without the choice. Fork only.
+        var plan = FrontToolPlanFor(_configStore, MapTurnStyle(_configStore.Guidance.UTurnStyle) == YouTurnType.KStyle);
+        if (plan.On)
+        {
+            long started = BuildClock();
+            TurnPathResult forTool = default;
+            foreach (var step in CreateTurnPathFor(plan, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+                headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance))
+            {
+                if (step is { } result) forTool = result;
+                else yield return null;
+            }
+            if (forTool.Path != null && !forTool.UsedFallback)
+            {
+                _logger.LogDebug("[YouTurn] Planned for the front implement's centre ({Ms:F0} ms): the implement leaves the pass {D:F1} m after the tractor",
+                    BuildMsSince(started),
+                    forTool.ToolLeavesPassAt is { } tool && forTool.ArcStart is { } pivot ? GeometryMath.Distance(tool, pivot) : 0.0);
+                yield return forTool;
+                yield break;
+            }
+            if (headlandLine != null)
+                _logger.LogDebug("[YouTurn] No turn planned for the front implement's centre here ({Ms:F0} ms); planning for the pivot",
+                    BuildMsSince(started));
+            yield return null;
+        }
+        // Sized for a trailed implement when the operator chose that (TrailedOpenPlan); where no
+        // such turn is made, as without that choice: for the tractor, its exit swung. Fork only.
+        var open = TrailedOpenPlanFor(_configStore, PlannedTurnOffset(_configStore, turn.NextTrackTurnOffset, uTurnSkipRows),
+            MapTurnStyle(_configStore.Guidance.UTurnStyle) == YouTurnType.KStyle);
+        if (open.On && headlandLine != null)
+        {
+            long started = BuildClock();
+            TurnPathResult opened = default;
+            foreach (var step in CreateTurnPathFor(default, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+                headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance, open))
+            {
+                if (step is { } result) opened = result;
+                else yield return null;
+            }
+            double ms = BuildMsSince(started);
+            if (opened.Path != null && !opened.UsedFallback)
+            {
+                LogOpenTurn(opened, open, ms);
+                yield return opened;
+                yield break;
+            }
+            _logger.LogDebug("[YouTurn] No turn sized for the trailed implement here ({Ms:F0} ms); planning for the tractor, the exit swung", ms);
+            yield return null;
+        }
+        foreach (var step in CreateTurnPathFor(default, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+            headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance))
+            yield return step;
+    }
+
+    /// <summary><see cref="CreateTurnPath"/> for the pivot, for a front implement's centre
+    /// (<paramref name="plan"/>), or sized for a trailed implement (<paramref name="open"/>; with no
+    /// such turn the result has no path, and the caller plans without it). Its tries one step each
+    /// (null), then its result.</summary>
+    private IEnumerable<TurnPathResult?> CreateTurnPathFor(
+        FrontToolPlan plan,
+        Position currentPosition,
+        Models.Track.Track selectedTrack,
+        double headingRadians,
+        double abHeading,
+        Boundary? boundary,
+        IReadOnlyList<Vec3>? headlandLine,
+        GuidanceWorkingState guidance,
+        YouTurnWorkingState turn,
+        int uTurnSkipRows,
+        double headlandCalculatedWidth,
+        double headlandDistance,
+        TrailedOpenPlan open = default,
+        bool teardrop = false)
+    {
+        _slidTry = null;
+        TurnPathResult made = default;
+        foreach (var step in CreateTurnPathFor(plan, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+            headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance, open, resume: null, teardrop))
+        {
+            if (step is { } result) made = result;
+            else yield return null;
+        }
+        if (_slidTry is not { } slid || (made.Path != null && !made.UsedFallback))
+        {
+            yield return made;
+            yield break;
+        }
+        // Seated along the pass for a turn walked far back (below) and no turn there: the turn
+        // with the turn lines moved in, as before, from the try that was walked back (the tries
+        // before it are not made again). Never no turn where there was one.
+        _logger.LogDebug("[YouTurn] No turn seated along the pass; the turn with the turn lines moved in {S:F1} m", slid.ExtraSetback);
+        yield return null;
+        TurnPathResult resumed = default;
+        foreach (var step in CreateTurnPathFor(plan, currentPosition, selectedTrack, headingRadians, abHeading, boundary,
+            headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth, headlandDistance, open, resume: slid, teardrop))
+        {
+            if (step is { } result) resumed = result;
+            else yield return null;
+        }
+        yield return AfterResume(made, resumed);
+    }
+
+    /// <summary>
+    /// What a turn walked far back gives (<see cref="SlidTry"/>): the turn with the turn lines moved
+    /// in (<paramref name="resumed"/>), unless it has no path and the try along the pass gave the
+    /// simple fallback (<paramref name="alongPass"/>), which is then kept: thrown away, there was no
+    /// turn where there was one (Sourcery on fork #393, 2 Dec 2026). Fork only.
+    /// </summary>
+    internal static TurnPathResult AfterResume(TurnPathResult alongPass, TurnPathResult resumed) =>
+        resumed.Path == null && alongPass.Path != null ? alongPass : resumed;
+
+    /// <summary>
+    /// Whether a try that makes no turn ends on the simple fallback: only the pivot's own plan. The
+    /// fallback is a semicircle laid out for the pivot, and a turn planned for a front implement's
+    /// centre or sized for a trailed implement that is not made is planned for the pivot next
+    /// (<see cref="CreatePlannedTurnPath"/>), which makes the fallback where it may. Made for the
+    /// implement, it was thrown away there; kept, it would have stood in for a pivot's turn refused on
+    /// purpose (an obstacle in its way, the implement's distance from a hard fence), where no fallback
+    /// is made, and checked only to stay in the field. The malformed turn planned for the front
+    /// implement made it, the generator's failure did not (Sourcery on fork #449, 4 Dec 2026). Fork only.
+    /// </summary>
+    internal static bool MakesSimpleFallback(FrontToolPlan plan, TrailedOpenPlan open) => !plan.On && !open.On;
+
+    /// <summary>
+    /// A try with the turn lines moved in that was walked far back along the pass, where the turn
+    /// was seated along the pass instead (CreateTurnPathFor): the loop's state at that
+    /// try, to go on from it with the lines moved in when no turn is seated along the pass. Fork only.
+    /// With <c>AlongPass</c>, a turn seated along the pass from the first try (a turn moved towards the
+    /// crop, <see cref="NearCropInstead"/>): the tries are its, and what they refuse is detail, not a warning.
+    /// </summary>
+    private readonly record struct SlidTry(
+        double ExtraSetback, bool ObstacleSetback, int SetbackObstacle, int TurnLineEnd, bool OmegaOnly,
+        List<Vec3> FirstPass, int FirstLocation, int ObstacleAtEnd, double WallIntrusion, double FirstArcBack,
+        Func<Vec3, int>? TurnAreaAsItIs, bool AlongPass = false);
+
+    // Set when a try with the turn lines moved in was walked far back and the turn was seated along
+    // the pass instead. Fork only.
+    private SlidTry? _slidTry;
+
+    /// <summary>The tries of one turn (the turn lines moved in, seated back, along the pass), one step each
+    /// (null), then the result.</summary>
+    private IEnumerable<TurnPathResult?> CreateTurnPathFor(
+        FrontToolPlan plan,
+        Position currentPosition,
+        Models.Track.Track selectedTrack,
+        double headingRadians,
+        double abHeading,
+        Boundary? boundary,
+        IReadOnlyList<Vec3>? headlandLine,
+        GuidanceWorkingState guidance,
+        YouTurnWorkingState turn,
+        int uTurnSkipRows,
+        double headlandCalculatedWidth,
+        double headlandDistance,
+        TrailedOpenPlan open,
+        SlidTry? resume,
+        bool teardrop = false)
+    {
         if (headlandLine == null)
-            return new TurnPathResult(null, false);
+        {
+            yield return new TurnPathResult(null, false);
+            yield break;
+        }
 
         bool turnLeft = turn.IsTurnLeft;
+        // A turn sized for a trailed implement that is not made is planned again without that (the
+        // caller): why it was not made is for the log's detail, not a warning of no turn.
+        // The teardrop is tried beside a turn already planned (YouTurnCreationService.Teardrop.cs): the same.
+        // A turn moved towards the crop is tried beside a turn already planned (YouTurnCreationService.NearCrop.cs): the same.
+        var refused = open.On || teardrop || resume?.AlongPass == true ? LogLevel.Debug : LogLevel.Warning;
+        _madeEnd = null;
 
         _logger.LogDebug("[YouTurn] Creating turn: direction={Dir}, sameWay={SameWay}, pathsAway={Away}",
             turnLeft ? "LEFT" : "RIGHT", guidance.IsHeadingSameWay, guidance.HowManyPathsAway);
@@ -110,32 +458,13 @@ public partial class YouTurnCreationService
         // Hard outer boundary: the implement's swept path (including a long
         // mounted tool's rear corners) must stay clear of the fence/obstacle
         // edge. When set, we shift the turn inward and regenerate until the
-        // implement clears, or give up and refuse to auto-engage.
+        // implement clears, or give up and refuse to auto-engage. A hard obstacle
+        // the turn is made at gets the same check, from its outside.
         bool hardOuter = boundary?.OuterBoundary?.IsHard == true && boundary.OuterBoundary.IsValid;
-        bool passiveSteer = config.Tool.IsPassiveSteerEnabled;
         var outerPolygon = hardOuter
             ? boundary!.OuterBoundary!.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList()
             : null;
-        List<IReadOnlyList<Vec2>>? innerObstacles = null;
-        if (boundary != null && boundary.InnerBoundaries.Count > 0 && (hardOuter || passiveSteer))
-        {
-            for (int i = 0; i < boundary.InnerBoundaries.Count; i++)
-            {
-                var inner = boundary.InnerBoundaries[i];
-                if (!inner.IsDriveThrough && inner.IsValid && inner.Points.Count >= 3)
-                {
-                    innerObstacles ??= new List<IReadOnlyList<Vec2>>();
-                    innerObstacles.Add(inner.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList());
-                }
-            }
-        }
-        bool checkClearance = hardOuter || innerObstacles is { Count: > 0 };
-        ToolGeometry toolGeom = checkClearance ? BuildToolGeometry(config) : default;
         double clearanceMargin = Math.Max(0.0, config.Guidance.UTurnDistanceFromBoundary);
-        double trackWidthM = config.Vehicle.TrackWidth;
-        double wheelbaseM = config.Vehicle.Wheelbase;
-        bool triedFenceSafeSTurn = false;
-        bool useFenceSafeSTurn = false;
 
         // Diagnostic: one line per turn build to see whether the clearance path is
         // armed at runtime and with what geometry (note actualWidth vs storedWidth).
@@ -146,34 +475,97 @@ public partial class YouTurnCreationService
             config.Tool.Length, clearanceMargin);
 
         const double SetbackStep = 0.5;
-        const double MaxExtraSetback = 30.0;
         // A turn seated back to clear a hard boundary must still start this far ahead of the tractor.
         const double MinArcStartAhead = 2.0;
+        // The step a turn is seated further back by when it lands on a bend of the next pass or
+        // its legs or exit meet an obstacle (a coarser step than the implement's: a bend is metres long,
+        // and the plan is tried again every cycle until a turn is found).
+        const double ObstacleSetbackStep = 4.0;
+        // How far back a turn an obstacle stops may be seated (it lands on a bend round a Go around
+        // obstacle, or its legs or exit meet an obstacle). A Go around tree 47 m from a hard fence
+        // stopped every turn on the passes beside it within 30 m, and with no turn there the job
+        // stopped (a tester's field, the farm job harness: 9.5 % sprayed). Seated back that far the
+        // end of the pass is left to do, and the operator is
+        // told (TurnPathResult.ObstacleSetback). The hard fence's own clearance keeps 30 m unless an
+        // obstacle already seated the turn back. Fork only.
+        const double MaxObstacleSetback = 60.0;
         double extraSetback = 0.0;
+        // An obstacle seated the turn back (MaxObstacleSetback), the last one known by its index.
+        bool obstacleSetback = false;
+        int setbackObstacle = -1;
         // Where the pass leaves the turn area on the first try: a try with the turn lines moved in
         // seats the turn back from there (YouTurnCreationInput.TurnLineEndIndex).
         int? turnLineEnd = null;
+        // The second try after a wide turn of no U-turn's shape: the omega turn (see below).
+        bool omegaOnly = false;
+        // The turn area of the first try, the turn lines where they are: a try with them moved in
+        // moves the other end of the next pass in too, which is not where that pass ends
+        // (FrontToolPlan.NextTurnRoom).
+        Func<Vec3, int>? turnAreaAsItIs = null;
         // Seated back along the pass (PassSeatWall), the turn lines where they are: once a try with
         // the turn lines moved in built no turn. The lines moved in are the side fences' too, and a
-        // pass nearer a side fence than the setback (the tractor's, or the one the turn lands on) was
-        // outside them: "No U-turn fits inside the boundary at this end" with room for a turn further
-        // back. The first try's pass, where the tractor is on it and its turn area; how far the
-        // implement was inside the fence's margin on the last try along the pass.
+        // pass nearer a side fence than the setback has no end left to turn at: it read "Too late for
+        // a U-turn at this end" 40 m before the end. The first try's pass, and where the tractor is
+        // on it. Fork only.
         bool alongPass = false;
         List<Vec3>? firstPass = null;
         int firstLocation = -1;
         int passStep = guidance.IsHeadingSameWay ? 1 : -1;
-        Func<Vec3, int>? turnAreaAsItIs = null;
+        // The obstacle the pass runs into (the turn is made at it) on the first try: behind the wall
+        // it is not met, and the turn is still the one before it.
+        int obstacleAtEnd = -1;
+        // How far the implement was over a hard fence's margin on the last try along the pass.
         double wallIntrusion = double.PositiveInfinity;
+        // How far back along the pass from the end it found the first try's turn leaves the pass (m).
+        double firstArcBack = double.NaN;
         var tractor = new Vec3(currentPosition.Easting, currentPosition.Northing, headingRadians);
+        // A turn walked far back with the turn lines moved in is seated along the pass instead (below),
+        // except when going on from such a try after no turn was seated along the pass (the caller).
+        bool seatAlongWhenSlid = resume == null;
+        if (resume is { } slid)
+        {
+            extraSetback = slid.ExtraSetback;
+            obstacleSetback = slid.ObstacleSetback;
+            setbackObstacle = slid.SetbackObstacle;
+            turnLineEnd = slid.TurnLineEnd;
+            omegaOnly = slid.OmegaOnly;
+            firstPass = slid.FirstPass;
+            firstLocation = slid.FirstLocation;
+            obstacleAtEnd = slid.ObstacleAtEnd;
+            wallIntrusion = slid.WallIntrusion;
+            firstArcBack = slid.FirstArcBack;
+            turnAreaAsItIs = slid.TurnAreaAsItIs;
+            alongPass = slid.AlongPass;
+        }
 
+        var obstacles = EmptyObstacles;
+        // No turn where it was seated back to: told by what seated it back, an obstacle (a bend round
+        // one, an obstacle in the turn's legs or exit) or the implement's clearance from a hard fence.
+        TurnPathResult RefusedSeatedBack(string why)
+        {
+            if (obstacleSetback || obstacleAtEnd >= 0)
+            {
+                _logger.Log(refused, "[YouTurn] Seated back {S:F1} m along the pass for an obstacle, no turn is built ({Reason}); no turn.", extraSetback, why);
+                return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+            }
+            _logger.Log(refused, "[YouTurn] Seated back {S:F1} m along the pass to keep the implement clear of the hard boundary, no turn is built ({Reason}); not engaging.",
+                extraSetback, why);
+            return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+        }
+
+        bool firstTry = true;
         while (true)
         {
+            // Between two tries the build may stop for this GPS cycle and go on in the next
+            // (StartTurnBuild; fork only): each try is a turn built and checked.
+            if (!firstTry) yield return null;
+            firstTry = false;
+            _straightDestination = _bentDestination = _destinationWithRunOn = null;
             PassSeatWall.Wall? wall = alongPass
                 ? PassSeatWall.At(firstPass!, turnLineEnd!.Value, passStep, firstLocation, extraSetback, tractor, MinArcStartAhead)
                 : null;
-            // The pass outside the turn line where the wall would stand (a stretch of it that is driven
-            // through): asked of the first try's turn area before anything is built there.
+            // The pass outside the turn line where the wall would stand: asked of the first try's turn
+            // area (the turn lines where they are, as the wall's are) before anything is built there.
             bool wallOffTheArea = false;
             if (wall is { } seatAt && turnAreaAsItIs != null)
             {
@@ -183,34 +575,78 @@ public partial class YouTurnCreationService
             var input = alongPass && (wall == null || wallOffTheArea) ? null : BuildCreationInput(
                 currentPosition, selectedTrack, headingRadians, abHeading, turnLeft,
                 boundary, headlandLine, guidance, turn, uTurnSkipRows, headlandCalculatedWidth,
-                extraSetback, wall);
+                out obstacles, extraSetback, plan, wall, obstacleAtEnd);
 
             if (input == null)
             {
                 if (alongPass)
                 {
-                    // A little further back, past the stretch outside the turn line; or no wall this far
-                    // back: it would stand at the tractor or behind it.
-                    if (wall != null && (extraSetback += SetbackStep) <= MaxExtraSetback)
+                    // The pass outside the turn line where the wall would stand (a stretch of it that
+                    // is driven through): a little further back.
+                    if (wall != null && (extraSetback += SetbackStep) <= (obstacleSetback ? MaxObstacleSetback : MaxExtraSetback))
                         continue;
-                    _logger.LogWarning("[YouTurn] Seated back {S:F1} m along the pass to keep the implement clear of the hard boundary, no turn is built ({Reason}); not engaging.",
-                        extraSetback, wall == null ? "the turn would start at the tractor or behind it" : "the pass is outside the turn line there");
-                    return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                    // Or no wall this far back: it would stand at the tractor or behind it.
+                    yield return RefusedSeatedBack(wall == null ? "the turn would start at the tractor or behind it" : "the pass is outside the turn line there");
+                    yield break;
                 }
-                _logger.LogWarning("[YouTurn] Failed to build creation input - no boundary available?");
-                return new TurnPathResult(null, false);
+                _logger.Log(refused, "[YouTurn] Failed to build creation input - no boundary available?");
+                yield return new TurnPathResult(null, false);
+                yield break;
             }
             if (extraSetback > 0) input.TurnLineEndIndex = turnLineEnd;
-            input.PreferFenceSafeSTurn = useFenceSafeSTurn;
+            input.NoWideTurn = omegaOnly;
+            input.Teardrop = teardrop;
             turnAreaAsItIs ??= input.IsPointInsideTurnArea;
+            if (open.On) ApplyOpenPlan(input, open);
 
             var output = CreateTurn(input);
+            // Sized for a trailed implement and the wide turn was not built: the omega the generator
+            // made in its place at the open radius is not the turn asked for.
+            if (open.Wide && output.Success && !output.IsWideTurn)
+            {
+                _logger.LogDebug("[YouTurn] The wide turn at the open radius was not built");
+                yield return new TurnPathResult(null, UsedFallback: false);
+                yield break;
+            }
             if (turnLineEnd == null && output.Success && output.TurnLineEndIndex >= 0)
             {
                 turnLineEnd = output.TurnLineEndIndex;
                 firstPass = input.GuidancePoints;
                 firstLocation = input.CurrentLocationIndex;
+                firstArcBack = ArcBackFromEnd(input.GuidancePoints, output, turnLineEnd.Value) ?? double.NaN;
             }
+            // With the turn lines moved in, every obstacle's line moves out as far: one beside the
+            // next pass takes in a long stretch of it, and the turn, walked back along the pass until
+            // it fits, was made far back from the end, where it then met another obstacle moved out,
+            // and so on. A turn seated far further back than the setback asks is not the turn at this
+            // end: the same setback along the pass instead (PassSeatWall), the lines where they are.
+            // Only for a turn an obstacle seated back: seated back for the implement's clearance
+            // alone, the fence beside the pass is as near along it, and the tries there were turns
+            // built for nothing. Fork only.
+            else if (seatAlongWhenSlid && obstacleSetback && !alongPass && output.Success && turnLineEnd != null && firstPass != null
+                && ArcBackFromEnd(input.GuidancePoints, output, turnLineEnd.Value) is double arcBack && !double.IsNaN(firstArcBack)
+                && arcBack - firstArcBack > extraSetback + SlidAllowance(input.TurnRadius)
+                && PassSeatWall.At(firstPass, turnLineEnd.Value, passStep, firstLocation, extraSetback, tractor, MinArcStartAhead) != null)
+            {
+                _logger.LogDebug("[YouTurn] With the turn lines moved in {S:F1} m the turn would be made {B:F0} m back from the end of the pass; seating it back along the pass instead",
+                    extraSetback, arcBack);
+                _slidTry = new SlidTry(extraSetback, obstacleSetback, setbackObstacle, turnLineEnd.Value, omegaOnly,
+                    firstPass, firstLocation, obstacleAtEnd, wallIntrusion, firstArcBack, turnAreaAsItIs);
+                alongPass = true;
+                continue;
+            }
+
+            // A pass that runs into an obstacle turns before it. When no turn fits there, the
+            // fallback (laid out from the outer boundary) would drive the tractor into the
+            // obstacle, so there is no turn and the operator is told.
+            // Seated back, the obstacle is the one the first try met: along the pass the wall stands
+            // before it, and with the turn lines moved in it is the one whose line moved (fork only).
+            var obstacle = alongPass || extraSetback > 0
+                ? (obstacleAtEnd >= 0 ? obstacles.Find(o => o.InnerIndex == obstacleAtEnd) : null)
+                : ObstacleAhead(input, obstacles);
+            if (extraSetback <= 0) obstacleAtEnd = obstacle?.InnerIndex ?? -1;
+            bool atObstacle = obstacle != null;
+            bool hardObstacle = obstacle?.IsHard == true;
 
             if (output.Success && output.TurnPath != null && output.TurnPath.Count > 10)
             {
@@ -225,124 +661,411 @@ public partial class YouTurnCreationService
                 if (input.TurnType != YouTurnType.KStyle)
                     TurnPathSmoothing.SmoothYouTurn(path, 6);
 
-                if (!ValidateTurnPathShape(path, input.TurnType, out double netHeadingChange, out double totalHeadingChange))
+                // A turn lands on a straight stretch of the next pass. Where that pass bends round
+                // a Go around obstacle at the landing, the generator joins the bend's slope (a net
+                // turn of 150°, loops of 500°), the tractor comes out of the arc metres off the
+                // bent line, and a trailed implement sweeps through the tree (a 10 m sprayer by
+                // 1.7 m, hay rakes by 0.5 m, on two real fields): the turn is seated further back
+                // until it lands before the bend, else there is no turn. Asked before the turn's
+                // shape is judged: such a turn is also 30° or more off a U-turn, and near a hard
+                // fence that refused it at once, without the try further back (a drill on a
+                // tester's field, the farm job harness). Judged where the arc lands, not where the
+                // exit leg ends: landed beside the bend, the exit leg follows the bent pass round
+                // the obstacle, as the line is steered after the turn (fork only).
+                if (LandsOnBend(path, output.Landing, input.TurnRadius, out double offStraight, out double endDeviation, out bool exitOnBend))
                 {
-                    if (checkClearance)
+                    extraSetback += ObstacleSetbackStep;
+                    obstacleSetback = true;
+                    setbackObstacle = -1;   // a bend, not an obstacle crossed: named by the last cause
+                    if (extraSetback <= MaxObstacleSetback)
                     {
-                        _logger.LogWarning("[YouTurn] Turn near hard boundary was malformed; not engaging.");
-                        return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                        _logger.LogDebug("[YouTurn] The turn lands {D:F1} m off the straight next pass, on a bend; seating it further back (setback {S:F1} m)",
+                            offStraight, extraSetback);
+                        continue;
                     }
-                    _logger.LogWarning("[YouTurn] Service path rejected: net={Net:F0}° cumulative={Cum:F0}° - using simple fallback",
+                    _logger.Log(refused, "[YouTurn] No turn within {S:F0} m lands on a straight stretch of the next pass; no turn.", MaxObstacleSetback);
+                    yield return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+                    yield break;
+                }
+
+                // Measure turning from SEGMENT DIRECTIONS (positions), not the stored per-point
+                // headings — smoothing only moves positions (it preserves the stale headings),
+                // and the generator's recomputed headings are exactly what's noisy.
+                //   - Primary check: net start→end direction change should be ~π (180°).
+                //   - Secondary safety: cumulative |Δdir| capped at 400° (an omega turn is 360°) to
+                //     catch loops and spirals the tractor would not follow.
+                var dirs = new List<double>(path.Count);
+                var dirAt = new List<int>(path.Count);
+                for (int i = 1; i < path.Count; i++)
+                {
+                    double de = path[i].Easting - path[i - 1].Easting;
+                    double dn = path[i].Northing - path[i - 1].Northing;
+                    if ((de * de + dn * dn) < 1e-4) continue; // skip near-duplicate points
+                    dirs.Add(Math.Atan2(de, dn));
+                    dirAt.Add(i);
+                }
+
+                // A turn that starts on a Go around bend of the pass (the entry leg on the bend, the
+                // arc from its heading: ArcFromBend) turns 180° less that bend's angle to the pass,
+                // and the bend's own turning is the pass's, not the turn's. One whose exit leg ends
+                // on a bend of the next pass (LandsOnBend) turns that bend's angle more. Fork only.
+                double startDeviation = 0;
+                int arcFrom = 0;
+                if (input.StraightGuidancePoints != null && dirs.Count >= 2)
+                {
+                    startDeviation = DeviationFromStraight(input.StraightGuidancePoints, path[0], dirs[0]);
+                    if (output.ArcStart is { } arcAt)
+                    {
+                        int m = PassEnds.NearestIndex(path, arcAt.Easting, arcAt.Northing);
+                        arcFrom = Math.Max(0, dirAt.FindIndex(i => i >= m));
+                    }
+                }
+
+                double netHeadingChange = 0, totalHeadingChange = 0;
+                if (dirs.Count >= 2)
+                {
+                    netHeadingChange = dirs[^1] - dirs[0];
+                    while (netHeadingChange > Math.PI) netHeadingChange -= 2 * Math.PI;
+                    while (netHeadingChange < -Math.PI) netHeadingChange += 2 * Math.PI;
+
+                    // From the entry leg's last stretch into the arc on: dirs[arcFrom] is that last
+                    // stretch, so the bend's own turning before it is left out. Landed before a bend of
+                    // the next pass, up to where the arc lands: the exit leg after it is that pass as it is
+                    // steered round its Go around obstacle, whose turning is the pass's, not the turn's
+                    // (Sourcery on fork #472; the net turn takes the bend's angle at the end, endDeviation).
+                    int landIndex = exitOnBend && output.Landing is { } landing
+                        ? PassEnds.NearestIndex(path, landing.Easting, landing.Northing) : int.MaxValue;
+                    for (int i = arcFrom > 0 ? arcFrom + 1 : 1; i < dirs.Count && dirAt[i] <= landIndex; i++)
+                    {
+                        double delta = dirs[i] - dirs[i - 1];
+                        while (delta > Math.PI) delta -= 2 * Math.PI;
+                        while (delta < -Math.PI) delta += 2 * Math.PI;
+                        totalHeadingChange += Math.Abs(delta);
+                    }
+                }
+
+                // ~π expected for a U-turn; tolerate ±30° slack to account for approach angle.
+                // A K-turn's path is AgOpenGPS's KStyleTurn: an arc of 2.2 rad and a straight tail,
+                // the rest of the turn made backing up, so its net turn is 2.2 rad (126°), not π.
+                // From a bend, π less the bend's angle to the pass, the way the arc turns.
+                bool netIsUTurnLike;
+                if (input.TurnType == YouTurnType.KStyle)
+                    netIsUTurnLike = Math.Abs(Math.Abs(netHeadingChange) - 2.2) < Math.PI / 6.0;
+                else
+                {
+                    double expected = (input.ArcTurnLeft ? -Math.PI : Math.PI) - startDeviation + endDeviation;
+                    double off = netHeadingChange - expected;
+                    while (off > Math.PI) off -= 2 * Math.PI;
+                    while (off < -Math.PI) off += 2 * Math.PI;
+                    netIsUTurnLike = Math.Abs(off) < Math.PI / 6.0;
+                }
+                // 400°: an omega turn is 360°; more is a loop the tractor does not follow (a 12.5 m
+                // rake came out of a 500° loop along a wall's turn line 8 m off its line, pointing at
+                // the wall 5 m away; a 4 m rake out of a 518° loop in the headland 1.3 m off, into a tree).
+                // The teardrop turns half a turn and twice its angle (TeardropTurnGeometry.TotalTurn, up
+                // to 450°), and 40° more is a loop (fork only).
+                bool cumulativeRunaway = totalHeadingChange > (teardrop
+                    ? _teardropTotalTurn + Math.PI * 2.0 / 9.0
+                    : Math.PI * 20.0 / 9.0);
+
+                if (!netIsUTurnLike || cumulativeRunaway)
+                {
+                    if (open.On)
+                    {
+                        _logger.LogDebug("[YouTurn] The turn sized for the trailed implement was malformed (net={Net:F0}° cumulative={Cum:F0}°)",
+                            netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
+                        yield return new TurnPathResult(null, UsedFallback: false);
+                        yield break;
+                    }
+                    // A wide turn runs along the turn line from the end of this pass to the end
+                    // of the next. Where the next pass runs on far past this one's end (this pass
+                    // ends at a bump of the fence, the next one 150 m on round a corner of the
+                    // field) that is no U-turn, and it was refused with a turn onto the next pass
+                    // abreast of the tractor there to be made: the omega turn, one shape square to
+                    // the track, is tried first, seated from the start. Fork only.
+                    if (output.IsWideTurn && !omegaOnly)
+                    {
+                        _logger.LogDebug("[YouTurn] Wide turn malformed (net={Net:F0}° cumulative={Cum:F0}°); trying the omega turn",
+                            netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
+                        omegaOnly = true;
+                        extraSetback = 0.0;
+                        obstacleSetback = false;
+                        setbackObstacle = -1;
+                        alongPass = false;
+                        wallIntrusion = double.PositiveInfinity;
+                        continue;
+                    }
+                    if (atObstacle)
+                    {
+                        _logger.Log(refused, "[YouTurn] Turn before obstacle {I} was malformed (net={Net:F0}° cumulative={Cum:F0}°); no turn.",
+                            obstacle!.InnerIndex + 1, netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
+                        yield return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+                        yield break;
+                    }
+                    // On a pass bent round Go around obstacles a turn seated on a bend can loop (a
+                    // counter-arc onto a pass the bend took nearer); seated further back it starts
+                    // on the straight. Fork only.
+                    if (input.StraightGuidancePoints != null && extraSetback + ObstacleSetbackStep <= MaxObstacleSetback)
+                    {
+                        extraSetback += ObstacleSetbackStep;
+                        obstacleSetback = true;
+                        setbackObstacle = -1;
+                        _logger.LogDebug("[YouTurn] Turn malformed (net={Net:F0}° cumulative={Cum:F0}°) on a pass bent round an obstacle; seating it further back (setback {S:F1} m)",
+                            netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI, extraSetback);
+                        continue;
+                    }
+                    if (hardOuter)
+                    {
+                        _logger.Log(refused, "[YouTurn] Turn near hard boundary was malformed (net={Net:F0}° cumulative={Cum:F0}°); not engaging.",
+                            netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
+                        yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, NoTurnBuilt = true };
+                        yield break;
+                    }
+                    // Planned for a front implement's centre: no fallback, the pivot's plan is next.
+                    if (!MakesSimpleFallback(plan, open))
+                    {
+                        _logger.LogDebug("[YouTurn] The turn planned for the front implement's centre was malformed (net={Net:F0}° cumulative={Cum:F0}°); planning for the pivot",
+                            netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
+                        yield return new TurnPathResult(null, UsedFallback: false);
+                        yield break;
+                    }
+                    _logger.Log(refused, "[YouTurn] Service path rejected: net={Net:F0}° cumulative={Cum:F0}° - using simple fallback",
                         netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI);
                     var fallback = SimpleFallback(currentPosition, abHeading, turnLeft, boundary,
                         guidance, turn, uTurnSkipRows, headlandDistance, selectedTrack);
-                    return new TurnPathResult(fallback.Count > 10 ? fallback : null, UsedFallback: true);
+                    yield return FallbackResult(fallback, boundary, config, input, turnAreaAsItIs);
+                    yield break;
                 }
 
-                // Implement-and-tractor clearance against hard outer boundary and inner obstacles,
-                // checked on the final (smoothed) path that will actually be driven.
-                if (checkClearance)
+                // Planned for a front implement's centre: so far the path is the implement's. From
+                // here on it is the pivot's, the one that takes the implement along it, a point for
+                // a point: the path steered, checked below and kept as the turn's. Where the pivot
+                // leaves the pass is a reach before where the implement does. Fork only.
+                Vec3? leavesPass = output.ArcStart, toolLeavesPass = null;
+                // The path the work follows (the implement's when the turn is planned for it), for
+                // what the turn leaves to do (TurnPathResult.UnworkedAtEnds).
+                var workPath = path;
+                // Where the arc lands on the path kept, for the exit on a bend of the next pass (below).
+                Vec3? landedAt = output.Landing;
+                if (plan.On)
                 {
-                    var clearance = ImplementTurnClearance.Evaluate(
-                        path, toolGeom, trackWidthM, wheelbaseM, passiveSteer,
-                        hardOuter ? outerPolygon : null, innerObstacles, clearanceMargin);
+                    var pivotPath = PivotPathFor(path, plan);
+                    if (pivotPath == null) { yield return new TurnPathResult(null, UsedFallback: false); yield break; }
+                    // The turn at the other end of the next pass must still have its room
+                    // (FrontToolPlan.NextTurnRoom): on a short pass, for the pivot.
+                    double passLeft = PassLeftAfter(pivotPath, _bentDestination, p => turnAreaAsItIs(p) == 0, plan.NextTurnRoom);
+                    if (passLeft < plan.NextTurnRoom)
+                    {
+                        _logger.LogDebug("[YouTurn] Planned for the front implement, the turn would end with {L:F1} m of the next pass left ({N:F1} m needed for the turn at its other end); planning for the pivot",
+                            passLeft, plan.NextTurnRoom);
+                        yield return new TurnPathResult(null, UsedFallback: false);
+                        yield break;
+                    }
+                    if (output.ArcStart is { } toolArc)
+                    {
+                        toolLeavesPass = toolArc;
+                        leavesPass = PivotWhenToolIsAt(path, pivotPath, toolArc);
+                    }
+                    // The landing too is the implement's: the pivot's path is metres from it, and found
+                    // on it by the nearest point the split below took the wrong part of the path for the
+                    // turn's (Sourcery on fork #472).
+                    if (landedAt is { } toolLanding) landedAt = PivotWhenToolIsAt(path, pivotPath, toolLanding);
+                    path = pivotPath;
+                }
+
+                // Implement clearance against the hard outer boundary and a hard obstacle the
+                // turn is made at, checked on the final (smoothed) path that will actually be driven.
+                if (hardOuter || hardObstacle)
+                {
+                    var swept = ImplementSweptPath.Compute(path, BuildToolGeometry(config));
+                    var clearance = new TurnClearance.ClearanceResult(true, double.NegativeInfinity);
+                    if (hardOuter)
+                        clearance = TurnClearance.Evaluate(swept, outerPolygon!, TurnClearance.KeepSide.Inside, clearanceMargin);
+                    if (hardObstacle)
+                    {
+                        var round = TurnClearance.Evaluate(swept, obstacle!.Fence, TurnClearance.KeepSide.Outside, clearanceMargin);
+                        if (round.MaxIntrusion > clearance.MaxIntrusion) clearance = round;
+                    }
 
                     if (!clearance.IsClear)
                     {
-                        // Beside a hard side fence, try the zero-outward-kick exit-counter-arc S-turn
-                        // on the same input (no extra BuildCreationInput call) before blocking or giving up.
-                        if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
-                        {
-                            triedFenceSafeSTurn = true;
-                            if (TryFenceSafeSTurnRescue(
-                                    input, currentPosition, headingRadians,
-                                    toolGeom, trackWidthM, wheelbaseM, passiveSteer,
-                                    hardOuter ? outerPolygon : null, innerObstacles,
-                                    clearanceMargin, MinArcStartAhead,
-                                    out var sTurnPath, out var sTurnArcStart, out double sTurnIntrusion))
-                            {
-                                if (sTurnPath != null)
-                                {
-                                    _logger.LogDebug("[YouTurn][HardBoundary] Fence-safe S-turn cleared (setback {S:F2}m)", extraSetback);
-                                    return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
-                                }
-
-                                // If the S-turn genuinely reduced intrusion (e.g. eliminated side-fence outward kick),
-                                // carry PreferFenceSafeSTurn into the longitudinal setback loop.
-                                if (sTurnIntrusion < clearance.MaxIntrusionM - 0.05)
-                                {
-                                    useFenceSafeSTurn = true;
-                                    extraSetback += Math.Max(SetbackStep, sTurnIntrusion);
-                                    if (extraSetback <= MaxExtraSetback)
-                                        continue;
-                                }
-                            }
-                        }
-
                         // Seated back along the pass, a fence beside the pass stays as near the
                         // implement: when a try further back brought it no nearer to clear, none
                         // will, and each try is a turn built.
-                        if (alongPass && clearance.MaxIntrusionM > wallIntrusion - 0.01)
+                        // Going on after a try that came no nearer was measured (the farm job harness on
+                        // the tester's fields, 20 jobs, 28 Nov 2026: two more tries allowed wherever this
+                        // stopped them): no turn was found at any of those ends, the implement as far
+                        // inside the margin on every try (1.5, 3.8, 8 m) or further in.
+                        if (alongPass && clearance.MaxIntrusion > wallIntrusion - 0.01)
                         {
-                            _logger.LogWarning("[YouTurn] Seated back {S:F1} m along the pass the implement is still {I:F2} m inside the hard boundary's margin (a fence beside the pass); not engaging.",
-                                extraSetback, clearance.MaxIntrusionM);
-                            return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                            _logger.Log(refused, "[YouTurn] Seated back {S:F1} m along the pass the implement is still {I:F2} m inside the hard boundary's margin (a fence beside the pass); not engaging.",
+                                extraSetback, clearance.MaxIntrusion);
+                            yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle };
+                            yield break;
                         }
-                        if (alongPass) wallIntrusion = clearance.MaxIntrusionM;
-                        extraSetback += Math.Max(SetbackStep, clearance.MaxIntrusionM);
-                        if (extraSetback <= MaxExtraSetback)
+                        if (alongPass) wallIntrusion = clearance.MaxIntrusion;
+                        extraSetback += Math.Max(SetbackStep, clearance.MaxIntrusion);
+                        if (extraSetback <= (obstacleSetback ? MaxObstacleSetback : MaxExtraSetback))
                         {
-                            _logger.LogDebug("[YouTurn] Implement intrudes hard boundary by {I:F2}m; shifting turn inward (setback {S:F2}m) and retrying",
-                                clearance.MaxIntrusionM, extraSetback);
+                            _logger.LogDebug("[YouTurn] Implement intrudes hard boundary by {I:F2}m; shifting turn away (setback {S:F2}m) and retrying",
+                                clearance.MaxIntrusion, extraSetback);
                             continue;
                         }
 
-                        _logger.LogWarning("[YouTurn] No forward turn keeps the implement clear of the hard boundary (intrusion {I:F2}m); not engaging.",
-                            clearance.MaxIntrusionM);
-                        return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                        _logger.Log(refused, "[YouTurn] No forward turn keeps the implement clear of the hard boundary (intrusion {I:F2}m); not engaging.",
+                            clearance.MaxIntrusion);
+                        yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle };
+                        yield break;
                     }
 
-                    // Cleared. MaxIntrusionM <= 0; log the achieved gap.
-                    _logger.LogDebug("[YouTurn][HardBoundary] CLEARED: nearest implement point {C:F2}m inside margin (margin {M:F2}m, setback {S:F2}m)",
-                        clearanceMargin - clearance.MaxIntrusionM, clearanceMargin, extraSetback);
+                    // Cleared. MaxIntrusion <= 0; the worst implement point sits
+                    // (margin - MaxIntrusion) m clear of the fence — log the achieved gap.
+                    _logger.LogDebug("[YouTurn][HardBoundary] CLEARED: nearest implement point {C:F2}m from the fence (margin {M:F2}m, setback {S:F2}m)",
+                        clearanceMargin - clearance.MaxIntrusion, clearanceMargin, extraSetback);
 
                     // Seated back under or behind the tractor, the turn would start at once, not
-                    // at the headland: not engaging.
-                    if (output.ArcStart is { } arcStart)
+                    // at the headland (built from a crossing behind the tractor at a field's
+                    // entry, it turned the tractor round there and out of the field): not engaging.
+                    // At an obstacle the result says so, and the operator is told it is the
+                    // obstacle, not the field's edge.
+                    if (leavesPass is { } arcStart)
                     {
                         double arcAhead = (arcStart.Easting - currentPosition.Easting) * Math.Sin(headingRadians)
                                         + (arcStart.Northing - currentPosition.Northing) * Math.Cos(headingRadians);
                         if (arcAhead < MinArcStartAhead)
                         {
-                            if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
-                            {
-                                triedFenceSafeSTurn = true;
-                                if (TryFenceSafeSTurnRescue(
-                                        input, currentPosition, headingRadians,
-                                        toolGeom, trackWidthM, wheelbaseM, passiveSteer,
-                                        hardOuter ? outerPolygon : null, innerObstacles,
-                                        clearanceMargin, MinArcStartAhead,
-                                        out var sTurnPath, out var sTurnArcStart, out _)
-                                    && sTurnPath != null)
-                                {
-                                    return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
-                                }
-                            }
-                            _logger.LogWarning("[YouTurn] The turn seated back {S:F1}m to clear the hard boundary would start {D:F1}m behind the tractor; not engaging.",
-                                extraSetback, MinArcStartAhead - arcAhead);
-                            return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                            if (atObstacle)
+                                _logger.Log(refused, "[YouTurn] The turn before obstacle {I}, seated back {S:F1}m, would start {D:F1}m behind the tractor; no turn.",
+                                    obstacle!.InnerIndex + 1, extraSetback, MinArcStartAhead - arcAhead);
+                            else if (obstacleSetback)
+                                _logger.Log(refused, "[YouTurn] The turn seated back {S:F1}m for an obstacle would start {D:F1}m behind the tractor; no turn.",
+                                    extraSetback, MinArcStartAhead - arcAhead);
+                            else
+                                _logger.Log(refused, "[YouTurn] The turn seated back {S:F1}m to clear the hard boundary would start {D:F1}m behind the tractor; not engaging.",
+                                    extraSetback, MinArcStartAhead - arcAhead);
+                            // An obstacle seated it back: the operator is told it is the obstacle, as
+                            // with a soft fence (below), not that the implement would swing into the fence.
+                            yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle || obstacleSetback };
+                            yield break;
                         }
                     }
                 }
 
-                _logger.LogDebug("[YouTurn] Path created with {Count} points, net={Net:F0}° cumulative={Cum:F0}° (setback {S:F2}m)",
-                    path.Count, netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI, extraSetback);
-                return new TurnPathResult(path, UsedFallback: false) { ArcStart = output.ArcStart };
+                // The whole path, and the first metres of the next pass after it, against every
+                // obstacle chosen as U-turn. The generator keeps the arc outside the turn line it
+                // turns at, not the legs outside the others: at a lone tree the path crossed the
+                // next tree's turn line 8 m away, and a turn whose exit landed just before another
+                // obstacle ended in the AutoSteer-off alarm with no room. No such turn is made;
+                // the operator is told and takes over before the obstacle.
+                int arcIndex = leavesPass is { } seated ? PassEnds.NearestIndex(path, seated.Easting, seated.Northing) : 0;
+                // Planned for the implement, the path goes on along the next pass further than the
+                // pivot's turn would: its arc ends that much further back, and its exit leg is longer.
+                double extension = Math.Max(0.0, config.Guidance.UTurnExtension);
+                double exitReach = ExitReachFor(plan,
+                    plan.Radius - plan.PivotRadius + Math.Max(plan.MinExitLeg, extension) - plan.Reach - extension);
+                // Landed before a bend of the next pass (LandsOnBend), the exit leg is that pass as it is
+                // steered, round its Go around obstacle: from the landing on it is held to what the exit
+                // is held to, not to a turn's room (fork only).
+                var turnPart = path;
+                Vec3? exitOnBendFrom = null;
+                if (exitOnBend && landedAt is { } landedOnPath)
+                {
+                    int landIndex = PassEnds.NearestIndex(path, landedOnPath.Easting, landedOnPath.Northing);
+                    if (landIndex > arcIndex && landIndex < path.Count - 1)
+                    {
+                        for (int i = landIndex; i < path.Count - 1; i++) exitReach += GeometryMath.Distance(path[i], path[i + 1]);
+                        turnPart = path.GetRange(0, landIndex + 1);
+                        exitOnBendFrom = path[landIndex];
+                    }
+                }
+                if (boundary != null && !ClearsTurnObstacles(turnPart, boundary, config, out int crossed, exitReach, obstacle?.InnerIndex ?? -1,
+                        obstacles, arcFrom: arcIndex, exitAlong: ExitLineFor(path)))
+                {
+                    // Seated further back the legs may clear the obstacle, or the exit land with
+                    // room before it; then there is no turn.
+                    extraSetback += ObstacleSetbackStep;
+                    obstacleSetback = true;
+                    setbackObstacle = crossed;
+                    if (extraSetback <= MaxObstacleSetback)
+                    {
+                        _logger.LogDebug("[YouTurn] The turn would cross obstacle {I}, or end right before it; seating it further back (setback {S:F1} m)",
+                            crossed + 1, extraSetback);
+                        continue;
+                    }
+                    _logger.Log(refused, "[YouTurn] The turn would cross obstacle {I}, or end right before it; no turn.", crossed + 1);
+                    yield return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+                    yield break;
+                }
+
+                // Seated back further than the fence's clearance ever seats a turn, it must still
+                // start ahead of the tractor, a soft fence too (the hard one is checked above).
+                if (obstacleSetback && extraSetback > MaxExtraSetback && leavesPass is { } farStart)
+                {
+                    double ahead = (farStart.Easting - currentPosition.Easting) * Math.Sin(headingRadians)
+                                 + (farStart.Northing - currentPosition.Northing) * Math.Cos(headingRadians);
+                    if (ahead < MinArcStartAhead)
+                    {
+                        _logger.Log(refused, "[YouTurn] The turn seated back {S:F1} m for an obstacle would start {D:F1} m behind the tractor; no turn.",
+                            extraSetback, MinArcStartAhead - ahead);
+                        yield return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+                        yield break;
+                    }
+                }
+
+                // The turn is made. With a trailed implement and the operator's choice, its exit is
+                // swung wide so the implement is square on the next pass when the tractor is
+                // (TrailedExitSwing); where the swung exit breaks a rule the turn is held to, the
+                // turn stays as it is. Fork only.
+                // A turn made as the one open shape has its swing in the shape; the wide turn at the
+                // open radius gets its exit swung from that radius, back onto the pass at the U-turn
+                // radius, and without that swing it is not the turn asked for.
+                TrailedExitSwing.Result? swing = null;
+                if (open.Shape != null)
+                {
+                    if (TurnLanding.PastLineEnd(path, turn.NextTrack))
+                    {
+                        _logger.LogDebug("[YouTurn] The turn sized for the trailed implement would hand over past the end of the next pass's line");
+                        yield return new TurnPathResult(null, UsedFallback: false);
+                        yield break;
+                    }
+                }
+                else if (!plan.On && !teardrop && SwingsExitForTrailedTool(config, input.TurnType == YouTurnType.KStyle))
+                {
+                    swing = ExitSwingFor(path, input, boundary, config, obstacles, obstacle, hardOuter ? outerPolygon : null,
+                        clearanceMargin, arcIndex, turn.NextTrack, open.On ? open.Radius : 0);
+                    if (swing != null) { path = swing.Path; exitOnBendFrom = null; }
+                    else if (open.On) { yield return new TurnPathResult(null, UsedFallback: false); yield break; }
+                }
+                if (open.On && OpenTurnBendsTooTight(path, config.Guidance.UTurnRadius))
+                {
+                    yield return new TurnPathResult(null, UsedFallback: false);
+                    yield break;
+                }
+
+                _logger.LogDebug("[YouTurn] Path created with {Count} points, net={Net:F0}° cumulative={Cum:F0}° (setback {S:F2}m){At}",
+                    path.Count, netHeadingChange * 180 / Math.PI, totalHeadingChange * 180 / Math.PI, extraSetback,
+                    atObstacle ? $", before obstacle {obstacle!.InnerIndex + 1}" : "");
+                if (!plan.On) workPath = path;
+                // Where this turn found the end of its pass, for the turn moved towards the crop (NearCropInstead).
+                if (turnLineEnd != null && firstPass != null && turnAreaAsItIs != null)
+                    _madeEnd = new MadeEnd(plan, open, firstPass, turnLineEnd.Value, firstLocation, turnAreaAsItIs, omegaOnly);
+                yield return new TurnPathResult(path, UsedFallback: false)
+                {
+                    ExitSwing = swing, OpenRadius = open.On ? open.Radius : 0, OpenShape = open.Shape,
+                    ArcStart = leavesPass, ToolLeavesPassAt = toolLeavesPass, ExitOnBendFrom = exitOnBendFrom,
+                    AtObstacle = atObstacle, AtObstacleIndex = atObstacle ? obstacle!.InnerIndex : -1,
+                    ObstacleSetback = obstacleSetback ? extraSetback : 0, SetbackObstacleIndex = obstacleSetback ? setbackObstacle : -1,
+                    Teardrop = teardrop,
+                    // Whatever the teardrop setting: the snake weighs a turn seated back for an obstacle
+                    // against one onto a pass nearer than the order's (YouTurnStateMachine.PassBesideInstead).
+                    UnworkedAtEnds = UnworkedAtEnds(workPath, toolLeavesPass ?? leavesPass, input.GuidancePoints, _bentDestination, turnAreaAsItIs),
+                };
+                yield break;
             }
 
             // Creation failed outright. On a try with the turn lines moved in, the lines beside the
             // pass moved in too: the same setback along the pass instead (PassSeatWall), where that
-            // is still ahead of the tractor.
+            // is still ahead of the tractor. Fork only.
             if (extraSetback > 0 && !alongPass && turnLineEnd != null && firstPass != null
                 && PassSeatWall.At(firstPass, turnLineEnd.Value, passStep, firstLocation, extraSetback, tractor, MinArcStartAhead) != null)
             {
@@ -351,36 +1074,91 @@ public partial class YouTurnCreationService
                 alongPass = true;
                 continue;
             }
-            if (checkClearance)
+            if (atObstacle)
             {
-                if (!triedFenceSafeSTurn && input.TurnType != YouTurnType.KStyle)
-                {
-                    triedFenceSafeSTurn = true;
-                    if (TryFenceSafeSTurnRescue(
-                            input, currentPosition, headingRadians,
-                            toolGeom, trackWidthM, wheelbaseM, passiveSteer,
-                            hardOuter ? outerPolygon : null, innerObstacles,
-                            clearanceMargin, MinArcStartAhead,
-                            out var sTurnPath, out var sTurnArcStart, out _)
-                        && sTurnPath != null)
-                    {
-                        return new TurnPathResult(sTurnPath, UsedFallback: false) { ArcStart = sTurnArcStart };
-                    }
-                }
-                _logger.LogWarning("[YouTurn] Turn creation failed near a hard boundary ({Reason}); not engaging.",
+                _logger.Log(refused, "[YouTurn] No turn fits before obstacle {I} ({Reason}); no turn.",
+                    obstacle!.InnerIndex + 1, output.FailureReason ?? "unknown");
+                yield return new TurnPathResult(null, UsedFallback: false) { AtObstacle = true };
+                yield break;
+            }
+            // Seated back along the pass and no turn is built there: the reason is what seated it back.
+            if (alongPass) { yield return RefusedSeatedBack(output.FailureReason ?? "unknown"); yield break; }
+            if (hardOuter)
+            {
+                _logger.Log(refused, "[YouTurn] Turn creation failed near a hard boundary ({Reason}); not engaging.",
                     output.FailureReason ?? "unknown");
-                return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
+                yield return new TurnPathResult(null, UsedFallback: false)
+                {
+                    ClearanceBlocked = true, NoTurnBuilt = output.Failure == TurnFailure.DoesNotFit,
+                    Failure = output.Failure, OutsideTurnLineBy = output.OutsideTurnLineBy,
+                };
+                yield break;
             }
 
-            _logger.LogWarning("[YouTurn] Service failed: {Reason} - using simple fallback",
+            // The simple fallback is laid out for the pivot: with none made for the implement,
+            // the turn is planned for the pivot first (CreateTurnPath).
+            if (!MakesSimpleFallback(plan, open)) { yield return new TurnPathResult(null, UsedFallback: false) { Failure = output.Failure }; yield break; }
+
+            _logger.Log(refused, "[YouTurn] Service failed: {Reason} - using simple fallback",
                 output.FailureReason ?? "unknown");
             var fallbackPath = SimpleFallback(currentPosition, abHeading, turnLeft, boundary,
                 guidance, turn, uTurnSkipRows, headlandDistance, selectedTrack);
-            return new TurnPathResult(fallbackPath.Count > 10 ? fallbackPath : null, UsedFallback: true)
+            if (fallbackPath.Count <= 10)
             {
-                OutsideTurnLineBy = fallbackPath.Count > 10 ? null : output.OutsideTurnLineBy,
-            };
+                yield return new TurnPathResult(null, UsedFallback: true)
+                {
+                    OutsideTurnLineBy = output.OutsideTurnLineBy,
+                    Failure = output.Failure,
+                };
+                yield break;
+            }
+            yield return FallbackResult(fallbackPath, boundary, config, input, turnAreaAsItIs);
+            yield break;
         }
+    }
+
+    /// <summary>
+    /// The simple fallback, held to the obstacles chosen as U-turn as the generator's path is
+    /// (<see cref="ClearsTurnObstacles"/>, with the exit, <see cref="ExitReach"/>): it is laid out
+    /// from the tractor and <see cref="LeavesField"/> keeps it out of the obstacles themselves only,
+    /// so it could run through an obstacle's turn line beside the pass, swing the implement into a
+    /// hard one, or end just before one, where the AutoSteer-off alarm then leaves no room to stop.
+    /// No such turn is made; the operator is told ("No room for a U-turn before the obstacle").
+    /// As official #613 (Sourcery's review, 16 Nov 2026).
+    /// A fallback made is measured as every turn built (<see cref="TurnPathResult.UnworkedAtEnds"/>: from
+    /// where it leaves the pass of <paramref name="input"/>, onto the next pass, in the turn area
+    /// <paramref name="turnArea"/>), so the snake weighs it as any turn (Sourcery on fork #483). Fork only.
+    /// </summary>
+    internal TurnPathResult FallbackResult(List<Vec3> fallback, Boundary? boundary, ConfigurationStore config,
+        YouTurnCreationInput? input = null, Func<Vec3, int>? turnArea = null)
+    {
+        if (fallback.Count <= 10) return new TurnPathResult(null, UsedFallback: true);
+        if (boundary != null && !ClearsTurnObstacles(fallback, boundary, config, out int crossed, ExitReach,
+                promoted: _goAround.CurrentBlocked))
+        {
+            _logger.LogWarning("[YouTurn] The fallback turn would cross obstacle {I}, or end right before it; no turn.", crossed + 1);
+            return new TurnPathResult(null, UsedFallback: true) { AtObstacle = true };
+        }
+        return new TurnPathResult(fallback, UsedFallback: true)
+        {
+            UnworkedAtEnds = input == null || turnArea == null ? double.NaN
+                : UnworkedAtEnds(fallback, LeavesPassAt(fallback, input.GuidancePoints), input.GuidancePoints, NextPassFor(input), turnArea),
+        };
+    }
+
+    /// <summary>
+    /// The next pass of <paramref name="input"/>, bent round its Go around obstacles as it is steered: the one
+    /// the last build made, or made here when the generator stopped before it (a fallback after a turn that
+    /// fitted nowhere). Made here, the build's own (<see cref="LastDestinationPass"/>) is left as it was.
+    /// </summary>
+    private List<Vec3>? NextPassFor(YouTurnCreationInput input)
+    {
+        if (_bentDestination != null) return _bentDestination;
+        var kept = (_straightDestination, _bentDestination, _destinationEnds, _destinationWithRunOn);
+        BuildNewOffsetCurveList(input, NextPassDistAway(input));
+        var next = _bentDestination;
+        (_straightDestination, _bentDestination, _destinationEnds, _destinationWithRunOn) = kept;
+        return next;
     }
 
     /// <summary>
@@ -389,149 +1167,144 @@ public partial class YouTurnCreationService
     /// </summary>
     // Real implement width comes from the active sections (ActualToolWidth), not Tool.Width:
     // the latter is a stored fallback (often the 6 m default).
-    private static ToolGeometry BuildToolGeometry(ConfigurationStore config) =>
+    internal static ToolGeometry BuildToolGeometry(ConfigurationStore config) =>
         RigGeometry.Geometry(config.Vehicle, config.Tool, config.ActualToolWidth);
 
-    private static bool ValidateTurnPathShape(
-        IReadOnlyList<Vec3> path,
-        YouTurnType turnType,
-        out double netHeadingChange,
-        out double totalHeadingChange)
-    {
-        var dirs = new List<double>(path.Count);
-        for (int i = 1; i < path.Count; i++)
-        {
-            double de = path[i].Easting - path[i - 1].Easting;
-            double dn = path[i].Northing - path[i - 1].Northing;
-            if ((de * de + dn * dn) < 1e-4) continue;
-            dirs.Add(Math.Atan2(de, dn));
-        }
-
-        netHeadingChange = 0;
-        totalHeadingChange = 0;
-        if (dirs.Count >= 2)
-        {
-            netHeadingChange = dirs[^1] - dirs[0];
-            while (netHeadingChange > Math.PI) netHeadingChange -= 2 * Math.PI;
-            while (netHeadingChange < -Math.PI) netHeadingChange += 2 * Math.PI;
-
-            for (int i = 1; i < dirs.Count; i++)
-            {
-                double delta = dirs[i] - dirs[i - 1];
-                while (delta > Math.PI) delta -= 2 * Math.PI;
-                while (delta < -Math.PI) delta += 2 * Math.PI;
-                totalHeadingChange += Math.Abs(delta);
-            }
-        }
-
-        double expectedNet = turnType == YouTurnType.KStyle ? 2.2 : Math.PI;
-        bool netIsUTurnLike = Math.Abs(Math.Abs(netHeadingChange) - expectedNet) < Math.PI / 6.0;
-        bool cumulativeRunaway = totalHeadingChange > Math.PI * 4.0;
-        return netIsUTurnLike && !cumulativeRunaway;
-    }
-
-    private bool TryFenceSafeSTurnRescue(
-        YouTurnCreationInput input,
-        Position currentPosition,
-        double headingRadians,
-        ToolGeometry toolGeom,
-        double trackWidthM,
-        double wheelbaseM,
-        bool passiveSteer,
-        IReadOnlyList<Vec2>? outerPolygon,
-        IReadOnlyList<IReadOnlyList<Vec2>>? innerObstacles,
-        double clearanceMargin,
-        double minArcStartAhead,
-        out List<Vec3>? clearedPath,
-        out Vec3? arcStart,
-        out double intrusionM)
-    {
-        clearedPath = null;
-        arcStart = null;
-        intrusionM = double.PositiveInfinity;
-
-        bool prevPrefer = input.PreferFenceSafeSTurn;
-        input.PreferFenceSafeSTurn = true;
-        var sOut = CreateTurn(input);
-        input.PreferFenceSafeSTurn = prevPrefer;
-
-        if (!sOut.Success || sOut.TurnPath == null || sOut.TurnPath.Count <= 10)
-            return false;
-
-        var sPath = sOut.TurnPath;
-        TurnPathSmoothing.SmoothYouTurn(sPath, 6);
-        if (!ValidateTurnPathShape(sPath, input.TurnType, out _, out _))
-            return false;
-
-        var sClear = ImplementTurnClearance.Evaluate(
-            sPath, toolGeom, trackWidthM, wheelbaseM, passiveSteer,
-            outerPolygon, innerObstacles, clearanceMargin);
-        intrusionM = sClear.MaxIntrusionM;
-
-        if (!sClear.IsClear)
-            return true;
-
-        if (sOut.ArcStart is { } sStart)
-        {
-            double arcAhead = (sStart.Easting - currentPosition.Easting) * Math.Sin(headingRadians)
-                            + (sStart.Northing - currentPosition.Northing) * Math.Cos(headingRadians);
-            if (arcAhead < minArcStartAhead)
-                return false;
-        }
-
-        clearedPath = sPath;
-        arcStart = sOut.ArcStart;
-        return true;
-    }
-
     /// <summary>
-    /// True when the implement (and tractor outward swing when passive implement steering is active)
-    /// swept along <paramref name="path"/> stays clear of a hard outer boundary and any
-    /// non-drive-through inner obstacles by the configured margin.
+    /// True when the implement swept along <paramref name="path"/> stays clear of a
+    /// hard outer boundary by the configured margin — or when there is no hard
+    /// boundary (in which case it is always "clear"). <paramref name="intrusion"/>
+    /// is how far the worst implement point pushes past the margin (&gt; 0 = violated).
     /// </summary>
     private static bool ImplementClearsHardBoundary(
         IReadOnlyList<Vec3> path, Boundary? boundary, ConfigurationStore config, out double intrusion)
     {
         intrusion = 0.0;
-        if (boundary == null || path == null || path.Count < 2)
+        if (boundary?.OuterBoundary == null || !boundary.OuterBoundary.IsValid
+            || !boundary.OuterBoundary.IsHard || path == null || path.Count < 2)
             return true;
 
-        bool hardOuter = boundary.OuterBoundary?.IsValid == true && boundary.OuterBoundary.IsHard;
-        bool passiveSteer = config.Tool.IsPassiveSteerEnabled;
-        var outerPolygon = hardOuter
-            ? boundary.OuterBoundary!.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList()
-            : null;
-        List<IReadOnlyList<Vec2>>? innerObstacles = null;
-        if (boundary.InnerBoundaries.Count > 0 && (hardOuter || passiveSteer))
-        {
-            for (int i = 0; i < boundary.InnerBoundaries.Count; i++)
-            {
-                var inner = boundary.InnerBoundaries[i];
-                if (!inner.IsDriveThrough && inner.IsValid && inner.Points.Count >= 3)
-                {
-                    innerObstacles ??= new List<IReadOnlyList<Vec2>>();
-                    innerObstacles.Add(inner.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList());
-                }
-            }
-        }
-        if (!hardOuter && innerObstacles == null)
-            return true;
-
+        var outerPolygon = boundary.OuterBoundary.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList();
+        var swept = ImplementSweptPath.Compute(path, BuildToolGeometry(config));
         double margin = Math.Max(0.0, config.Guidance.UTurnDistanceFromBoundary);
-        var clearance = ImplementTurnClearance.Evaluate(
-            path,
-            BuildToolGeometry(config),
-            config.Vehicle.TrackWidth,
-            config.Vehicle.Wheelbase,
-            passiveSteer,
-            outerPolygon,
-            innerObstacles,
-            margin);
-        intrusion = clearance.MaxIntrusionM;
+        var clearance = TurnClearance.Evaluate(swept, outerPolygon, TurnClearance.KeepSide.Inside, margin);
+        intrusion = clearance.MaxIntrusion;
         return clearance.IsClear;
     }
 
+    /// <summary>
+    /// The hard-boundary check for a turn the operator asks for where the tractor is. The implement
+    /// keeps the U-turn distance from the fence along the whole turn, as in an automatic turn,
+    /// unless it is already nearer than that at the press (the pass along a fence, a pass that
+    /// meets the fence at a shallow angle): that distance is gone before the turn starts, so the
+    /// turn only has to keep the implement inside the fence, and an implement already across it
+    /// no further across. Judged against the full distance, such a turn was refused for where the
+    /// implement already stood, also when it turned away from the fence: an 8 m front boom
+    /// 1.5 m from the fence on its right could not turn left, and nothing but driving on into the
+    /// corner was left. <paramref name="intrusion"/> is how far the worst implement point is
+    /// inside the U-turn distance (over the distance itself: across the fence).
+    /// <paramref name="keep"/>: the distance kept in place of the U-turn distance (a way back along a pass
+    /// done nearer the fence than that, <see cref="HeadlandWayFits"/>); never under 0.
+    /// </summary>
+    private static bool ManualTurnClearsHardBoundary(
+        IReadOnlyList<Vec3> path, Boundary? boundary, ConfigurationStore config, out double intrusion, double? keep = null)
+    {
+        intrusion = 0.0;
+        if (boundary?.OuterBoundary == null || !boundary.OuterBoundary.IsValid
+            || !boundary.OuterBoundary.IsHard || path == null || path.Count < 2)
+            return true;
+
+        var outerPolygon = boundary.OuterBoundary.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList();
+        var swept = ImplementSweptPath.Compute(path, BuildToolGeometry(config));
+        double margin = Math.Max(0.0, keep ?? config.Guidance.UTurnDistanceFromBoundary);
+        var clearance = TurnClearance.Evaluate(swept, outerPolygon, TurnClearance.KeepSide.Inside, margin);
+        intrusion = clearance.MaxIntrusion;
+        if (clearance.IsClear) return true;
+
+        return SweepKeepsToFence(swept, outerPolygon, margin);
+    }
+
+    /// <summary>
+    /// The second half of <see cref="ManualTurnClearsHardBoundary"/>, for an implement that does
+    /// not keep <paramref name="margin"/> from the fence along the whole turn. Refused when it has
+    /// the distance at the press (the turn would take it). Else each corner is held to its own
+    /// place at the press: one inside the fence stays inside it, one across it goes no further
+    /// across. Judged by the worst corner alone, a corner 0.5 m across at the press let another
+    /// one, inside then, cross by as much during the turn.
+    /// </summary>
+    internal static bool SweepKeepsToFence(ImplementSweptPathResult swept, IReadOnlyList<Vec2> outerPolygon, double margin)
+    {
+        var corners = new[] { swept.FrontLeft, swept.FrontRight, swept.RearLeft, swept.RearRight };
+        // Where the implement is at the press: the path's first point is the tractor.
+        var atPress = new double[corners.Length];
+        bool clearAtPress = true;
+        for (int i = 0; i < corners.Length; i++)
+        {
+            if (corners[i].Count == 0) { atPress[i] = double.NegativeInfinity; continue; }
+            atPress[i] = TurnClearance.Evaluate(new[] { corners[i][0] }, outerPolygon, TurnClearance.KeepSide.Inside, margin).MaxIntrusion;
+            if (atPress[i] > 0.0) clearAtPress = false;
+        }
+        if (clearAtPress) return false; // it has the distance now and the turn would take it
+
+        // Inside the distance already: up to the fence. Across it already: no further.
+        for (int i = 0; i < corners.Length; i++)
+        {
+            double along = TurnClearance.Evaluate(corners[i], outerPolygon, TurnClearance.KeepSide.Inside, margin).MaxIntrusion;
+            if (along > Math.Max(margin, atPress[i] + ManualTurnFenceSlack)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>What an implement already across a hard fence at the press may move in a manual
+    /// turn before it counts as going further across (m): the turn's first point is the press itself.</summary>
+    private const double ManualTurnFenceSlack = 0.01;
+
     // ── Input builder ───────────────────────────────────────────────────
+
+    /// <summary>
+    /// How far back along <paramref name="pass"/> from <paramref name="end"/> (the end of the pass the
+    /// first try found) a turn built leaves the pass (its <see cref="YouTurnCreationOutput.ArcStart"/>),
+    /// in metres. Null when the turn has no such point. Fork only.
+    /// </summary>
+    private static double? ArcBackFromEnd(IReadOnlyList<Vec3> pass, YouTurnCreationOutput output, int end) =>
+        output.ArcStart is { } arc ? AlongPassTo(pass, arc.Easting, arc.Northing, end) : null;
+
+    /// <summary>
+    /// Metres along <paramref name="pass"/> from the point of it nearest (<paramref name="e"/>,
+    /// <paramref name="n"/>), on a stretch between two of its points, to its point
+    /// <paramref name="end"/>. Null when <paramref name="end"/> is not a point of the pass. Taken at the
+    /// nearest point of the pass itself, it was out by up to half a stretch, 10 m on a curve drawn with
+    /// taps 200 m apart (Sourcery on fork #393, 2 Dec 2026). Fork only.
+    /// </summary>
+    internal static double? AlongPassTo(IReadOnlyList<Vec3> pass, double e, double n, int end)
+    {
+        if (end < 0 || end >= pass.Count) return null;
+        if (pass.Count == 1) return 0.0;
+        double best = double.MaxValue, at = 0, from = 0;
+        for (int i = 0; i + 1 < pass.Count; i++)
+        {
+            var a = pass[i];
+            var b = pass[i + 1];
+            double de = b.Easting - a.Easting, dn = b.Northing - a.Northing;
+            double len2 = de * de + dn * dn;
+            double t = len2 < 1e-12 ? 0 : Math.Clamp(((e - a.Easting) * de + (n - a.Northing) * dn) / len2, 0, 1);
+            double pe = a.Easting + t * de - e, pn = a.Northing + t * dn - n;
+            double d = pe * pe + pn * pn;
+            double len = Math.Sqrt(len2);
+            if (d < best) { best = d; at = from + t * len; }
+            from += len;
+        }
+        double toEnd = 0;
+        for (int i = 0; i < end; i++) toEnd += Distance(pass[i], pass[i + 1]);
+        return Math.Abs(at - toEnd);
+    }
+
+    /// <summary>
+    /// How much further back than the first try, past the setback, a try with the turn lines moved
+    /// in may leave the pass: the arc and its lead-in (two radii) and a step of the obstacle setback.
+    /// More is a turn walked back along the pass until it fits, not the turn at this end. Fork only.
+    /// </summary>
+    private static double SlidAllowance(double turnRadius) => 2.0 * Math.Max(0.0, turnRadius) + 4.0;
 
     private YouTurnCreationInput? BuildCreationInput(
         Position currentPosition,
@@ -545,9 +1318,13 @@ public partial class YouTurnCreationService
         YouTurnWorkingState turn,
         int uTurnSkipRows,
         double headlandCalculatedWidth,
+        out List<TurnObstacle> obstacles,
         double extraInwardSetback = 0.0,
-        PassSeatWall.Wall? wall = null)
+        FrontToolPlan plan = default,
+        PassSeatWall.Wall? wall = null,
+        int turnedAt = -1)
     {
+        obstacles = EmptyObstacles;
         if (boundary?.OuterBoundary == null || !boundary.OuterBoundary.IsValid)
         {
             _logger.LogDebug("[YouTurn] No valid outer boundary available");
@@ -608,41 +1385,121 @@ public partial class YouTurnCreationService
         {
             new BoundaryTurnLine { Points = turnBoundaryVec3, BoundaryIndex = 0 }
         };
+        // The current pass as the pipeline steers it: offset, then bent round the Go around
+        // obstacles it runs into. The ones it has no room to go round get a U-turn before them
+        // on this pass (promoted), with the obstacles chosen as U-turn.
+        List<Vec3> basePoints = track.Points.Count > 2
+            ? new List<Vec3>(track.Points)
+            : DensifyAbLine(AbLineAcrossField(track.Points, outerPoints));
 
-        double headlandWidthForTurn = Math.Max(totalHeadlandWidth - toolWidth, toolWidth);
-
-        // Asked for every candidate path point: the turn line's strip index, built once per plan.
-        var turnArea = PolygonSlabIndex.Build(turnBoundaryVec3);
-        Func<Vec3, int> isPointInsideTurnArea = point =>
-            turnArea != null && turnArea.Contains(point.Easting, point.Northing) ? 0 : 1;
-
-        var pivotPosition = new Vec3(currentPosition.Easting, currentPosition.Northing, headingRadians);
-
-        bool onToolLine = config.Tool.IsPassiveSteerEnabled;
-        double toolOffset = onToolLine ? 0.0 : config.Tool.Offset;
         double widthMinusOverlap = toolWidth - config.Tool.Overlap;
         double offsetDistance = Models.Track.PassGeometry.Offset(track, guidance.HowManyPathsAway, widthMinusOverlap, guidance.NudgeOffset,
-            Models.Track.PassGeometry.ToolShift(toolOffset, guidance.IsHeadingSameWay));
-        var (basePoints, currentCurvePoints) = PassForTurn(track, outerPoints, offsetDistance);
-        if (currentCurvePoints.Count < 2)
+            Models.Track.PassGeometry.ToolShift(config.Tool.Offset, guidance.IsHeadingSameWay));
+        // The pass as the shared routine builds it (CurveProcessing.CurvePass / ExtendPass), with
+        // the U-turn's own geometry: no turn-radius limit, the loop not joined at its seam.
+        var pass = CurveProcessing.CurvePass(basePoints, offsetDistance);
+        if (pass.Points.Count < 2)
         {
             // No pass here: the offset removed all of it (#694); nothing to turn from.
             _logger.LogDebug("[YouTurn] Pass {Path} has no line (curve too tight)", guidance.HowManyPathsAway);
             return null;
         }
+        List<Vec3> offsetCurve = pass.Points;
+        var bend = _goAround.For(track, offsetDistance, offsetCurve, boundary);
+        if (bend != null && bend.GoneRound.Count > 0) offsetCurve = bend.Points;
+        IReadOnlyList<int> promoted = bend?.Blocked ?? Array.Empty<int>();
+
+        // The obstacles a U-turn is made at, turn lines 1..n after the outer one. The extra setback
+        // the clearance loop asks for moves them out from the obstacle the same way, but for one whose
+        // line moved out takes in the tractor: an obstacle beside the pass. Its line moved out over
+        // the pass, it was met first and named as the obstacle the turn is made at, the obstacle the
+        // pass runs into was held to its whole turn area (a turn laid along its line is let off by the
+        // arc's tolerance), and the turn was seated back 4 m more on every try, each moving that line
+        // out again: made 40 m back for a bend that asked 12 m, or refused as starting behind the
+        // tractor (Quinta Torta, the obstacle test field, the farm job harness, 29 Nov 2026). The
+        // obstacle the turn is made at (`turnedAt`, the first try's) always moves. Fork only.
+        double grownBy = distanceFromBoundary - config.Guidance.UTurnDistanceFromBoundary;
+        obstacles = TurnObstacles(boundary, config.Guidance.UTurnDistanceFromBoundary, promoted, HardReach(config), grownBy);
+        if (grownBy > 0)
+        {
+            var besideThePass = obstacles
+                .Where(o => o.InnerIndex != turnedAt && o.Area.Contains(currentPosition.Easting, currentPosition.Northing))
+                .Select(o => o.InnerIndex).ToList();
+            if (besideThePass.Count > 0)
+                obstacles = TurnObstacles(boundary, config.Guidance.UTurnDistanceFromBoundary, promoted, HardReach(config), grownBy, besideThePass);
+        }
+        foreach (var o in obstacles)
+            boundaryTurnLines.Add(new BoundaryTurnLine { Points = o.TurnLine, BoundaryIndex = o.InnerIndex + 1 });
+
+        double headlandWidthForTurn = Math.Max(totalHeadlandWidth - toolWidth, toolWidth);
+
+        // Asked for every candidate path point: the turn line's strip index, built once per plan.
+        var turnArea = PolygonSlabIndex.Build(turnBoundaryVec3);
+        Func<Vec3, int> isPointInsideTurnArea = TurnAreaTest(turnArea, obstacles);
+
+        // A turn keeps out of the room round every Go around obstacle too (ClearsTurnObstacles
+        // holds the path to it), so the generator seats its arcs and slides them to the turn
+        // line by that test as well: at a U-turn obstacle just past a tree the pass goes round,
+        // the arc then stops before the tree, where it was seated inside the bend and slid along
+        // the bend's heading, away from the pass.
+        var keepOut = boundary != null ? RoundObstacles(boundary, GoAroundRoom(config)) : EmptyRound;
+        Func<Vec3, bool>? blockedForTurn = keepOut.Count == 0 ? null : p =>
+        {
+            if (isPointInsideTurnArea(p) != 0) return true;
+            foreach (var r in keepOut)
+                if (r.Clear.Contains(p.Easting, p.Northing)) return true;
+            return false;
+        };
+
+        // The strip a pass may be driven across with the sections off instead of turned at
+        // (GuidanceConfig.UTurnCrossGap): inside the field, outside the headland line and outside
+        // every obstacle that is not driven through. Built once per plan, asked per sample.
+        var headlandArea = PolygonSlabIndex.Build(headlandLine);
+        var stripObstacles = boundary.InnerBoundaries.Where(b => b.IsValid && !b.IsDriveThrough).ToList();
+        var outerBoundary = boundary.OuterBoundary;
+        Func<Vec3, bool> isPointInHeadlandStrip = point =>
+            outerBoundary.IsPointInside(point.Easting, point.Northing)
+            && !(headlandArea?.Contains(point.Easting, point.Northing) ?? false)
+            && stripObstacles.All(b => !b.IsPointInside(point.Easting, point.Northing));
+
+        var pivotPosition = new Vec3(currentPosition.Easting, currentPosition.Northing, headingRadians);
+        // What the turn is planned for: the pivot, or the front implement's centre ahead of it
+        // (FrontToolPlan). The end of the pass is found from the pivot either way, as the state
+        // machine finds it.
+        var planPosition = plan.On ? RigGeometry.AlongTractor(pivotPosition, headingRadians, plan.Reach) : pivotPosition;
+
+        // ONE turn generator. "An AB line is just a curve with 2 points": a 2-point AB
+        // line is densified into a straight poly-curve so it flows through the SAME
+        // curve-aware generator as recorded curves — there is no separate analytic AB path.
+        //
+        // CRITICAL: offset FIRST, then extend the OFFSET RESULT. The in-field portion of the
+        // U-turn's current pass must be byte-for-byte identical to the guidance line the
+        // tractor steers to (GpsPipelineService offsets the NON-extended track), so the
+        // track→turn handoff has zero lateral step. Extending the base BEFORE offsetting
+        // shifts the in-field offset points by up to ~1 m (different point set → different
+        // pruning/spacing) — that step is what made the tractor "get lost" entering the turn.
+        // The tangent extension is added on TOP only so FindCurveTurnPoint can see the curve
+        // cross the boundary (a bare offset curve stops at the field edge → generator fails →
+        // straight fallback). The offset pass (bent round its Go around obstacles) is built
+        // above, before the turn lines; it runs on only past the ends the offset kept (#694).
+        List<Vec3> currentCurvePoints = CurveProcessing.ExtendPassForTurn((offsetCurve, pass.PercentRemoved, pass.StartKept, pass.EndKept, pass.StartIsEnd, pass.EndIsEnd));
 
         int currentLocationIndex = PassEnds.NearestIndex(currentCurvePoints, pivotPosition.Easting, pivotPosition.Northing);
         // The end of the pass, found the one way (PassEnds): the turn builder starts its arc from
         // this point, and the state machine measured its distance to the turn to the same end.
-        // A stretch outside the turn line that stays inside the fence is driven through, on this
-        // pass and on the next (FindCurveOutTurnPoint): the one test for both.
-        Func<Vec3, bool> isPointDrivenThrough = p => boundary.OuterBoundary.IsPointInside(p.Easting, p.Northing);
+        // A stretch outside the turn line that stays inside the fence is driven through, but never
+        // one into the turn area of a U-turn obstacle (in the field or in the headland): a point
+        // there is an end, as at the fence, and the turn is made before the obstacle, as the gap
+        // crossing (GapCrossingEnd) never crosses one. Fork only (the obstacles' turn lines are).
+        var obstacleAreas = obstacles;
+        Func<Vec3, bool> isPointDrivenThrough = p => !obstacleAreas.Exists(o => o.Area.Contains(p.Easting, p.Northing))
+            && boundary.OuterBoundary.IsPointInside(p.Easting, p.Northing);
         // Beside a hard fence the stretch is driven through only where the rig fits (the implement's
         // ends and the wheels inside the fence), as the state machine finds the same end. This pass
         // is the tractor's line, walked the way it is driven; the next pass is walked from abreast
         // of the tractor towards this end, against the way it will be driven, so its sides change
         // places.
-        var rig = PassEnds.RigSides(config, onToolLine: onToolLine);
+        var rig = PassEnds.RigSides(config, onToolLine: false);
         var rigFits = PassEnds.RigFits(boundary.OuterBoundary, rig);
         var passEnd = PassEnds.Find(currentCurvePoints, currentLocationIndex, guidance.IsHeadingSameWay,
             p => isPointInsideTurnArea(p) == 0, turnBoundaryVec3,
@@ -662,6 +1519,10 @@ public partial class YouTurnCreationService
             GuidanceType = GuidanceLineType.Curve,
             BoundaryTurnLines = boundaryTurnLines,
             IsPointInsideTurnArea = isPointInsideTurnArea,
+            IsPointBlockedForTurn = blockedForTurn,
+            // Fork Extras › The U-turn tab's extras, off: turned at the first crossing, as official.
+            MaxGapCrossing = config.ForkExtras.IsOn(ForkExtra.UTurnExtras) ? config.Guidance.UTurnCrossGap : 0,
+            IsPointInHeadlandStrip = isPointInHeadlandStrip,
             IsPointDrivenThrough = isPointDrivenThrough,
             RigFitsBetween = PassEnds.RigFits(boundary.OuterBoundary, rig.Mirrored),
 
@@ -672,26 +1533,26 @@ public partial class YouTurnCreationService
             // the turn lines moved in gets the first try's end instead (CreateTurnPath).
             TurnLineEndIndex = passEnd?.OutsideIndex,
             // Non-extended base; the destination (exit) curve is offset+extended from this in
-            // BuildNewOffsetCurveList so its in-field portion matches the next guidance line.
+            // BuildNewOffsetCurveList so its in-field portion matches the next guidance line,
+            // bent round the Go around obstacles as that line is.
             ReferenceCurvePoints = basePoints,
+            BendPass = (distAway, pass) => _goAround.Bent(track, distAway, pass, boundary),
+            StraightGuidancePoints = ReferenceEquals(offsetCurve, pass.Points) ? null
+                : CurveProcessing.ExtendPassForTurn((pass.Points, pass.PercentRemoved, pass.StartKept, pass.EndKept, pass.StartIsEnd, pass.EndIsEnd)),
 
             // Diagnostics; the curve generator anchors on GuidancePoints, not these.
             ABHeading = passEnd?.Heading ?? abHeading,
             ABReferencePoint = passEnd?.Crossing ?? new Vec2(pivotPosition.Easting, pivotPosition.Northing),
             IsHeadingSameWay = guidance.IsHeadingSameWay,
 
-            PivotPosition = pivotPosition,
+            PivotPosition = planPosition,
             ToolWidth = toolWidth,
             ToolOverlap = config.Tool.Overlap,
-            ToolOffset = toolOffset,
-            TurnRadius = config.Guidance.UTurnRadius,
+            ToolOffset = config.Tool.Offset,
+            TurnRadius = plan.On ? plan.Radius : config.Guidance.UTurnRadius,
 
-            // Matches the cyan next-track line exactly (or pure tool-pass spacing when passive steer owns Tool.Offset).
-            TurnOffset = onToolLine && Math.Abs(config.Tool.Offset) > 1e-6 && turn.NextTrackTurnOffset != 0
-                ? Math.Sign(turn.NextTrackTurnOffset) * (turn.PlannedNextPath is { } nextPass
-                    ? Math.Max(0.1, Math.Abs(nextPass - guidance.HowManyPathsAway) * widthMinusOverlap)
-                    : Math.Max(0.1, widthMinusOverlap * (uTurnSkipRows + 1)))
-                : turn.NextTrackTurnOffset,
+            // Matches the cyan next-track line exactly.
+            TurnOffset = turn.NextTrackTurnOffset,
             RowSkipsWidth = uTurnSkipRows,
             TurnStartOffset = 0,
             HowManyPathsAway = guidance.HowManyPathsAway,
@@ -705,9 +1566,9 @@ public partial class YouTurnCreationService
             MakeUTurnCounter = turn.YouTurnCounter + 10,
 
             LegLength = config.Guidance.UTurnExtension,
+            MinExitLegLength = plan.On ? plan.MinExitLeg : 0,
             YouTurnLegExtensionMultiplier = 2.5,
             HeadlandWidth = headlandWidthForTurn,
-            AllowFenceSafeSTurnFallback = onToolLine,
         };
 
         _logger.LogDebug("[YouTurn] Input built: toolWidth={W:F1}m, totalHeadland={TH:F1}m, headlandWidthForTurn={HWT:F1}m, turnBoundaryPts={TB}, headlandPts={HP}",
@@ -929,106 +1790,72 @@ public partial class YouTurnCreationService
         _logger.LogDebug("[YouTurn] headlandDist(scalar)={HD:F1}m rayToOuter={RO:F1}m, headlandLegLength={HLL:F1}m",
             headlandDistance, rayToOuter, headlandLegLength);
 
-        double entryStartE = headlandBoundaryEasting - Math.Sin(travelHeading) * fieldLegLength;
-        double entryStartN = headlandBoundaryNorthing - Math.Cos(travelHeading) * fieldLegLength;
-
-        double arcStartE = headlandBoundaryEasting + Math.Sin(travelHeading) * headlandLegLength;
-        double arcStartN = headlandBoundaryNorthing + Math.Cos(travelHeading) * headlandLegLength;
-
-        double arcCenterE = arcStartE + Math.Sin(perpAngle) * turnRadius;
-        double arcCenterN = arcStartN + Math.Cos(perpAngle) * turnRadius;
-
-        double exitEndE = entryStartE + Math.Sin(perpAngle) * turnOffset;
-        double exitEndN = entryStartN + Math.Cos(perpAngle) * turnOffset;
-
-        // The exit end must land back in the field; the whole path is checked once built.
-        if (boundary?.OuterBoundary != null && boundary.OuterBoundary.IsValid
-            && !boundary.OuterBoundary.IsPointInside(exitEndE, exitEndN))
+        // The whole arc and the leg back from it are checked against the fence, not only the
+        // ray ahead and the exit end: on a slanted boundary the arc's far side crossed it (the
+        // tractor 12 m out of a field with a 21 m cultivator, 11 m with an 8 m sprayer). The
+        // arc is seated further back along the pass until the path keeps the set distance from
+        // the fence: back from where the ray put it (143 m past the headland crossing along an
+        // edge the ray ran beside), to the crossing, and up to 30 m into the field past it when
+        // the headland has no room at all; further in there is no turn. The exit leg's end is
+        // part of the check (it used to be the only point checked, where the ray put it). An
+        // arc seated to start behind the tractor is no turn either: the tractor would join it
+        // mid-way and cut across.
+        var outerPolygon = boundary?.OuterBoundary != null && boundary.OuterBoundary.IsValid
+            ? boundary.OuterBoundary.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList()
+            : null;
+        const double SetbackStep = 0.5;
+        const double MaxIntoField = 30.0;
+        const double MinLeg = 2.0;
+        const double MinArcAhead = 2.0;
+        double maxSetback = Math.Min(headlandLegLength + MaxIntoField, distToHeadland + headlandLegLength - MinArcAhead);
+        // Seated back only on a straight pass. The path runs straight from the tractor along the
+        // pass's heading where the tractor is; on a curve that line leaves the pass the further
+        // ahead the turn is. Seated to fit while the tractor was still far off (190 m on a
+        // boundary curve's inner pass once U-turns turn at the turn line, official #816), the
+        // turn was never joined: the tractor passed beside its start and the turn was made "from
+        // here", onto a pass whose line had already ended. On a curve the fallback is the
+        // official one: built where the ray puts it, used only if it stays in the field (below),
+        // and built again as the tractor comes closer.
+        bool seatBack = selectedTrack == null || selectedTrack.Points.Count <= 2;
+        double setback = 0;
+        while (true)
         {
-            _logger.LogDebug("[YouTurn] Exit end is outside boundary - not creating U-turn");
-            return path;
-        }
+            path.Clear();
+            int arcFrom = BuildSimplePath(path, setback);
+            // Smoothed before it is checked, so the path checked is the path driven: smoothing
+            // pulls the arc in towards its centre (0.2 m at the default 14 passes on an 8 m
+            // radius, 0.4 m on a 4 m one, more with more passes), which is nearer a fence that
+            // lies inside the bend (the tip of a bay between the two passes). It moves no point
+            // along the list, so the arc still starts at arcFrom.
+            TurnPathSmoothing.Smooth(path, config.Guidance.UTurnSmoothing);
+            if (outerPolygon == null || !seatBack) break;
 
-        double totalEntryLength = fieldLegLength + headlandLegLength;
-        int totalEntryPoints = (int)(totalEntryLength / pointSpacing);
-
-        for (int i = 0; i <= totalEntryPoints; i++)
-        {
-            double dist = i * pointSpacing;
-            path.Add(new Vec3
+            var clearance = TurnClearance.Evaluate(path.Skip(arcFrom), outerPolygon, TurnClearance.KeepSide.Inside, distanceFromBoundary);
+            if (clearance.IsClear)
             {
-                Easting = entryStartE + Math.Sin(travelHeading) * dist,
-                Northing = entryStartN + Math.Cos(travelHeading) * dist,
-                Heading = travelHeading,
-            });
-        }
-
-        int arcPoints = Math.Max((int)(Math.PI * turnRadius / pointSpacing), 20);
-        double startAngle = Math.Atan2(arcStartE - arcCenterE, arcStartN - arcCenterN);
-
-        for (int i = 1; i <= arcPoints; i++)
-        {
-            double t = (double)i / arcPoints;
-            double sweepAngle = turnLeft ? (-Math.PI * t) : (Math.PI * t);
-            double currentAngle = startAngle + sweepAngle;
-
-            double tangentHeading = currentAngle + (turnLeft ? -Math.PI / 2 : Math.PI / 2);
-            if (tangentHeading < 0) tangentHeading += Math.PI * 2;
-            if (tangentHeading >= Math.PI * 2) tangentHeading -= Math.PI * 2;
-
-            path.Add(new Vec3
-            {
-                Easting = arcCenterE + Math.Sin(currentAngle) * turnRadius,
-                Northing = arcCenterN + Math.Cos(currentAngle) * turnRadius,
-                Heading = tangentHeading,
-            });
-        }
-
-        // Connect the arc exit to the start of the outbound straight leg, then build the leg itself.
-        var lastArcPoint = path[path.Count - 1];
-        double actualArcEndE = lastArcPoint.Easting;
-        double actualArcEndN = lastArcPoint.Northing;
-
-        double exitStartE = arcStartE + Math.Sin(perpAngle) * turnOffset;
-        double exitStartN = arcStartN + Math.Cos(perpAngle) * turnOffset;
-
-        double arcToExitDist = Math.Sqrt(
-            (exitStartE - actualArcEndE) * (exitStartE - actualArcEndE) +
-            (exitStartN - actualArcEndN) * (exitStartN - actualArcEndN));
-        if (arcToExitDist > pointSpacing)
-        {
-            int connectPoints = (int)(arcToExitDist / pointSpacing);
-            for (int i = 1; i <= connectPoints; i++)
-            {
-                double t = (double)i / (connectPoints + 1);
-                path.Add(new Vec3
-                {
-                    Easting = actualArcEndE + (exitStartE - actualArcEndE) * t,
-                    Northing = actualArcEndN + (exitStartN - actualArcEndN) * t,
-                    Heading = exitHeading,
-                });
+                if (setback > 0)
+                    _logger.LogDebug("[YouTurn] Simple path seated {S:F1}m further back to keep {M:F1}m from the boundary", setback, distanceFromBoundary);
+                break;
             }
-        }
-
-        int totalExitPoints = (int)(totalEntryLength / pointSpacing);
-        for (int i = 1; i <= totalExitPoints; i++)
-        {
-            double dist = i * pointSpacing;
-            path.Add(new Vec3
+            double next = setback + Math.Max(SetbackStep, clearance.MaxIntrusion);
+            // The last step stops at the limit itself: a turn that fits only with its arc seated
+            // within that step of the limit was refused untried.
+            if (next > maxSetback && setback < maxSetback - 1e-9) next = maxSetback;
+            if (next > maxSetback)
             {
-                Easting = exitStartE + Math.Sin(exitHeading) * dist,
-                Northing = exitStartN + Math.Cos(exitHeading) * dist,
-                Heading = exitHeading,
-            });
+                _logger.LogWarning("[YouTurn] No simple turn seated up to {S:F0}m back (up to {F:F0}m into the field, starting ahead of the tractor) keeps the tractor {M:F1}m inside the boundary (intrusion {I:F1}m); no turn",
+                    maxSetback, MaxIntoField, distanceFromBoundary, clearance.MaxIntrusion);
+                path.Clear();
+                return path;
+            }
+            setback = next;
         }
 
         _logger.LogDebug("[YouTurn] Simple fallback path has {Count} points", path.Count);
 
-        TurnPathSmoothing.Smooth(path, config.Guidance.UTurnSmoothing);
-
-        // The semicircle is built without looking at the field, so it must stay in it: asked for
-        // the pass along the fence, where no real turn fits, it swung up to 17 m outside the
-        // boundary (#692). AgOpenGPS has no fallback; it makes no turn and sounds the failure.
+        // A last check, after the seating above (which keeps clear of the outer boundary only):
+        // no point outside the field or in an obstacle a turn may not drive through (#692).
+        // AgOpenGPS has no fallback; it makes no turn and sounds the failure.
         if (LeavesField(path, boundary))
         {
             _logger.LogDebug("[YouTurn] Simple fallback leaves the field - not creating U-turn");
@@ -1036,6 +1863,95 @@ public partial class YouTurnCreationService
         }
 
         return path;
+
+        // The path with its arc seated `back` m before where the ray put it: the entry leg, the
+        // arc, the connector back to the exit leg's start, the exit leg. Seated back past the
+        // entry start, the legs keep MinLeg m of straight. Returns the index of the first arc point.
+        int BuildSimplePath(List<Vec3> into, double back)
+        {
+            double legLength = headlandLegLength - back;   // negative: the arc before the headland crossing
+            double arcStartE = headlandBoundaryEasting + Math.Sin(travelHeading) * legLength;
+            double arcStartN = headlandBoundaryNorthing + Math.Cos(travelHeading) * legLength;
+            double totalEntryLength = Math.Max(fieldLegLength + legLength, MinLeg);
+            double startE = arcStartE - Math.Sin(travelHeading) * totalEntryLength;
+            double startN = arcStartN - Math.Cos(travelHeading) * totalEntryLength;
+            int totalEntryPoints = (int)(totalEntryLength / pointSpacing);
+
+            for (int i = 0; i <= totalEntryPoints; i++)
+            {
+                double dist = i * pointSpacing;
+                into.Add(new Vec3
+                {
+                    Easting = startE + Math.Sin(travelHeading) * dist,
+                    Northing = startN + Math.Cos(travelHeading) * dist,
+                    Heading = travelHeading,
+                });
+            }
+            int arcIndex = into.Count;
+
+            double arcCenterE = arcStartE + Math.Sin(perpAngle) * turnRadius;
+            double arcCenterN = arcStartN + Math.Cos(perpAngle) * turnRadius;
+
+            int arcPoints = Math.Max((int)(Math.PI * turnRadius / pointSpacing), 20);
+            double startAngle = Math.Atan2(arcStartE - arcCenterE, arcStartN - arcCenterN);
+
+            for (int i = 1; i <= arcPoints; i++)
+            {
+                double t = (double)i / arcPoints;
+                double sweepAngle = turnLeft ? (-Math.PI * t) : (Math.PI * t);
+                double currentAngle = startAngle + sweepAngle;
+
+                double tangentHeading = currentAngle + (turnLeft ? -Math.PI / 2 : Math.PI / 2);
+                if (tangentHeading < 0) tangentHeading += Math.PI * 2;
+                if (tangentHeading >= Math.PI * 2) tangentHeading -= Math.PI * 2;
+
+                into.Add(new Vec3
+                {
+                    Easting = arcCenterE + Math.Sin(currentAngle) * turnRadius,
+                    Northing = arcCenterN + Math.Cos(currentAngle) * turnRadius,
+                    Heading = tangentHeading,
+                });
+            }
+
+            // Connect the arc exit to the start of the outbound straight leg, then build the leg itself.
+            var lastArcPoint = into[into.Count - 1];
+            double actualArcEndE = lastArcPoint.Easting;
+            double actualArcEndN = lastArcPoint.Northing;
+
+            double exitStartE = arcStartE + Math.Sin(perpAngle) * turnOffset;
+            double exitStartN = arcStartN + Math.Cos(perpAngle) * turnOffset;
+
+            double arcToExitDist = Math.Sqrt(
+                (exitStartE - actualArcEndE) * (exitStartE - actualArcEndE) +
+                (exitStartN - actualArcEndN) * (exitStartN - actualArcEndN));
+            if (arcToExitDist > pointSpacing)
+            {
+                int connectPoints = (int)(arcToExitDist / pointSpacing);
+                for (int i = 1; i <= connectPoints; i++)
+                {
+                    double t = (double)i / (connectPoints + 1);
+                    into.Add(new Vec3
+                    {
+                        Easting = actualArcEndE + (exitStartE - actualArcEndE) * t,
+                        Northing = actualArcEndN + (exitStartN - actualArcEndN) * t,
+                        Heading = exitHeading,
+                    });
+                }
+            }
+
+            int totalExitPoints = (int)(totalEntryLength / pointSpacing);
+            for (int i = 1; i <= totalExitPoints; i++)
+            {
+                double dist = i * pointSpacing;
+                into.Add(new Vec3
+                {
+                    Easting = exitStartE + Math.Sin(exitHeading) * dist,
+                    Northing = exitStartN + Math.Cos(exitHeading) * dist,
+                    Heading = exitHeading,
+                });
+            }
+            return arcIndex;
+        }
     }
 
     /// <summary>
@@ -1075,10 +1991,71 @@ public partial class YouTurnCreationService
         Boundary? boundary,
         GuidanceWorkingState guidance,
         int uTurnSkipRows,
-        Models.Track.Track? targetPass = null)
+        Models.Track.Track? targetPass = null,
+        bool startedByTheApp = false) =>
+        CreateManualArcPath(currentPosition, abHeading, turnLeft, boundary, guidance, uTurnSkipRows,
+            targetPass, out _, startedByTheApp);
+
+    /// <param name="obstacleInTheWay">True when the turn was refused because it would cross an
+    /// obstacle chosen as U-turn.</param>
+    /// <param name="startedByTheApp">True for a turn the app starts by itself from where the tractor
+    /// is (a planned arc already behind it): the implement keeps the whole U-turn distance from a
+    /// hard boundary. A turn the operator asks for is judged from where the implement is at the
+    /// press (<see cref="ManualTurnClearsHardBoundary"/>).</param>
+    public List<Vec3> CreateManualArcPath(
+        Position currentPosition,
+        double abHeading,
+        bool turnLeft,
+        Boundary? boundary,
+        GuidanceWorkingState guidance,
+        int uTurnSkipRows,
+        Models.Track.Track? targetPass,
+        out bool obstacleInTheWay,
+        bool startedByTheApp = false)
     {
+        // For a front implement's centre when the operator chose that (FrontToolPlan); where no
+        // such turn is made from here, for the pivot, as without the choice. Fork only.
+        var plan = FrontToolPlanFor(_configStore);
+        if (plan.On)
+        {
+            var forTool = ManualArcPathFor(plan, currentPosition, abHeading, turnLeft, boundary, guidance,
+                uTurnSkipRows, targetPass, out _, startedByTheApp);
+            if (forTool.Count > 0)
+            {
+                obstacleInTheWay = false;
+                return forTool;
+            }
+            _logger.LogDebug("[ManualYouTurn] No turn planned for the front implement's centre from here; planning for the pivot");
+        }
+        return ManualArcPathFor(default, currentPosition, abHeading, turnLeft, boundary, guidance,
+            uTurnSkipRows, targetPass, out obstacleInTheWay, startedByTheApp);
+    }
+
+    /// <summary>
+    /// <see cref="CreateManualArcPath(Position, double, bool, Boundary?, GuidanceWorkingState, int, Models.Track.Track?, out bool, bool)"/>
+    /// for the pivot, or for a front implement's centre (<paramref name="plan"/>): the Dubins path
+    /// is then the implement's, at the radius of its circle, from where the tractor's would start
+    /// (or half a metre ahead of the implement, if that is further on) to the next pass, and on
+    /// along that pass while the tractor comes onto it; the path returned is the pivot's
+    /// (<see cref="PivotPathFor"/>), which every check below reads.
+    /// </summary>
+    private List<Vec3> ManualArcPathFor(
+        FrontToolPlan plan,
+        Position currentPosition,
+        double abHeading,
+        bool turnLeft,
+        Boundary? boundary,
+        GuidanceWorkingState guidance,
+        int uTurnSkipRows,
+        Models.Track.Track? targetPass,
+        out bool obstacleInTheWay,
+        bool startedByTheApp)
+    {
+        obstacleInTheWay = false;
         var path = new List<Vec3>();
         var config = _configStore;
+        // A turn not made for the implement is planned for the pivot next: its refusal is no warning.
+        var refused = plan.On ? LogLevel.Debug : LogLevel.Warning;
 
         double trackWidth = config.ActualToolWidth - config.Tool.Overlap;
         // From the line steered now to the one steered on the next pass: the passes apart, and
@@ -1097,7 +2074,9 @@ public partial class YouTurnCreationService
             return path;
         }
 
-        double turnRadius = Math.Max(config.Guidance.UTurnRadius, MinManualTurnRadius);
+        double turnRadius = plan.On ? plan.Radius : Math.Max(config.Guidance.UTurnRadius, MinManualTurnRadius);
+        double reach = plan.On ? plan.Reach : 0.0;
+        double startLead = plan.On ? Math.Max(ManualTurnStartLead, reach + ManualToolLead) : ManualTurnStartLead;
 
         // Travel direction as the tractor is currently heading along the track.
         double lineHeading = abHeading;
@@ -1113,8 +2092,8 @@ public partial class YouTurnCreationService
         // and the arc must not begin behind the pivot by the time it renders (AgOpenGPS: 4 m).
         var start = new Vec3
         {
-            Easting = currentPosition.Easting + Math.Sin(lineHeading) * ManualTurnStartLead,
-            Northing = currentPosition.Northing + Math.Cos(lineHeading) * ManualTurnStartLead,
+            Easting = currentPosition.Easting + Math.Sin(lineHeading) * startLead,
+            Northing = currentPosition.Northing + Math.Cos(lineHeading) * startLead,
             Heading = travelHeading,
         };
 
@@ -1156,7 +2135,7 @@ public partial class YouTurnCreationService
         path = _dubinsService.GeneratePath(start, goal);
         if (path.Count < 3)
         {
-            _logger.LogWarning("[ManualYouTurn] Dubins found no path: radius={Rad:F1}m, offset={Off:F1}m",
+            _logger.Log(refused, "[ManualYouTurn] Dubins found no path: radius={Rad:F1}m, offset={Off:F1}m",
                 turnRadius, turnOffset);
             path.Clear();
             return path;
@@ -1165,21 +2144,80 @@ public partial class YouTurnCreationService
         // The path begins at the tractor with a straight lead into the Dubins start, so
         // guidance has its t=0 sample at the pivot: it abandons a turn whose nearest path
         // point is over 4 m away, which the lead alone would be the moment it renders.
+        // (Planned for the implement: at the implement, which puts the pivot's path at the tractor.)
         path.Insert(0, new Vec3
         {
-            Easting = currentPosition.Easting,
-            Northing = currentPosition.Northing,
+            Easting = currentPosition.Easting + Math.Sin(lineHeading) * reach,
+            Northing = currentPosition.Northing + Math.Cos(lineHeading) * reach,
             Heading = lineHeading,
         });
+        // The implement is on the next pass at the goal, the tractor still at an angle to it:
+        // on along the pass until the tractor is on it too.
+        if (plan.On) RunOnAlongPass(path, targetPass, plan.SettleLeg);
 
         TurnPathSmoothing.Smooth(path, config.Guidance.UTurnSmoothing);
 
+        if (plan.On)
+        {
+            var inField = boundary?.OuterBoundary;
+            if (inField != null && inField.IsValid && inField.IsPointInside(currentPosition.Easting, currentPosition.Northing)
+                && LeavesField(path, boundary))
+            {
+                _logger.LogDebug("[ManualYouTurn] The front implement's centre would leave the field");
+                path.Clear();
+                return path;
+            }
+            var pivotPath = PivotPathFor(path, plan);
+            if (pivotPath == null)
+            {
+                path.Clear();
+                return path;
+            }
+            // As the automatic turn: the turn at the other end of the next pass must still have
+            // its room (FrontToolPlan.NextTurnRoom), here from the fence and the obstacles a turn
+            // may not drive through, the turn line being the U-turn distance inside them.
+            if (inField != null && inField.IsValid)
+            {
+                double room = plan.NextTurnRoom + Math.Max(0.0, config.Guidance.UTurnDistanceFromBoundary);
+                double passLeft = PassLeftAfter(pivotPath, targetPass?.Points,
+                    p => inField.IsPointInside(p.Easting, p.Northing)
+                        && !boundary!.InnerBoundaries.Any(b => b.IsValid && !b.IsDriveThrough && b.IsPointInside(p.Easting, p.Northing)),
+                    room);
+                if (passLeft < room)
+                {
+                    _logger.LogDebug("[ManualYouTurn] Planned for the front implement, the turn would end with {L:F1} m of the next pass left before the fence or an obstacle ({N:F1} m needed for the turn at its other end)",
+                        passLeft, room);
+                    path.Clear();
+                    return path;
+                }
+            }
+            path = pivotPath;
+        }
+
         // Hard boundary: a manual turn is anchored at the tractor, so it can't be
         // shifted inward — if the implement would swing into the fence, refuse it.
-        if (!ImplementClearsHardBoundary(path, boundary, config, out double intrusion))
+        double intrusion;
+        bool clear = startedByTheApp
+            ? ImplementClearsHardBoundary(path, boundary, config, out intrusion)
+            : ManualTurnClearsHardBoundary(path, boundary, config, out intrusion);
+        if (!clear)
         {
-            _logger.LogWarning("[ManualYouTurn] Implement would swing into hard boundary (intrusion {I:F2}m) — refusing",
+            _logger.Log(refused, "[ManualYouTurn] Implement would swing into hard boundary (intrusion {I:F2}m) — refusing",
                 intrusion);
+            path.Clear();
+            return path;
+        }
+
+        // Obstacles chosen as U-turn: a manual turn is anchored at the tractor, so one that
+        // crosses an obstacle's turn line, or swings the implement into a hard obstacle, is
+        // refused, as the automatic turn keeps out of them. Its exit too, as the automatic
+        // turn's (ExitReach): one that lands just before an obstacle ends in the AutoSteer-off
+        // alarm once the turn is driven, with no room left to stop (official #613, Sourcery).
+        if (boundary != null && !ClearsTurnObstacles(path, boundary, config, out int inner,
+                ExitReachFor(plan, plan.SettleLeg - plan.Reach), promoted: _goAround.CurrentBlocked))
+        {
+            _logger.Log(refused, "[ManualYouTurn] The turn would cross obstacle {I} - refusing", inner + 1);
+            obstacleInTheWay = true;
             path.Clear();
             return path;
         }
@@ -1199,14 +2237,18 @@ public partial class YouTurnCreationService
             return path;
         }
 
-        _logger.LogDebug("[ManualYouTurn] Dubins path: {Count} points, radius={Rad:F1}m, offset={Off:F1}m, turnLeft={Left}",
-            path.Count, turnRadius, turnOffset, turnLeft);
+        _logger.LogDebug("[ManualYouTurn] Dubins path: {Count} points, radius={Rad:F1}m, offset={Off:F1}m, turnLeft={Left}{For}",
+            path.Count, turnRadius, turnOffset, turnLeft, plan.On ? ", planned for the front implement's centre" : "");
 
         return path;
     }
 
     /// <summary>Manual turn starts this far ahead of the tractor (AgOpenGPS: 4 m).</summary>
     private const double ManualTurnStartLead = 4.0;
+
+    /// <summary>A turn planned for a front implement's centre starts at least this far ahead of the
+    /// implement: a straight stretch first, so the pivot's path starts at the tractor, m.</summary>
+    private const double ManualToolLead = 0.5;
 
     /// <summary>Heading rotation that keeps a manual turn's start and goal from being
     /// exactly abreast (AgOpenGPS: 0.01 rad).</summary>

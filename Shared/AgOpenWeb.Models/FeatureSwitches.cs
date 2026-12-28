@@ -18,10 +18,10 @@ public enum SwitchedFeature : byte
     /// <summary>AgShare upload and download.</summary>
     AgShare = 4,
     All = VirtualTerminal | WebCards | AgShare,
-    /// <summary>The search U-turn planner in place of the present method (Plans/UTURN_PLANNER_BUILD_PLAN.md,
-    /// Phase 2). Not in <see cref="All"/>: it is not a hidden feature but a change of method, turned on
-    /// by name until it is the default.</summary>
-    UTurnPlanner = 8,
+    /// <summary>The U-turn method before the search planner, with its settings (turn style, Smoothing), in
+    /// place of the planner (Plans/UTURN_PLANNER_BUILD_PLAN.md, Phase 2). Not in <see cref="All"/>: it is not a
+    /// feature but the way back to the old method, turned on by name until it is removed.</summary>
+    OldUTurn = 8,
 }
 
 /// <summary>
@@ -29,29 +29,39 @@ public enum SwitchedFeature : byte
 /// A hidden feature is off: its controls are gone from every browser, the host does not start its
 /// service (no VT stack, no gateway browsing) and refuses its commands. The settings a tester made
 /// for it are kept. <c>AGOPENWEB_FEATURES</c> turns them back on for development: a comma list of
-/// <c>vt</c>, <c>webcards</c>, <c>agshare</c>, or <c>all</c>; and <c>planner</c>, the search U-turn
-/// planner, which <c>all</c> does not turn on.
+/// <c>vt</c>, <c>webcards</c>, <c>agshare</c>, or <c>all</c>; and <c>oldturn</c>, the U-turn method
+/// before the search planner, which <c>all</c> does not turn on. The planner is the method without it.
 /// </summary>
 public static class FeatureSwitches
 {
-    /// <summary>What a build runs by default: none of them.</summary>
-    public const SwitchedFeature Default = SwitchedFeature.None;
+    /// <summary>
+    /// What a build runs by default. Official: none of them. Fork: all of them, as before the
+    /// switch: the sprayer and seed drill modules' own pages are web cards, and the tractor uses
+    /// them (renatorgr/AgOpenWeb).
+    /// </summary>
+    public const SwitchedFeature Default = SwitchedFeature.All;
 
     public const string EnvironmentVariable = "AGOPENWEB_FEATURES";
 
     private static SwitchedFeature? _enabled;
 
-    /// <summary>The features on in this process (the default, plus <c>AGOPENWEB_FEATURES</c>), read once.</summary>
+    /// <summary>
+    /// The features on in this process: the default, plus <c>AGOPENWEB_FEATURES</c>, read when first asked. In this fork
+    /// it changes while the app runs: <c>ForkExtrasService</c> sets it at each backend start (the environment read
+    /// again) and when the Fork Extras page's choice changes (web cards and AgShare at once, the virtual terminal at the
+    /// next start), from the host loop; the web server's threads read it per command (one byte, the old value or the new).
+    /// </summary>
     public static SwitchedFeature Enabled
     {
         get => _enabled ??= Default | Parse(Environment.GetEnvironmentVariable(EnvironmentVariable));
-        set => _enabled = value; // tests
+        set => _enabled = value; // tests, and the fork's ForkExtrasService
     }
 
     public static bool VirtualTerminal => (Enabled & SwitchedFeature.VirtualTerminal) != 0;
     public static bool WebCards => (Enabled & SwitchedFeature.WebCards) != 0;
     public static bool AgShare => (Enabled & SwitchedFeature.AgShare) != 0;
-    public static bool UTurnPlanner => (Enabled & SwitchedFeature.UTurnPlanner) != 0;
+    /// <summary>The U-turns are the search planner's: so unless the method before it is turned on.</summary>
+    public static bool UTurnPlanner => (Enabled & SwitchedFeature.OldUTurn) == 0;
 
     /// <summary>The features a comma list names; unknown names are ignored.</summary>
     public static SwitchedFeature Parse(string? list)
@@ -66,7 +76,7 @@ public static class FeatureSwitches
                 "webcards" => SwitchedFeature.WebCards,
                 "agshare" => SwitchedFeature.AgShare,
                 "all" => SwitchedFeature.All,
-                "planner" => SwitchedFeature.UTurnPlanner,
+                "oldturn" => SwitchedFeature.OldUTurn,
                 _ => SwitchedFeature.None,
             };
         }

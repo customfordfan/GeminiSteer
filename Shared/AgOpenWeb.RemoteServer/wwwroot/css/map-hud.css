@@ -72,23 +72,36 @@ body.fs-on #sb-role { margin-left: 75px; }
 #sb-fs { flex: none; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 8px;
   background: rgba(var(--ov),0.06); color: var(--text-2); font-size: 18px; cursor: pointer; }
 #sb-fs:hover { background: rgba(var(--ov),0.14); }
+#sb-fs svg { display: block; margin: auto; } /* the Android app's drawn icons */
 /* GPS-detail card — popup toggled by the fix dot. */
 #sb-fixbtn { padding: 0; }
-#sb-gpscard { display: none; position: absolute; top: calc(100% + 8px); left: 0; min-width: 180px;
+#sb-implbtn { padding: 0; }
+#sb-implbtn[hidden] { display: none; }
+#sb-gpscard, #sb-implcard { display: none; position: absolute; top: calc(100% + 8px); left: 0; min-width: 180px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
   box-shadow: 0 6px 20px rgba(0,0,0,0.5); z-index: 10; font-weight: 500; }
+#sb-implcard .gc-ll { color: #F1C40F; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#sb-implcard .gc-rule { height: 1px; background: var(--border); margin: 5px 0; }
+#sb-implcard .gc-row { display: flex; justify-content: space-between; gap: 16px; padding: 1px 0; }
+#sb-implcard .gc-k { color: var(--text-muted); font-size: 12px; }
+#sb-implcard .gc-v { color: var(--text-2); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#sb-implcard #ic-title { color: var(--text-muted); font-size: 12px; }
 #sb-gpscard .gc-ll { color: #F1C40F; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
 #sb-gpscard .gc-rule { height: 1px; background: var(--border); margin: 5px 0; }
 #sb-gpscard .gc-row { display: flex; justify-content: space-between; gap: 16px; padding: 1px 0; }
 #sb-gpscard .gc-k { color: var(--text-muted); font-size: 12px; }
 #sb-gpscard .gc-v { color: var(--text-2); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
-/* Field data card (#321): same look, toggled by the rotating field line under the fix. */
+/* Field data card (#321): same look, toggled by the rotating field line under the fix. It opens
+   beside the right nav (73 px wide), just under the U-turn approach indicator (bar + 50 px, 46 px
+   tall), which keeps its place and stays in sight: under the fix readout the card covered the map
+   ahead of the tractor (fork only). */
 #sb-rot { cursor: pointer; }
-#sb-fieldcard { display: none; position: absolute; top: calc(100% + 8px); left: 0; min-width: 230px;
+#sb-fieldcard { display: none; position: fixed; top: calc(var(--bar-bottom) + 106px); right: calc(var(--sar) + 81px); min-width: 230px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
   box-shadow: 0 6px 20px rgba(0,0,0,0.5); z-index: 10; font-weight: 500; }
 #sb-fieldcard .gc-ll { color: #3498DB; font-size: 13px; font-weight: 700; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+#fc-name .fc-job::before { content: ' · '; }
 #sb-fieldcard .gc-rule { height: 1px; background: var(--border); margin: 5px 0; }
 #sb-fieldcard .gc-row { display: flex; justify-content: space-between; gap: 16px; padding: 1px 0; }
 #sb-fieldcard .gc-row.fc-hide { display: none; }
@@ -96,7 +109,23 @@ body.fs-on #sb-role { margin-left: 75px; }
 #sb-fieldcard .gc-v { color: var(--text-2); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
 #fc-reset { margin-top: 6px; width: 100%; text-align: center; height: 34px; border: 1px solid var(--border); border-radius: 8px;
   background: rgba(var(--ov),0.06); color: var(--text-2); font: 600 12px system-ui, sans-serif; cursor: pointer; }
-#fc-reset:hover { background: rgba(var(--ov),0.14); }
+#fc-reset:hover, #fc-area:hover, #area-panel button:hover { background: rgba(var(--ov),0.14); }
+#fc-area { margin-top: 6px; width: 100%; text-align: center; height: 34px; border: 1px solid var(--border); border-radius: 8px;
+  background: rgba(var(--ov),0.06); color: var(--text-2); font: 600 12px system-ui, sans-serif; cursor: pointer; }
+#fc-area.fc-hide { display: none; }
+/* An area selected on the map (fork): in the field card's place, the same look. */
+#area-panel { display: none; position: fixed; top: calc(var(--bar-bottom) + 106px); right: calc(var(--sar) + 81px); min-width: 230px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.5); z-index: 10; font-weight: 500; }
+#area-panel.show { display: block; }
+#area-panel .gc-ll { color: #3498DB; font-size: 13px; font-weight: 700; white-space: nowrap; }
+#area-panel .gc-rule { height: 1px; background: var(--border); margin: 5px 0; }
+#area-panel .gc-row { display: flex; justify-content: space-between; gap: 16px; padding: 1px 0; }
+#area-panel .gc-k { color: var(--text-muted); font-size: 12px; }
+#area-panel .gc-v { color: var(--text-2); font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#area-panel .ap-btns { display: flex; gap: 8px; margin-top: 6px; }
+#area-panel button { flex: 1; height: 34px; border: 1px solid var(--border); border-radius: 8px;
+  background: rgba(var(--ov),0.06); color: var(--text-2); font: 600 12px system-ui, sans-serif; cursor: pointer; }
 /* Lightbar readout (arrow + cm) — DOM overlay so it renders identically under both the
    2D and Skia map renderers (CanvasKit has no bundled font). Sits just below the LED strip. */
 /* Top-centre HUD column: the light-bar readout (+ tram lights), the
@@ -110,48 +139,51 @@ body.fs-on #sb-role { margin-left: 75px; }
 /* Empty slot the canvas draws the steer bar into (steerBarSk), under the readout; its height
    is set by updateLightbarText, only in the steer-bar style. */
 #lb-steer { height: 0; flex: none; }
-#lb-row { position: relative; align-self: stretch; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+#lb-row { position: relative; align-self: stretch; display: flex; flex-direction: column; justify-content: center; }
 #lb-row:has(#tram-lights.show) { min-height: calc(34px * var(--hud-s)); }
 #lb {
-  display: none; grid-template-columns: auto auto auto auto; align-items: center;
-  column-gap: 0; row-gap: calc(5px * var(--hud-s));
-  color: var(--text-2); font: 700 calc(18px * var(--hud-s))/1.15 system-ui, sans-serif;
-  pointer-events: none; font-variant-numeric: tabular-nums; position: relative;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9), 1px 1px 1px rgba(0,0,0,0.8), -1px -1px 1px rgba(0,0,0,0.55);
+  text-align: center; display: none;
+  color: var(--text-2); font: 600 calc(15px * var(--hud-s)) system-ui, sans-serif; pointer-events: none;
+  text-shadow: 0 1px 2px #000; font-variant-numeric: tabular-nums; position: relative;
 }
-#lb .lb-hide { display: none !important; }
-/* Row 1 (Tractor): keeps its width centred between the lightbar chevrons. */
-#lb .lb-tr-lbl { text-align: right; padding-right: calc(10px * var(--hud-s)); color: #3AD474;
-  font: 700 calc(18px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-#lb .lb-tr-arr { text-align: center; font: 700 calc(20px * var(--hud-s))/1 system-ui, sans-serif;
-  min-width: calc(20px * var(--hud-s)); padding-right: calc(7px * var(--hud-s)); white-space: nowrap; }
-#lb .lb-tr-val { text-align: left; min-width: calc(56px * var(--hud-s)); color: #3AD474;
-  font: 700 calc(18px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-#lb .lb-tr-avg { text-align: left; padding-left: calc(14px * var(--hud-s)); color: #f2f366;
-  font: 600 calc(15px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-/* Row 2 (Implement): zero-width flex end-aligned label so it shares Tractor's right edge without widening col 1. */
-#lb .lb-im-lbl { display: inline-flex; justify-content: flex-end; width: 0; overflow: visible; justify-self: end;
-  padding-right: calc(10px * var(--hud-s)); color: #38D4F2;
-  font: 700 calc(18px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-#lb .lb-lbl-in { white-space: nowrap; }
-#lb .lb-im-arr { text-align: center; color: #38D4F2; font: 700 calc(20px * var(--hud-s))/1 system-ui, sans-serif;
-  min-width: calc(20px * var(--hud-s)); padding-right: calc(7px * var(--hud-s)); white-space: nowrap; }
-#lb .lb-im-val { text-align: left; color: #38D4F2;
-  font: 700 calc(18px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-#lb .lb-im-avg { text-align: left; padding-left: calc(14px * var(--hud-s)); color: #f2f366;
-  font: 600 calc(15px * var(--hud-s))/1.15 system-ui, sans-serif; white-space: nowrap; }
-/* The probe, never seen, measures the widest Row 1 readout so the chevrons keep their place (#479). */
-#lb .lb-probe { position: absolute; left: 0; top: 0; visibility: hidden; white-space: nowrap;
-  display: inline-flex; align-items: center; }
+/* The distance stays centred: the average hangs off its right, so its coming and going
+   moves nothing (#479). The probe, never seen, measures the widest readout. */
+#lb .lb-core { position: relative; display: inline-block; white-space: nowrap; isolation: isolate; text-shadow: none; }
+/* The distance on a background in the panel's colour, as AgOpenGPS draws it on a box (DrawLightBarText): in the
+   heading-up and 3D views the guidance line runs up the middle of the screen, through the digits, and in day mode the
+   dark digits were lost on it. Drawn by ::after, so the readout's own width, which places the light bar's cells
+   (updateLightbarText), stays as it was; the yellow average beside it keeps its shadow and no background. */
+#lb .lb-core::after {
+  content: ''; position: absolute; z-index: -1; pointer-events: none;
+  inset: calc(-1px * var(--hud-s)) calc(-7px * var(--hud-s));
+  border-radius: calc(7px * var(--hud-s)); border: 1px solid var(--border);
+  background: var(--panel); background: color-mix(in srgb, var(--panel) 88%, transparent);
+}
+#lb .lb-avg { display: none; position: absolute; left: 100%; top: 50%; transform: translateY(-50%);
+  margin-left: calc(10px * var(--hud-s)); white-space: nowrap; color: #f2f366; font: 600 calc(12px * var(--hud-s)) system-ui, sans-serif;
+  text-shadow: 0 1px 2px #000; }
+#lb .lb-probe { position: absolute; left: 0; top: 0; visibility: hidden; white-space: nowrap; }
+/* Steering for the implement (fork only): "Tractor" hangs off the readout's left, as the average off its right, so the
+   distance stays centred; the implement's own distance is a line of its own under the readout, in the implement's cyan. */
+#lb .lb-who { display: none; position: absolute; right: 100%; top: 50%; transform: translateY(-50%);
+  margin-right: calc(10px * var(--hud-s)); white-space: nowrap; color: #2ECC71; font: 700 calc(17px * var(--hud-s)) system-ui, sans-serif; }
+#lb-impl { display: none; text-align: center; color: #22D3EE; font: 700 calc(17px * var(--hud-s)) system-ui, sans-serif;
+  text-shadow: 0 1px 2px #000; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+#lb-impl .lb-core { position: relative; display: inline-block; white-space: nowrap; text-align: left; }
+#lb-impl .lb-who { display: inline; position: absolute; right: 100%; top: 50%; transform: translateY(-50%);
+  margin-right: calc(10px * var(--hud-s)); white-space: nowrap; color: #22D3EE; font: inherit; }
+#lb-impl .lb-avg { display: none; position: absolute; left: 100%; top: 50%; transform: translateY(-50%);
+  margin-left: calc(10px * var(--hud-s)); white-space: nowrap; color: #f2f366; font: 600 calc(12px * var(--hud-s)) system-ui, sans-serif; }
+#lb .lb-probe .lb-avg { display: inline; position: static; transform: none; margin: 0; }
 /* Guidance bar (#479), as AgOpenGPS. Light bar: the cells either side of the readout, on
    its row (lightbarSk), the pass under them. Steer bar: the readout, then the bar
    (steerBarSk, drawn at 84 px), then the pass. */
 /* Pass HUD ("1R" / "2L") under the lightbar readout, as big as the headland distance and
    shown whatever the bar settings (updatePassHud). Ends above the headland HUD. */
 #pass-hud {
-  text-align: center; display: none; margin-top: calc(2px * var(--hud-s));
-  color: #fff; font: 700 calc(22px * var(--hud-s))/1.15 system-ui, sans-serif; pointer-events: none;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.9), 1px 1px 1px rgba(0,0,0,0.8), -1px -1px 1px rgba(0,0,0,0.55);
+  text-align: center; display: none;
+  color: #fff; font: 700 calc(19px * var(--hud-s))/1.25 system-ui, sans-serif; pointer-events: none;
+  text-shadow: 0 1px 2px #000;
 }
 /* Headland-distance HUD — screen-space box at top-centre (below the light bar's two lines).
    Green when clear, red on warning.
@@ -165,17 +197,6 @@ body.fs-on #sb-role { margin-left: 75px; }
   pointer-events: none; z-index: 10; text-shadow: 0 1px 2px #000;
 }
 #headland-hud.warn { background: rgba(130,32,32,0.9); border-color: #ff6b5b; }
-/* Passive Implement Steering HUD pill (Phase 8): live working-point XTE, hitch angle, η, borrowed-roll & safety fault status. */
-#implsteer-hud {
-  display: none; margin-top: calc(3px * var(--hud-s)); max-width: min(92vw, 620px);
-  padding: calc(4px * var(--hud-s)) calc(13px * var(--hud-s)); border-radius: 999px;
-  border: 1px solid rgba(74,190,235,0.55); background: rgba(14,34,50,0.88);
-  color: #dff4ff; font: 700 calc(13px * var(--hud-s))/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-  text-align: center; pointer-events: none; z-index: 10; text-shadow: 0 1px 2px #000;
-  font-variant-numeric: tabular-nums;
-}
-#implsteer-hud.warn { background: rgba(95,62,12,0.90); border-color: #f5b041; color: #ffe5b4; }
-#implsteer-hud.fault { background: rgba(135,28,28,0.94); border-color: #ff6b5b; color: #fff; }
 /* Contour: the line ahead can't be driven as a lap (it turns back, or runs onto sprayed ground):
    take over. Red as the headland warning; shown while it lasts (updateContourAheadHud). */
 #contour-ahead-hud {
@@ -184,6 +205,21 @@ body.fs-on #sb-role { margin-left: 75px; }
   background: rgba(130,32,32,0.92); color: #fff; font: 700 calc(16px * var(--hud-s))/1.3 system-ui, sans-serif;
   text-align: center; pointer-events: none; z-index: 10; text-shadow: 0 1px 2px #000;
 }
+/* The way to the start of the pass offered (fork only): one row under the readouts, so the way
+   drawn ahead of the tractor stays in view; the column is click-through, the card is not. */
+#entryoffer { display: flex; align-items: center; gap: calc(10px * var(--hud-s));
+  margin-top: calc(6px * var(--hud-s)); max-width: min(94%, 680px); pointer-events: auto;
+  padding: calc(6px * var(--hud-s)) calc(8px * var(--hud-s)) calc(6px * var(--hud-s)) calc(14px * var(--hud-s));
+  border-radius: 10px; border: 1px solid rgba(110,230,120,0.8); background: rgba(14,44,22,0.94); color: #fff;
+  font: 700 calc(15px * var(--hud-s))/1.25 system-ui, sans-serif; box-shadow: 0 4px 14px rgba(0,0,0,0.45); }
+#entryoffer[hidden] { display: none; }
+#entryoffer #eo-msg { flex: 1; text-align: left; }
+#entryoffer .eo-buttons { display: flex; gap: 8px; flex: none; }
+#entryoffer button { min-height: 44px; padding: 0 14px; border-radius: 8px; cursor: pointer; white-space: nowrap;
+  font: 600 15px system-ui, sans-serif; border: 1px solid rgba(255,255,255,0.35);
+  background: rgba(255,255,255,0.12); color: #fff; }
+#entryoffer #eo-take { background: #2e8b3e; border-color: #6ee678; }
+#entryoffer button:disabled { opacity: 0.4; cursor: default; }
 /* Map-tap capture hint — top-centre pill shown while a feature is
    capturing an on-map tap (place-flag, boundary draw, AB, …). Esc cancels. */
 #maptap-hint {
@@ -331,6 +367,18 @@ body.maptap #ck { cursor: crosshair; }
   background: rgba(var(--ov),0.06); color: var(--text-muted); font: 700 12px system-ui, sans-serif;
   cursor: pointer; }
 .sim-toggle.on { background: #1f8f3f; border-color: #39FF6A; color: #fff; }
+/* Bench test (the simulator moves the real steering): only with the simulator on and a steer
+   module answering; red while on, as it moves hardware. */
+.sim-drive { display: none; padding: 0 8px; }
+.sim-drive.show { display: inline-block; }
+.sim-drive.on { background: #c0392b; border-color: #ff6b5e; color: #fff; }
+/* Realistic roll, pitch and side draft (phase 7b): a tick box, its words on two short lines. */
+.sim-real { display: flex; align-items: center; gap: 5px; height: 40px; padding: 0 6px; border-radius: 6px;
+  background: rgba(var(--ov),0.06); color: var(--text-muted); font: 600 11px/1.15 system-ui, sans-serif;
+  cursor: pointer; }
+.sim-real span { max-width: 118px; }
+.sim-real input { width: 20px; height: 20px; margin: 0; accent-color: #1f8f3f; cursor: pointer; }
+.sim-real.on { color: var(--text); }
 .sim-sep { width: 1px; height: 28px; background: var(--border); margin: 0 2px; }
 .sim-slider { width: 150px; accent-color: #4A90D9; cursor: pointer; }
 .sim-val { width: 46px; text-align: center; color: var(--text-muted); font: 600 11px ui-monospace, monospace; }
@@ -349,14 +397,64 @@ body.maptap #ck { cursor: crosshair; }
 #sectionbar.open { display: flex; }
 #sectionbar.locked { opacity: 0.5; } /* dimmed when this client doesn't hold control */
 #sectionbar .sec-row { display: flex; gap: 3px; }
+/* The collapse button: a small arrow in a gutter at the strip's left edge, out of the flow, so it adds no height
+   (fold / open the section buttons). */
+#sectionbar { position: relative; padding-left: 52px; }
+#sectionbar .sec-handle { position: absolute; left: 4px; top: 0; bottom: 0; width: 44px; padding: 0; margin: 0;
+  background: none; border: 0; cursor: pointer; color: var(--text-muted); font: 700 16px system-ui, sans-serif;
+  display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
+/* The arrow is drawn, not a character: a chevron down while open (fold them), up while folded (bring them back). */
+#sectionbar .sec-handle::before { content: ''; width: 13px; height: 13px; margin-top: -7px;
+  border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; transform: rotate(45deg); }
+#sectionbar.minimized .sec-handle::before { margin-top: 7px; transform: rotate(-135deg); }
 #sectionbar .sec-btn { width: 46px; height: 40px; border: 2px solid var(--bg-sunken); border-radius: 0;
   color: #202020; font: 700 13px system-ui, sans-serif; cursor: pointer; padding: 0; }
+/* Folded: each section button shrinks to a bar its own width and colour (the colour is set per button by
+   renderSectionBar), so the strip reads as the buttons shrunk to a line. The ISOBUS cells are left out. */
+#sectionbar.minimized { padding: 2px 8px 2px 52px; gap: 0; min-height: 44px; justify-content: center;
+  background: none; border-color: transparent; box-shadow: none; }
+#sectionbar.minimized .sec-iso { display: none; }
+#sectionbar.minimized .sec-row { align-items: center; }
+#sectionbar.minimized .sec-btn { height: 5px; min-height: 0; padding: 0; border: 0; border-radius: 0;
+  font-size: 0; color: transparent; pointer-events: none; }
 /* What the ISOBUS implement reports for its own sections, under the buttons (#312). */
 #sectionbar .sec-iso { display: flex; align-items: center; gap: 6px; align-self: stretch; }
 #sectionbar .sec-iso-label { color: var(--text-muted); font: 600 10px system-ui, sans-serif; }
 #sectionbar .sec-iso-cells { display: flex; gap: 2px; flex: 1; }
 #sectionbar .sec-iso-cell { flex: 1 1 0; min-width: 3px; height: 8px; background: #5a5a5a; }
 #sectionbar .sec-iso-cell.on { background: #39FF6A; }
+/* Sprayer readout (PGN 160 from the machine module): pressure, flow, L/ha, the sections
+   the module has open, and the alarms. Shown while the module is heard. */
+#sprayerbar { display: none; flex-direction: column; gap: 3px; padding: 6px 10px; border-radius: 10px;
+  background: var(--float-bg2); border: 1px solid var(--border); box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+  color: var(--text); font: 600 13px system-ui, sans-serif; pointer-events: none; min-width: 260px; }
+#sprayerbar.open { display: flex; }
+#sprayerbar.alarm { border-color: #ff3b3b; background: rgba(140,20,20,0.9); color: #fff; }
+#sprayerbar .spr-row { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+#sprayerbar .spr-val { white-space: pre; }
+#sprayerbar .spr-val b { font-size: 16px; }
+#sprayerbar .spr-val b.on-target { color: #39FF6A; }
+#sprayerbar .spr-val b.off-target { color: #ffb74d; }
+/* Darker for the light day theme; not on the red alarm strip, which keeps them white. */
+:root[data-theme="day"] #sprayerbar:not(.alarm) .spr-val b.on-target { color: #17803a; }
+:root[data-theme="day"] #sprayerbar:not(.alarm) .spr-val b.off-target { color: #b45309; }
+#sprayerbar.alarm .spr-val b.on-target, #sprayerbar.alarm .spr-val b.off-target { color: inherit; }
+/* One small square per section, in the section buttons' colours (SECTION_COLORS). */
+#sprayerbar .spr-cells { display: flex; gap: 3px; }
+#sprayerbar .spr-cell { flex: none; width: 10px; height: 10px; border-radius: 2px; background: #5a5a5a; }
+#sprayerbar .spr-cell.s-on { background: rgba(0,242,0,0.85); }
+#sprayerbar .spr-cell.s-off { background: rgba(242,51,51,0.85); }
+#sprayerbar .spr-cell.s-goingon { background: rgba(255,165,0,0.9); }
+#sprayerbar .spr-cell.s-goingoff { background: rgba(0,222,222,0.85); }
+#sprayerbar.alarm .spr-cell { box-shadow: 0 0 0 1px rgba(255,255,255,0.7); }
+/* A section the module doesn't follow (app asks on, module reports closed, or the reverse). */
+#sprayerbar .spr-warn { color: #ffb74d; font: 700 13px system-ui, sans-serif; }
+#sprayerbar .spr-warn:empty { display: none; }
+:root[data-theme="day"] #sprayerbar:not(.alarm) .spr-warn { color: #b45309; }
+#sprayerbar.alarm .spr-warn { color: inherit; }
+#sprayerbar .spr-msg { font: 700 13px system-ui, sans-serif; }
+#sprayerbar .spr-note { color: var(--text-muted); font: 600 11px system-ui, sans-serif; }
+#sprayerbar.alarm .spr-note { color: #ffd6d6; }
 /* Bottom nav — field-tools toolbar + Flags/AB-line flyouts. */
 #bottomnav { position: relative; display: none; pointer-events: auto;
   -webkit-user-select: none; user-select: none; }
@@ -391,3 +489,87 @@ body.maptap #ck { cursor: crosshair; }
   cursor: pointer; font: 600 13px system-ui, sans-serif; text-align: left; }
 .bn-row:hover { background: rgba(var(--ov),0.16); }
 .bn-rowic { width: 20px; height: 20px; object-fit: contain; }
+
+/* Hand Tests (fork only, js/hand-tests.js): one window over the map at the right, under the menu panels and
+   dialogs, the list or the test being done; folded it is its top line only. Big buttons: it is used with a
+   finger on a moving tractor. */
+#ht-win { position: fixed; top: calc(var(--bar-bottom) + 70px); right: calc(var(--sar) + 81px); width: 380px;
+  max-height: calc(100 * var(--vh) - var(--bar-bottom) - 170px - var(--sab)); overflow-y: auto; z-index: 12;
+  background: var(--panel); color: var(--text); border: 2px solid #3498DB; border-radius: 10px; padding: 10px 12px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
+#ht-win[hidden], #ht-win [hidden] { display: none; }
+#ht-win .ht-top { display: flex; align-items: center; gap: 8px; color: #3498DB; font: 700 14px system-ui, sans-serif; }
+#ht-win .ht-top span { flex: 1; }
+#ht-win.ht-folded #ht-body { display: none; }
+#ht-title { font: 700 15px system-ui, sans-serif; margin: 6px 0 4px; }
+#ht-win .ht-lbl { color: var(--text-muted); font: 700 12px system-ui, sans-serif; margin-top: 8px; text-transform: uppercase; }
+#ht-do, #ht-should { font: 500 14px/1.35 system-ui, sans-serif; white-space: pre-wrap; margin-top: 2px; }
+#ht-should { color: var(--text-2); }
+#ht-marked { font: 600 12px system-ui, sans-serif; margin-top: 6px; color: var(--text-muted); }
+#ht-win .ht-row { display: flex; gap: 6px; margin-top: 8px; }
+#ht-win .ht-btn { flex: 1; min-height: 44px; border: 0; border-radius: 8px; padding: 6px 4px; cursor: pointer;
+  background: rgba(var(--ov),0.10); color: var(--text); font: 700 13px system-ui, sans-serif; }
+#ht-win .ht-btn:disabled { opacity: 0.4; cursor: default; }
+#ht-win .ht-good { background: #2c6e3f; color: #fff; }
+#ht-win .ht-bad { background: #8a2f2f; color: #fff; }
+#ht-win .ht-stop { background: #245a94; color: #fff; }
+#ht-win .ht-btn.ht-on { outline: 3px solid #f1c40f; }
+#ht-note { height: 64px; margin-top: 8px; }
+#ht-plan { margin: 4px 0 0; padding-left: 18px; font: 500 13px/1.35 system-ui, sans-serif; }
+#ht-plan li { margin-top: 2px; }
+#ht-setupnote { margin-top: 8px; font: 600 13px/1.35 system-ui, sans-serif; white-space: pre-wrap; }
+#ht-setupnote.ht-doing { color: var(--text-muted); }
+#ht-setupnote.ht-failed { color: #e06c5a; }
+#ht-unsaved { color: #e06c5a; margin: 6px 0; }
+#ht-stranded { color: #d9a43a; margin: 6px 0; }
+#ht-prepared { font: 600 12px/1.35 system-ui, sans-serif; color: #2c9a52; margin-top: 2px; }
+#ht-seen { margin: 2px 0 0; padding-left: 16px; font: 500 12px/1.35 system-ui, sans-serif; color: var(--text-2); }
+#ht-seen li { margin-top: 1px; overflow-wrap: anywhere; }
+#ht-summary { height: 54px; margin-top: 4px; }
+#ht-win .ht-safe { margin-top: 8px; font: 600 12px system-ui, sans-serif; color: #c9870d; }
+#ht-packinfo { margin-top: 6px; }
+/* A group's header folds its tests (its ▸ / ▾, the name and how many), a finger's height. */
+#ht-win .ht-group { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; margin: 6px 0 4px;
+  padding: 4px 2px; border: 0; background: none; color: var(--text-muted); font: 700 12px system-ui, sans-serif;
+  text-align: left; cursor: pointer; }
+#ht-win .ht-group .ht-tri { width: 14px; color: #3498DB; font-size: 14px; }
+#ht-win .ht-group .ht-gname { flex: 1; }
+#ht-win .ht-group .ht-gcount { font-weight: 600; }
+#ht-syncline { margin-top: 4px; overflow-wrap: anywhere; white-space: pre-line; }
+#ht-syncpath { width: 100%; box-sizing: border-box; margin-top: 6px; text-align: left; font: 500 13px system-ui, sans-serif; }
+#ht-win #ht-see[aria-pressed="true"] { color: #f1c40f; }
+/* See-through (◐): the window's ground and its buttons' at 25 %, so the map shows under it, in the list and during a
+   test; its words whole, with an outline and a halo in the panel's colour so they still read over the map, as the field
+   card's see-through look. A browser without color-mix keeps it solid. */
+#ht-win.ht-see { background: color-mix(in srgb, var(--panel) 25%, transparent); box-shadow: 0 2px 8px rgba(0,0,0,0.25); }
+#ht-win.ht-see :is(.ht-btn, .ht-test, textarea, input) { background: color-mix(in srgb, var(--panel) 25%, transparent);
+  border: 1px solid var(--border); color: var(--text); }
+#ht-win.ht-see .ht-good { background: color-mix(in srgb, #2c6e3f 25%, transparent); border-color: #2c6e3f; }
+#ht-win.ht-see .ht-bad { background: color-mix(in srgb, #8a2f2f 25%, transparent); border-color: #8a2f2f; }
+#ht-win.ht-see .ht-stop { background: color-mix(in srgb, #245a94 25%, transparent); border-color: #245a94; }
+#ht-win.ht-see, #ht-win.ht-see * {
+  text-shadow: -1px -1px 0 var(--panel), 1px -1px 0 var(--panel), -1px 1px 0 var(--panel), 1px 1px 0 var(--panel),
+    0 0 2px var(--panel), 0 0 4px var(--panel); }
+#ht-win .ht-test { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; margin-bottom: 5px;
+  padding: 8px 10px; background: var(--bg-sunken); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+  cursor: pointer; }
+#ht-win .ht-test .ht-n { font: 700 15px ui-monospace, monospace; min-width: 30px; }
+#ht-win .ht-test .ht-t { flex: 1; font: 600 13px system-ui, sans-serif; }
+#ht-win .ht-test .ht-m { display: block; font: 500 12px system-ui, sans-serif; color: var(--text-muted); margin-top: 2px; }
+#ht-win .ht-test .ht-r { font: 700 12px system-ui, sans-serif; white-space: nowrap; }
+/* Show all lines (fork only): the box that names the picked line, under the map-tap hint. */
+#alllines-pop { position: fixed; top: calc(var(--bar-bottom) + 108px); left: calc(50% + var(--map-dx)); transform: translateX(-50%);
+  display: none; z-index: 41; min-width: 240px; padding: 12px 18px; border-radius: 12px; text-align: center;
+  border: 1px solid rgba(255,226,60,0.8); background: rgba(24,30,40,0.96); color: #fff;
+  font: 600 16px system-ui, sans-serif; box-shadow: 0 2px 12px rgba(0,0,0,0.5); }
+#alllines-pop.show { display: block; }
+#al-name { font-size: 20px; font-weight: 700; margin-bottom: 4px; word-break: break-word; }
+#al-hidden { font-size: 13px; color: #b9b9b9; margin-bottom: 4px; }
+#alllines-pop .al-btns { display: flex; gap: 10px; justify-content: center; margin-top: 8px; }
+#alllines-pop button { min-height: 44px; padding: 8px 18px; border-radius: 10px; cursor: pointer; font: 700 15px system-ui, sans-serif;
+  color: #fff; border: 1px solid #7a8794; background: #3a4552; }
+#al-use { background: #2e8b3e !important; border-color: #6ee678 !important; }
+#al-delete { background: #8b2e2e !important; border-color: #e66e6e !important; }
+#rn-alllines.on { box-shadow: 0 0 0 3px rgb(255,226,60); }
+#dlgc-ok.danger { background: #b02a2a !important; border-color: #e66e6e !important; color: #fff !important; }
+#al-use.al-off, #al-delete.al-off { opacity: 0.4; }

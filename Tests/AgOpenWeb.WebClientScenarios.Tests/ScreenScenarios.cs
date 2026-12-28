@@ -38,6 +38,11 @@ public static class ScreenScenarios
             $"The only screen, holding control, {d.Size} CSS px, touch; a job running on the AB line.",
             s => OneScreenAsync(run, s, "S1", d, "en-US"));
 
+        await run.ScenarioAsync(Group, "S3", "Tick boxes the host answers",
+            "The tick boxes whose choice the host keeps (the sim bar's realistic roll, pitch and side draft; Network IO's "
+            + "Steer the tractor for the implement), tapped on and off: does each show the host's choice, from the tap on?",
+            s => HostAnsweredBoxesAsync(run, s));
+
         await run.ScenarioAsync(Group, "S2", "10\" tablet in Portuguese",
             "As S1 with the app in Portuguese (pt-PT): the longest labels on the target screen.",
             async s =>
@@ -46,6 +51,80 @@ public static class ScreenScenarios
                 try { await OneScreenAsync(run, s, "S2", Device.Tablet10, "pt-PT"); }
                 finally { await run.Rig.SendAsync("app.setLanguage", "en"); }
             });
+    }
+
+    /// <summary>S3: a tick box whose choice the host keeps must show that choice, and the one just tapped while the host
+    /// answers. Drawn from the last Status frame on every frame, the sim bar's box went back for a moment after each tap;
+    /// Network IO's steering switch kept the page's own value while it had the focus, so once switched off it stayed
+    /// ticked, and the next tap sent "off" again (T, 11 Dec 2026).</summary>
+    private static async Task HostAnsweredBoxesAsync(Run run, Scenario s)
+    {
+        var d = Device.Tablet10;
+        await using var screen = await run.OpenAsync(d, d.Name);
+        if (!await screen.WaitReadyAsync()) { s.Harness("the page did not connect within 20 s"); return; }
+        if (!await screen.WaitForAsync("iHoldControl", 5000)) { s.Harness("the only screen did not get control within 5 s"); return; }
+        await run.Rig.SetSpeedAsync(0);
+        try
+        {
+            // The sim bar's box.
+            if (!await screen.EvalAsync<bool>("() => !!(statusBar && statusBar.simPanelVisible !== false)"))
+                await screen.SendAsync("sim.togglePanel");
+            if (!await screen.WaitForAsync("statusBar && statusBar.simPanelVisible !== false", 3000)) { s.Harness("the sim bar did not open"); return; }
+            foreach (bool want in new[] { true, false })
+                await BoxFollowsAsync(run, s, screen, "#sim-real", "#sim-real input", want, "the sim bar's realistic box",
+                    () => run.Rig.State.Simulator.IsRealistic == want);
+
+            // Network IO's steering switch, with the implement's GPS on.
+            await screen.SendAsync("config.set|conn.implementGpsEnabled:1");
+            await screen.EvalAsync<object?>("() => { lnCloseAll(); return null; }");
+            if (!(await screen.TapAsync("#ln-network")).Hit) { s.Harness("the Network IO button can't be tapped"); return; }
+            if (!await screen.WaitForAsync("!document.getElementById('nio-impl').hidden", 3000)) { s.Harness("Network IO shows no implement GPS"); return; }
+            var steer = run.Rig.Store.Connections;
+            await screen.EvalAsync<object?>("() => { document.getElementById('nio-impl-steer').scrollIntoView({ block: 'center' }); return null; }");
+            await BoxFollowsAsync(run, s, screen, "#nio-impl-steer", "#nio-impl-steer", true, "Steer the tractor for the implement",
+                () => steer.ImplementSteerEnabled, confirm: "#dlgc-ok");
+            if (steer.ImplementSteerEnabled)
+                await BoxFollowsAsync(run, s, screen, "#nio-impl-steer", "#nio-impl-steer", false, "Steer the tractor for the implement",
+                    () => !steer.ImplementSteerEnabled);
+        }
+        finally
+        {
+            await screen.SendAsync("implementSteer.set|0");
+            await screen.SendAsync("config.set|conn.implementGpsEnabled:0");
+            await screen.SendAsync("sim.realistic|0");
+            await screen.EvalAsync<object?>("() => { lnCloseAll(); return null; }");
+        }
+    }
+
+    /// <summary>Tap the box to <paramref name="want"/> (and the confirmation, if asked) and watch it every 20 ms until the
+    /// host has the choice, then 1 s more: it must show <paramref name="want"/> all along, from the confirmation on.</summary>
+    private static async Task BoxFollowsAsync(Run run, Scenario s, Screen screen, string tap, string box, bool want, string name,
+        Func<bool> hostHas, string? confirm = null)
+    {
+        var hit = await screen.TapAsync(tap);
+        if (!hit.Hit) { s.Problem(Severity.Layout, "BOX-TAP-FAILED", $"{name}: the box can't be tapped ({hit.Why})"); return; }
+        if (confirm != null)
+        {
+            if (!await screen.WaitForAsync($"document.getElementById('{confirm[1..]}').offsetParent !== null", 2000))
+            { s.Problem(Severity.Bug, "BOX-NO-CONFIRM", $"{name}: switching it {(want ? "on" : "off")} asked nothing"); return; }
+            await screen.TapAsync(confirm);
+        }
+        var shown = new List<bool>();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long hostAt = -1;
+        while (clock.ElapsedMilliseconds < 4000 && (hostAt < 0 || clock.ElapsedMilliseconds - hostAt < 1000))
+        {
+            shown.Add(await screen.EvalAsync<bool>("sel => document.querySelector(sel).checked", box));
+            if (hostAt < 0 && await run.Rig.ReadAsync(hostHas)) hostAt = clock.ElapsedMilliseconds;
+            await Task.Delay(20);
+        }
+        string onOff = want ? "on" : "off";
+        if (hostAt < 0) { s.Problem(Severity.Bug, "BOX-NOT-TAKEN", $"{name}: tapped {onOff}, the host did not take it within 4 s"); return; }
+        int wrong = shown.Count(v => v != want);
+        if (wrong > 0)
+            s.Problem(Severity.Bug, "BOX-SHOWS-WRONG", $"{name}: tapped {onOff}, the host took it, and the box showed {(want ? "off" : "on")} "
+                + $"in {wrong} of {shown.Count} looks (every 20 ms){(shown[^1] != want ? ", still at the end" : "")}");
+        else s.Ok($"{name}: tapped {onOff}, the box shows {onOff} from the tap on, and the host has it");
     }
 
     private static async Task OneScreenAsync(Run run, Scenario s, string code, Device d, string locale)

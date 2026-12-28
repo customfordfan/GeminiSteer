@@ -14,6 +14,18 @@ shows the guidance UI on this PC — no separate browser, no installer, no .NET 
 
 It's self-contained — no .NET install needed.
 
+## If double-clicking shows nothing
+
+- **Extract the whole zip first** (right-click the zip → *Extract All…*, into a new empty folder), then
+  run `AgOpenWeb.Desktop.exe` from that folder. Running it from inside the zip window does not work:
+  the program needs the files beside it.
+- **A message about another copy running** means AgOpenWeb is already open (look in the taskbar), or
+  an earlier copy is still running without a window. End `AgOpenWeb.Desktop` in Task Manager and start it again.
+  The same goes if the Windows service from `install-service.cmd` is installed: it holds the program too.
+- If Windows says it protected your PC, choose *More info → Run anyway*. Or right-click the zip →
+  *Properties → Unblock* before extracting.
+- A start failure is written to `%TEMP%\agopenweb-launcher-error.log`.
+
 ## Requirements
 
 - **WebView2 Evergreen Runtime** — the embedded UI renders through WebView2. It's pre-installed
@@ -44,6 +56,13 @@ auto-restarts on crash and (unless `-NoFirewall`) opens inbound TCP 5174 for LAN
 It runs as LocalSystem, so its data lives under
 `C:\Windows\System32\config\systemprofile\Documents\AgOpenWeb`. This is the server/appliance
 mode; for a normal desktop, just double-click the exe (above) instead.
+
+## GPS_Out (NMEA out to another device)
+
+The `GPS_Out` folder holds AgOpenGPS's GPS_Out program, for a display, seed monitor or rate
+controller that reads NMEA on a serial port. In AgOpenWeb, Network IO › tick **Start GPS_Out
+with AgOpenWeb** (or press **Start GPS_Out now**) and leave the path empty: it starts this copy.
+Its own `README.txt` says where it was built from; `LICENSE.txt` is its licence (Apache 2.0).
 
 ## Notes
 

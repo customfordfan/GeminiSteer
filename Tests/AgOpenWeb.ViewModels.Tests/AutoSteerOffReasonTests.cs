@@ -171,6 +171,124 @@ public class AutoSteerOffReasonTests
             "[AutoSteer] steer module stopped steering (switch, button or kickout); AutoSteer stays on (steer switch / button: None)"));
     }
 
+    // The app paused the steering for reversing (Steer in reverse off): PGN 254 status 0. An AiO
+    // with its switch set to Button takes that for the screen's button and stops; the stop is
+    // the app's own, and is said so (an olive grove, 4 Dec 2026: "by the program" in the AiO's log).
+    [Test]
+    public void Module_stop_while_reversing_is_named_as_the_app_s_pause()
+    {
+        var a = ConfigurationStore.Instance.AutoSteer;
+        a.ExternalEnable = 2;
+        a.PressureSensorEnabled = true;
+        a.PressureTripPoint = 65;
+        _vm.State.Connections.IsAutoSteerDataOk = true;
+        _b.AutoSteerService.SensorPercent.Returns(12.0);
+        string? toast = null;
+        _vm.FailureReported += m => toast = m;
+
+        ModuleSteering(false);
+        ModuleSteering(true);
+        Assume.That(_vm.IsAutoSteerEngaged, Is.True);
+        ModuleSteering(true);   // steering, engaged
+        _b.AutoSteerService.RecentSteerPause.Returns(AgOpenWeb.Services.AutoSteer.SteerPause.Reverse);
+        ModuleSteering(false);
+
+        Assert.That(_vm.IsAutoSteerEngaged, Is.False);
+        Assert.That(toast, Is.EqualTo("AutoSteer off: reversing (Steer in reverse is off)"));
+        Assert.That(OffLines(), Is.EqualTo(new[]
+        {
+            "[AutoSteer] Off: reversing (Steer in reverse is off): the app paused the steering and the steer module "
+            + "stopped with it, pressure sensor 12% (trip point 65%)",
+        }));
+    }
+
+    [Test]
+    public void Module_stop_while_reversing_with_switch_type_None_leaves_AutoSteer_on_and_tells_nothing()
+    {
+        _vm.State.Connections.IsAutoSteerDataOk = true;
+        Engage();
+        int toasts = 0;
+        _vm.FailureReported += _ => toasts++;
+
+        ModuleSteering(true);
+        _b.AutoSteerService.RecentSteerPause.Returns(AgOpenWeb.Services.AutoSteer.SteerPause.Reverse);
+        ModuleSteering(false);
+
+        Assert.That(_vm.IsAutoSteerEngaged, Is.True);
+        Assert.That(toasts, Is.Zero, "the module steers again when the app asks: nothing to tell");
+        _b.AudioService.DidNotReceive().Play(AgOpenWeb.Services.Interfaces.SoundEffect.AutoSteerOff);
+        Assert.That(_log.Lines, Does.Contain(
+            "[AutoSteer] reversing (Steer in reverse is off): the app paused the steering and the steer module "
+            + "stopped with it; AutoSteer stays on (steer switch / button: None)"));
+    }
+
+    [Test]
+    public void The_module_answering_an_engage_the_app_took_back_does_not_turn_AutoSteer_on_again()
+    {
+        // Button, a module whose steer bit follows the engage. A guard takes AutoSteer off as it goes
+        // on; the module's "steering" then arrives, and its "stopped" after it. Before, that turned
+        // AutoSteer on again, the guard off again, and so on: 13 s of on and off (a tester's bench).
+        var clock = new AgOpenWeb.Models.Timing.TestClock();
+        AgOpenWeb.Models.Timing.Clock.Set(clock);
+        try
+        {
+            ConfigurationStore.Instance.AutoSteer.ExternalEnable = 2;
+            _vm.State.Connections.IsAutoSteerDataOk = true;
+            ModuleSteering(false);
+            Engage();
+            _vm.ApplyGpsCycleResult(new GpsCycleResult
+            {
+                AutoSteerDisengagedThisCycle = true,
+                DisengageReason = "AutoSteer off: the implement is heading across the hard boundary. Steer by hand.",
+            });
+            clock.AdvanceMs(30);
+            ModuleSteering(true);
+            Assert.That(_vm.IsAutoSteerEngaged, Is.False, "the module's answer is not the operator");
+            clock.AdvanceMs(30);
+            ModuleSteering(false);
+            Assert.That(_vm.IsAutoSteerEngaged, Is.False);
+            Assert.That(OffLines(), Has.Length.EqualTo(1));
+            Assert.That(_log.Lines.Count(l => l.StartsWith("[AutoSteer] On: ")), Is.EqualTo(1));
+
+            // The operator presses the module's button: AutoSteer goes on.
+            clock.AdvanceSeconds(MainViewModel.ModuleAnswerSeconds);
+            ModuleSteering(true);
+            Assert.That(_vm.IsAutoSteerEngaged, Is.True);
+            Assert.That(_log.Lines.Last(l => l.StartsWith("[AutoSteer] On: ")), Is.EqualTo("[AutoSteer] On: steer switch or button on the steer module"));
+        }
+        finally
+        {
+            AgOpenWeb.Models.Timing.Clock.Reset();
+        }
+    }
+
+    [Test]
+    public void The_module_button_pressed_again_right_after_it_stopped_steering_turns_AutoSteer_on()
+    {
+        // Only the app's own stop holds the module's "steering" back: after the module's (its button,
+        // a kickout) the next press is the operator's.
+        var clock = new AgOpenWeb.Models.Timing.TestClock();
+        AgOpenWeb.Models.Timing.Clock.Set(clock);
+        try
+        {
+            ConfigurationStore.Instance.AutoSteer.ExternalEnable = 2;
+            _vm.State.Connections.IsAutoSteerDataOk = true;
+            ModuleSteering(false);
+            ModuleSteering(true);
+            Assume.That(_vm.IsAutoSteerEngaged, Is.True);
+            clock.AdvanceMs(100);
+            ModuleSteering(false);
+            Assume.That(_vm.IsAutoSteerEngaged, Is.False);
+            clock.AdvanceMs(100);
+            ModuleSteering(true);
+            Assert.That(_vm.IsAutoSteerEngaged, Is.True);
+        }
+        finally
+        {
+            AgOpenWeb.Models.Timing.Clock.Reset();
+        }
+    }
+
     private sealed class ListLogger : ILogger<MainViewModel>
     {
         public List<string> Lines { get; } = new();

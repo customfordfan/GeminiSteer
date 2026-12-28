@@ -9,25 +9,19 @@
 // hotkeys/bug-report). Sub-panels are chain panels (replace the menu; Back reopens it).
 document.getElementById('ln-filemenu').addEventListener('pointerdown', e => {
   e.stopPropagation();
-  const anyOpen = ['filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'updates', 'about', 'bugreport'].some(id => document.getElementById(id).classList.contains('open'));
+  const anyOpen = ['filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'about', 'bugreport', 'forkextras', 'updates'].some(id => document.getElementById(id).classList.contains('open'));
   if (anyOpen) lnCloseAll(); else lnOpen('filemenu', 'ln-filemenu');
 });
 for (const b of document.querySelectorAll('.fm-back'))
   b.addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('filemenu', 'ln-filemenu'); });
 document.getElementById('fm-language').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('language', 'ln-filemenu', renderLanguage); });
-document.getElementById('fm-reset').addEventListener('pointerdown', e => { e.stopPropagation(); showConfirm(tr('Reset All Settings'), tr('Reset all settings to their defaults? This cannot be undone.'), () => transport.send('app.resetSettings')); });
-document.getElementById('fm-appsettings').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('appsettings', 'ln-filemenu', renderAppSettings); });
+document.getElementById('fm-reset').addEventListener('pointerdown', e => { e.stopPropagation(); showConfirm(tr('Reset All Settings'), tr('Reset all settings to their defaults? They are kept as a restore point first: File › Restore Settings puts them back.'), () => transport.send('app.resetSettings')); });
+document.getElementById('fm-appsettings').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('appsettings', 'ln-filemenu', renderAppSettings); renderStartWithTablet(); });
 document.getElementById('fm-viewsettings').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('viewsettings', 'ln-filemenu', renderViewSettings); });
 document.getElementById('fm-logviewer').addEventListener('pointerdown', e => { e.stopPropagation(); logViewerParent = 'filemenu'; lnOpen('logviewer', 'ln-filemenu', renderLogViewer); });
 document.getElementById('fm-hotkeys').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('hotkeys', 'ln-filemenu', renderHotkeys); });
 document.getElementById('fm-simulator').addEventListener('pointerdown', e => { e.stopPropagation(); transport.send('sim.togglePanel'); lnCloseAll(); });
 document.getElementById('fm-help').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('help', 'ln-filemenu'); });
-document.getElementById('fm-updates').addEventListener('pointerdown', e => { e.stopPropagation(); updatesParent = 'filemenu'; lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
-document.getElementById('help-updates').addEventListener('pointerdown', e => { e.stopPropagation(); updatesParent = 'help'; lnOpen('updates', 'ln-filemenu', renderUpdatesPanel); });
-document.getElementById('upd-back').addEventListener('pointerdown', e => {
-  e.stopPropagation();
-  lnOpen(updatesParent === 'help' ? 'help' : 'filemenu', 'ln-filemenu');
-});
 document.getElementById('fm-about').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('about', 'ln-filemenu', renderAbout); });
 document.getElementById('fm-bugreport').addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('bugreport', 'ln-filemenu', renderBugReport); });
 
@@ -51,6 +45,40 @@ for (const b of document.querySelectorAll('#appsettings .ln-segbtn[data-units]')
   b.addEventListener('pointerdown', e => { e.stopPropagation(); transport.send('config.set|units:' + b.dataset.units); });
 for (const b of document.querySelectorAll('#appsettings .as-tgl'))
   b.addEventListener('pointerdown', e => { e.stopPropagation(); cfgSend(b.dataset.key, b.classList.contains('active') ? '0' : '1'); });
+
+// Start with the Tablet (fork only): the Android app opens by itself when the tablet is switched on (window.agstart,
+// WebStartBridge; none in a browser or on another system, where the setting stays hidden). From Android 10 that needs
+// "Display over other apps", which the operator allows in Android's settings: switched on without it, the app opens that
+// page, and the line under the button says what is missing until it is given. Read when App Settings opens and when the
+// app is on the screen again, not in renderAppSettings, which runs on every frame while the panel is open: each read
+// asks Android.
+const agStart = window.agstart && typeof window.agstart.setOn === 'function' ? window.agstart : null;
+function renderStartWithTablet() {
+  if (!agStart) return;
+  const on = agStart.isOn(), allowed = agStart.allowed();
+  document.getElementById('as-start').hidden = false;
+  document.getElementById('as-start-btn').classList.toggle('active', on);
+  document.getElementById('as-start-allow').hidden = !on || allowed;
+  const hint = document.getElementById('as-start-hint');
+  hint.classList.toggle('warn', on && !allowed);
+  hint.textContent = !on ? tr('AgOpenWeb opens by itself when this tablet is switched on. AutoSteer is always off at the start.')
+    : allowed ? tr('AgOpenWeb opens when this tablet is switched on. With a PIN or a pattern on the tablet, it opens once the tablet is unlocked.')
+    : tr('Not working yet: in Android, allow AgOpenWeb (fork) to display over other apps. Greyed out there? Android Settings › Apps › AgOpenWeb (fork) › ⋮ › Allow restricted settings, then try again.');
+}
+if (agStart) {
+  document.getElementById('as-start-btn').addEventListener('pointerdown', e => {
+    e.stopPropagation();
+    const on = !agStart.isOn();
+    agStart.setOn(on);
+    renderStartWithTablet();
+    if (on && !agStart.allowed()) agStart.askToAllow();
+  });
+  document.getElementById('as-start-allow').addEventListener('pointerdown', e => { e.stopPropagation(); agStart.askToAllow(); });
+  // Back from Android's settings, the line says whether it was allowed.
+  for (const type of ['focus', 'visibilitychange'])
+    (type === 'focus' ? window : document).addEventListener(type, renderStartWithTablet);
+  renderStartWithTablet();
+}
 
 // Language picker
 function renderLanguage() {
@@ -141,6 +169,13 @@ document.getElementById('hk-reset').addEventListener('pointerdown', e => { e.sto
 // Help — external links open in a new tab.
 // External links. Inside the desktop launcher (Photino) window.open can't leave the web view,
 // so the page asks its host to open the system browser over Photino's message channel.
+// App Settings › Export Elevation: the open field's ground points as a table for a spreadsheet.
+document.getElementById('as-elevcsv').addEventListener('click', async () => {
+  let there = false;
+  try { there = (await fetch('/elevation.csv')).ok; } catch { /* told below */ }
+  if (there) openExternal(location.origin + '/elevation.csv');
+  else showToast(tr('No elevation logged in an open field yet'));
+});
 function openExternal(url) {
   if (window.external && typeof window.external.sendMessage === 'function') window.external.sendMessage('open|' + url);
   else window.open(url, '_blank');
@@ -149,281 +184,21 @@ for (const b of document.querySelectorAll('#help .help-link'))
   b.addEventListener('pointerdown', e => { e.stopPropagation(); openExternal(b.dataset.url); });
 
 // About
+// Fork only: the fork's line opens Renato's version on GitHub, as Help's links open theirs: on the
+// press, and on a click with no pointer (Enter on the focused link, a screen reader), which has no
+// pointerdown (Sourcery on fork #659; Space is the simulator's Stop key on every screen, map-input.js).
+// A tap's own click (detail 1 or more) opens nothing more.
+const abForkLink = document.getElementById('ab-forklink');
+abForkLink.addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  openExternal(abForkLink.dataset.url);
+});
+abForkLink.addEventListener('click', e => {
+  if (e.detail === 0) openExternal(abForkLink.dataset.url);
+});
 function renderAbout() {
   document.getElementById('ab-version').textContent = appInfo ? tr('Version {version}', { version: appInfo.version }) : '';
   document.getElementById('ab-git').textContent = appInfo ? appInfo.gitHash : '';
-}
-
-// Check for Updates (GeminiSteer / claudesteer — version/build selection, stable or beta).
-const UPD_SOURCES = [
-  { id: 'geministeer', name: 'GeminiSteer' },
-  { id: 'claudesteer', name: 'ClaudeSteer' },
-];
-let updatesParent = 'filemenu';
-let updSource = 'both';
-let updBusy = false;
-let updChecking = false;
-let updPollTimer = null;
-let updLastResult = null;
-
-function updFmtSize(bytes) {
-  if (!bytes || bytes <= 0) return '';
-  return bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(bytes / 1024)) + ' KB';
-}
-
-function updFmtDate(iso) {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
-}
-
-function updFmtCurrent(data) {
-  const ver = (data && data.currentVersion) || (appInfo && appInfo.version) || '—';
-  const build = (data && data.currentBuild) || (appInfo && appInfo.gitHash ? appInfo.gitHash.slice(0, 8) : '');
-  const plat = (data && data.platform) || '';
-  let text = tr('Installed: {version}', { version: ver });
-  if (build) text += ' · ' + tr('build {build}', { build });
-  if (plat) text += ' (' + plat + ')';
-  return text;
-}
-
-function renderUpdatesPanel() {
-  document.getElementById('upd-current').textContent = updFmtCurrent(updLastResult);
-  for (const b of document.querySelectorAll('#upd-sources .ln-segbtn'))
-    b.classList.toggle('active', b.dataset.source === updSource);
-  pollUpdateStatus();
-  if (!updLastResult && !updBusy && !updChecking) checkForUpdates();
-  else if (updLastResult) renderUpdateResults(updLastResult);
-}
-
-for (const b of document.querySelectorAll('#upd-sources .ln-segbtn')) {
-  b.addEventListener('pointerdown', e => {
-    e.stopPropagation();
-    if (updChecking) return;
-    updSource = b.dataset.source;
-    for (const x of document.querySelectorAll('#upd-sources .ln-segbtn'))
-      x.classList.toggle('active', x === b);
-    checkForUpdates();
-  });
-}
-
-document.getElementById('upd-check').addEventListener('pointerdown', e => {
-  e.stopPropagation();
-  if (!updChecking && !updBusy) checkForUpdates();
-});
-
-async function checkForUpdates() {
-  if (updChecking) return;
-  updChecking = true;
-  const btn = document.getElementById('upd-check');
-  const list = document.getElementById('upd-list');
-  const errBox = document.getElementById('upd-errors');
-  btn.disabled = true;
-  btn.textContent = tr('Checking…');
-  errBox.style.display = 'none';
-  errBox.textContent = '';
-  list.innerHTML = '';
-  const hint = document.createElement('div');
-  hint.className = 'sa-hint';
-  hint.textContent = tr('Checking available versions…');
-  list.appendChild(hint);
-
-  try {
-    const res = await fetch('/updates/check/' + encodeURIComponent(updSource), { cache: 'no-store' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    updLastResult = data;
-    document.getElementById('upd-current').textContent = updFmtCurrent(data);
-    renderUpdateResults(data);
-  } catch (err) {
-    updLastResult = null;
-    list.innerHTML = '';
-    errBox.style.display = '';
-    errBox.textContent = tr('Could not check for updates: {error}', { error: err.message || String(err) });
-  } finally {
-    updChecking = false;
-    btn.disabled = updBusy;
-    btn.textContent = tr('Check for Updates');
-  }
-}
-
-function renderUpdateResults(data) {
-  const list = document.getElementById('upd-list');
-  const errBox = document.getElementById('upd-errors');
-  list.innerHTML = '';
-
-  if (data.errors && data.errors.length) {
-    errBox.style.display = '';
-    errBox.textContent = data.errors.join(' · ');
-  } else {
-    errBox.style.display = 'none';
-    errBox.textContent = '';
-  }
-
-  const releases = data.releases || [];
-  const visibleSources = updSource === 'both'
-    ? UPD_SOURCES
-    : UPD_SOURCES.filter(s => s.id === updSource);
-
-  for (const src of visibleSources) {
-    const card = document.createElement('div');
-    card.className = 'upd-source-card';
-
-    const title = document.createElement('div');
-    title.className = 'upd-source-title';
-    title.textContent = src.name;
-    card.appendChild(title);
-
-    for (const channel of ['stable', 'beta']) {
-      const r = releases.find(x => x.sourceId === src.id && x.channel === channel) || null;
-      const row = document.createElement('div');
-      row.className = 'upd-channel-row';
-
-      const info = document.createElement('div');
-      info.className = 'upd-channel-info';
-
-      const hdr = document.createElement('div');
-      hdr.className = 'upd-card-hdr';
-
-      const chBadge = document.createElement('span');
-      chBadge.className = 'upd-badge ' + channel;
-      chBadge.textContent = channel === 'beta' ? tr('Beta') : tr('Stable');
-      hdr.appendChild(chBadge);
-
-      if (r) {
-        const tag = document.createElement('span');
-        tag.className = 'upd-tag';
-        tag.textContent = r.name && r.name !== r.tagName
-          ? r.name + ' (' + r.tagName + ')'
-          : r.tagName;
-        hdr.appendChild(tag);
-        info.appendChild(hdr);
-
-        const parts = [];
-        if (r.build) parts.push(tr('build {build}', { build: r.build }));
-        const dt = updFmtDate(r.publishedAt);
-        if (dt) parts.push(dt);
-        if (r.assetSize) parts.push(updFmtSize(r.assetSize));
-        if (!r.downloadUrl) parts.push(tr('No matching bundle for {platform}', { platform: data.platform }));
-
-        if (parts.length) {
-          const meta = document.createElement('div');
-          meta.className = 'upd-meta';
-          meta.textContent = parts.join(' · ');
-          info.appendChild(meta);
-        }
-
-        const btn = document.createElement('button');
-        btn.className = 'cfg-act upd-channel-btn';
-        btn.disabled = !r.downloadUrl || updBusy;
-        btn.textContent = data.canAutoApply
-          ? (channel === 'beta' ? tr('Install Beta') : tr('Install Stable'))
-          : tr('Download');
-        btn.addEventListener('pointerdown', e => {
-          e.stopPropagation();
-          if (btn.disabled || updBusy) return;
-          const chLabel = channel === 'beta' ? tr('Beta') : tr('Stable');
-          const msg = data.canAutoApply
-            ? tr('Download and install {source} {ch} ({tag})? The app will restart automatically.', { source: src.name, ch: chLabel, tag: r.tagName })
-            : tr('Download {source} {ch} ({tag})?', { source: src.name, ch: chLabel, tag: r.tagName });
-          showConfirm(tr('Install Update'), msg, () => startAppUpdate(r));
-        });
-        row.append(info, btn);
-      } else {
-        const unavail = document.createElement('span');
-        unavail.className = 'upd-unavail';
-        unavail.textContent = tr('Not available');
-        hdr.appendChild(unavail);
-        info.appendChild(hdr);
-        row.appendChild(info);
-      }
-
-      card.appendChild(row);
-    }
-
-    list.appendChild(card);
-  }
-}
-
-async function startAppUpdate(release) {
-  if (updBusy) return;
-  const prog = document.getElementById('upd-progress');
-  const txt = document.getElementById('upd-prog-text');
-  const fill = document.getElementById('upd-prog-fill');
-  prog.style.display = '';
-  fill.style.width = '2%';
-  txt.textContent = tr('Starting update…');
-  updBusy = true;
-  document.getElementById('upd-check').disabled = true;
-  if (updLastResult) renderUpdateResults(updLastResult);
-
-  try {
-    const q = new URLSearchParams({ client: myClientId || '' });
-    const res = await fetch('/updates/apply?' + q, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sourceId: release.sourceId,
-        channel: release.channel,
-        tagName: release.tagName,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.started) {
-      updBusy = false;
-      document.getElementById('upd-check').disabled = updChecking;
-      txt.textContent = tr('Update could not start: {error}', { error: body.error || ('HTTP ' + res.status) });
-      if (updLastResult) renderUpdateResults(updLastResult);
-      return;
-    }
-    startUpdatePolling();
-  } catch (err) {
-    updBusy = false;
-    document.getElementById('upd-check').disabled = updChecking;
-    txt.textContent = tr('Update could not start: {error}', { error: err.message || String(err) });
-    if (updLastResult) renderUpdateResults(updLastResult);
-  }
-}
-
-function startUpdatePolling() {
-  if (updPollTimer) clearInterval(updPollTimer);
-  updPollTimer = setInterval(pollUpdateStatus, 500);
-  pollUpdateStatus();
-}
-
-async function pollUpdateStatus() {
-  try {
-    const res = await fetch('/updates/status', { cache: 'no-store' });
-    if (!res.ok) return;
-    const st = await res.json();
-    const prog = document.getElementById('upd-progress');
-    const txt = document.getElementById('upd-prog-text');
-    const fill = document.getElementById('upd-prog-fill');
-    if (st.state === 'idle') {
-      const wasBusy = updBusy;
-      updBusy = false;
-      document.getElementById('upd-check').disabled = updChecking;
-      if (updPollTimer) { clearInterval(updPollTimer); updPollTimer = null; }
-      if (wasBusy && updLastResult) renderUpdateResults(updLastResult);
-      return;
-    }
-    prog.style.display = '';
-    fill.style.width = (st.percent != null ? st.percent : (st.state === 'checking' ? 5 : 100)) + '%';
-    txt.textContent = st.error ? tr('Update failed: {error}', { error: st.error }) : (st.message || st.state);
-    const nowBusy = ['checking', 'downloading', 'extracting', 'applying'].includes(st.state);
-    const changed = nowBusy !== updBusy;
-    updBusy = nowBusy;
-    document.getElementById('upd-check').disabled = updChecking || updBusy;
-    if (!updBusy && updPollTimer) {
-      clearInterval(updPollTimer);
-      updPollTimer = null;
-    }
-    if (changed && updLastResult) {
-      renderUpdateResults(updLastResult);
-    }
-  } catch (_) {
-    // Expected once the host restarts to apply the update.
-  }
 }
 
 // Bug Report
@@ -450,14 +225,26 @@ function renderBugReport() {
     : '';
   brIssueUrl = issueUrl || null;
   document.getElementById('br-openissue').style.display = brIssueUrl ? '' : 'none';
+  brSendKind = kind;
   brSendBusy = ['sending', 'queued', 'sent', 'accepted'].includes(kind);
   if (brFile !== brFilesFor) { brFiles = []; brFilesFor = brFile; renderBrFiles(); }
   document.getElementById('br-attach').disabled = brSendBusy || brAttaching;
+  document.getElementById('br-screenshot').disabled = brSendBusy || brAttaching;
   brUpdateSend();
 }
 // Screenshots and files: each one is posted to the host as it is picked and goes into the
 // dump under attachments/ (BugReportAttachments). Only the screen holding control may add.
 let brFiles = [], brFilesFor = null, brAttaching = false;
+// One change to the report's zip at a time: while a file, a screenshot or the notes go in, Attach,
+// Take Screenshot and Send wait (sent then, the report went without what was being added; fork only,
+// Sourcery on the review copy of official #824). A file taken out goes through the same gate, and the
+// list's ✕ wait with them (brDetach; Sourcery on fork #643).
+function brSetAttaching(on) {
+  brAttaching = on;
+  for (const id of ['br-attach', 'br-screenshot']) document.getElementById(id).disabled = on || brSendBusy;
+  renderBrFiles();
+  brUpdateSend();
+}
 const brSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 function renderBrFiles() {
   const box = document.getElementById('br-files'); box.innerHTML = '';
@@ -466,14 +253,22 @@ function renderBrFiles() {
     const nm = document.createElement('span'); nm.className = 'br-fname'; nm.textContent = f.name; nm.translate = false;
     const sz = document.createElement('span'); sz.className = 'br-fsize'; sz.textContent = brSize(f.size);
     const x = document.createElement('button'); x.className = 'ln-x'; x.textContent = '✕'; x.title = tr('Remove');
-    x.disabled = brSendBusy;
-    x.addEventListener('pointerdown', e => { e.stopPropagation(); brChangeFiles('detach', f.name, new Uint8Array(0)); });
+    x.disabled = brSendBusy || brAttaching;
+    x.addEventListener('pointerdown', e => { e.stopPropagation(); brDetach(f.name); });
     row.append(nm, sz, x); box.appendChild(row);
   }
 }
-async function brChangeFiles(op, name, body) {
+// A file taken out of the report: one change to the zip at a time, as a file going in.
+async function brDetach(name) {
+  if (!brFile || brSendBusy || brAttaching) return;
+  brSetAttaching(true);
+  try { await brChangeFiles('detach', name, new Uint8Array(0)); }
+  finally { brSetAttaching(false); }
+}
+// zip: the report the file is for, read before any wait (a report created meanwhile is another one).
+async function brChangeFiles(op, name, body, zip = brFile) {
   const st = document.getElementById('br-attachstatus');
-  const q = new URLSearchParams({ zip: brFile, name, client: myClientId || '' });
+  const q = new URLSearchParams({ zip, name, client: myClientId || '' });
   let res, reply = null;
   try {
     res = await fetch('/bugreports/' + op + '?' + q, { method: 'POST', body });
@@ -485,12 +280,14 @@ async function brChangeFiles(op, name, body) {
   const why = {
     TooLarge: tr('{name} is too large (20 MB at most)', { name }),
     TotalTooLarge: tr('Attachments are limited to 25 MB in all'),
+    ReportTooLarge: tr('{name} would make the report larger than the 50 MB the report service takes', { name }),
     TooMany: tr('At most 10 attachments'),
     Empty: tr('{name} is empty', { name }),
     Busy: tr('The report is being sent; try again in a moment'),
   }[reply.refusal];
-  if (reply.refusal !== 'Busy') { brFiles = reply.files; renderBrFiles(); }
-  st.textContent = why || tr('Like the rest of the report, attachments go only to the maintainers.');
+  // Added to the report it was for; a report created meanwhile keeps its own list.
+  if (zip === brFile && reply.refusal !== 'Busy') { brFiles = reply.files; renderBrFiles(); }
+  st.textContent = why || brAttachHint();
   return !why;
 }
 document.getElementById('br-attach').addEventListener('click', e => {
@@ -499,27 +296,69 @@ document.getElementById('br-attach').addEventListener('click', e => {
 });
 document.getElementById('br-file').addEventListener('change', async e => {
   const picked = [...e.target.files]; e.target.value = '';
-  if (!picked.length || !brFile) return;
-  brAttaching = true; document.getElementById('br-attach').disabled = true;
+  if (!picked.length || !brFile || brAttaching) return;
+  const zip = brFile;
+  brSetAttaching(true);
   for (const f of picked) {
     document.getElementById('br-attachstatus').textContent = tr('Adding {name}…', { name: f.name });
     if (f.size > 20 * 1048576) { document.getElementById('br-attachstatus').textContent = tr('{name} is too large (20 MB at most)', { name: f.name }); break; }
-    if (!await brChangeFiles('attach', f.name, f)) break;
+    if (!await brChangeFiles('attach', f.name, f, zip)) break;
   }
-  brAttaching = false; document.getElementById('br-attach').disabled = brSendBusy;
+  brSetAttaching(false);
 });
-let brIssueUrl = null, brSendBusy = false;
-// Send needs what the bug report service checks too (Tools/bugreport-worker reports.js):
-// a title and description long enough to act on, and a GitHub username or an email to reply
-// to. Create needs nothing: it captures the moment.
-const BR_MIN_TITLE = 15, BR_MIN_DESC = 40;
+// Take Screenshot: the AgOpenWeb screen as it is now, without this panel, added like a picked
+// file (screen-HHMMSS.jpg). html-to-image (vendor/) draws the page; the map's WebGL canvas can't
+// be read that way, so the map is drawn first from its own picture (mapPictureCanvas, frame.js)
+// and the page, with a see-through background, over it. With the card drawer full over the map
+// the map is not drawn, and the page alone is taken: also when the drawer goes full while the map's
+// picture is waited for (frame.js then answers at once; Sourcery on fork #643). At the map's own
+// pixel ratio (dpr, at most 2): a 3x screen's whole page at its own ratio was canvases of 9 times its size.
+async function brScreenshot() {
+  let map = null;
+  if (!CardPane.coversMap) {
+    try { map = await mapPictureCanvas(); }
+    catch (e) { if (!CardPane.coversMap) throw e; }
+  }
+  const rc = ckcv.getBoundingClientRect();
+  const panel = document.getElementById('bugreport');
+  const page = await htmlToImage.toCanvas(document.body, {
+    pixelRatio: dpr, width: innerWidth, height: innerHeight, skipFonts: true,
+    style: { background: 'transparent' },
+    filter: n => !(n === ckcv || n === panel || n.tagName === 'SCRIPT' || n.tagName === 'IFRAME'
+      || (n.nodeType === 1 && n.tagName !== 'IMG' && getComputedStyle(n).display === 'none')),
+  });
+  const out = document.createElement('canvas'); out.width = page.width; out.height = page.height;
+  const g = out.getContext('2d');
+  g.fillStyle = getComputedStyle(document.body).backgroundColor;
+  g.fillRect(0, 0, out.width, out.height);
+  if (map) g.drawImage(map, rc.left * dpr, rc.top * dpr, rc.width * dpr, rc.height * dpr);
+  g.drawImage(page, 0, 0);
+  return new Promise((ok, fail) => out.toBlob(b => b ? ok(b) : fail(new Error('no picture')), 'image/jpeg', 0.9));
+}
+document.getElementById('br-screenshot').addEventListener('click', async e => {
+  e.stopPropagation();
+  if (!brFile || brSendBusy || brAttaching) return;
+  const zip = brFile; // the report the screenshot is for, whatever is created while it is taken
+  brSetAttaching(true);
+  const st = document.getElementById('br-attachstatus');
+  st.textContent = tr('Taking a screenshot…');
+  try {
+    const jpeg = await brScreenshot();
+    const d = new Date(), two = n => String(n).padStart(2, '0');
+    const name = 'screen-' + two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds()) + '.jpg';
+    st.textContent = tr('Adding {name}…', { name });
+    await brChangeFiles('attach', name, jpeg, zip);
+  } catch (_) { st.textContent = tr('Could not take a screenshot'); }
+  brSetAttaching(false);
+});
+let brIssueUrl = null, brSendBusy = false, brSendKind = '';
+// Send needs what the bug report service checks too: a GitHub username or an email to reply to.
+// Create needs nothing: it captures the moment. Fork only: the report goes to Renato's version's
+// own service (Tools/bugreport-worker src/fork-reports.js), which needs no title or description (a
+// report from a tractor often has no time for words), not the official one, whose 15 and 40
+// characters of title and description are not asked for here.
 const brOne = id => document.getElementById(id).value.replace(/\t/g, ' ').trim();
-const brChars = s => [...s].length;
 function brMissing() {
-  const t = BR_MIN_TITLE - brChars(brOne('br-title'));
-  if (t > 0) return tr('Title: {n} more characters', { n: t });
-  const d = BR_MIN_DESC - brChars(document.getElementById('br-desc').value.trim());
-  if (d > 0) return tr('Description: {n} more characters', { n: d });
   const gh = brOne('br-ghuser').replace(/^@/, ''), em = brOne('br-email');
   if (gh && !/^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/.test(gh)) return tr('Not a GitHub username');
   if (em && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) return tr('Not an email address');
@@ -529,7 +368,7 @@ function brMissing() {
 function brUpdateSend() {
   const need = brMissing();
   document.getElementById('br-need').textContent = brSendBusy ? '' : need;
-  document.getElementById('br-send').disabled = brSendBusy || !!need;
+  document.getElementById('br-send').disabled = brSendBusy || brAttaching || !!need;
 }
 for (const id of ['br-title', 'br-desc', 'br-ghuser', 'br-email'])
   document.getElementById(id).addEventListener('input', brUpdateSend);
@@ -537,14 +376,20 @@ try {
   document.getElementById('br-ghuser').value = localStorage.getItem('agopenweb.bugReportGitHub') || '';
   document.getElementById('br-email').value = localStorage.getItem('agopenweb.bugReportEmail') || '';
 } catch (_) { }
-document.getElementById('br-send').addEventListener('pointerdown', e => {
-  e.stopPropagation();
-  if (!brFile || brMissing()) return;
+// Fork only: always to Renato's version's own service (app.bugReport.sendFork), whatever Fork Extras says.
+// The official maintainers' service takes only builds of the official repository's own commits (its
+// BUILD_BRANCHES, an answer of 403 for any other: Chris, 17 Dec 2026), so this version's reports never go there.
+function brSend() {
+  if (!brFile || brAttaching || brMissing()) return;
   const gh = brOne('br-ghuser').replace(/^@/, ''), em = brOne('br-email');
   try { localStorage.setItem('agopenweb.bugReportGitHub', gh); localStorage.setItem('agopenweb.bugReportEmail', em); } catch (_) { }
   document.getElementById('br-sendstatus').textContent = tr('Sending…');
   document.getElementById('br-send').disabled = true;
-  transport.send('app.bugReport.send|' + [brFile, gh, em, brOne('br-title'), document.getElementById('br-desc').value].join('\t'));
+  transport.send('app.bugReport.sendFork|' + [brFile, gh, em, brOne('br-title'), document.getElementById('br-desc').value].join('\t'));
+}
+document.getElementById('br-send').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  brSend();
 });
 document.getElementById('br-docs').addEventListener('pointerdown', e => {
   e.stopPropagation();
@@ -558,11 +403,55 @@ document.getElementById('br-download').addEventListener('pointerdown', e => {
   e.stopPropagation();
   if (brFile) openExternal(location.origin + '/bugreports/' + encodeURIComponent(brFile));
 });
+// Who the report goes to (fork only). This build is Renato's version, with changes the official one does not
+// have: Send Report goes to his version's own service (app.bugReport.sendFork, brSend: an issue on
+// renatorgr/AgOpenWeb, the dump in a private repository). The official maintainers' service refuses this version's
+// reports, so the panel no longer asks (it offered them until 17 Dec 2026; a choice kept in a browser's localStorage,
+// agopenweb.bugReportTo, is not read). A report that can't be sent (a build of one's own, which the service refuses)
+// is saved to the device, the title and description typed now written into it (/bugreports/notes, BugReportNotes).
+function brAttachHint() { return tr('Attachments go into the zip with the rest of the report.'); }
+// What was last written into the report's notes. Pressed again with nothing changed, Save opens
+// the download in the press itself: after waiting for the host, a browser outside the app may
+// refuse to open it, and "press again" then always works.
+let brNotesWritten = null;
+document.getElementById('br-forksave').addEventListener('pointerdown', async e => {
+  e.stopPropagation();
+  if (!brFile) return;
+  const file = brFile, st = document.getElementById('br-forkstatus');
+  // One change to the zip at a time: an attachment being added, or this report on its way
+  // (read from the disk as it goes), is let finish first.
+  if (brAttaching) { st.textContent = tr('An attachment is being added: press again in a moment.'); return; }
+  if (brSendKind === 'sending' || brSendKind === 'queued') {
+    st.textContent = tr('This report is being sent. Wait until it is sent, or create a new report.');
+    return;
+  }
+  const title = brOne('br-title'), desc = document.getElementById('br-desc').value.trim();
+  const notes = [file, title, desc].join('\n');
+  let written = true;
+  if ((title || desc) && notes !== brNotesWritten) {
+    brSetAttaching(true);
+    try {
+      const q = new URLSearchParams({ zip: file, title, client: myClientId || '' });
+      const res = await fetch('/bugreports/notes?' + q, { method: 'POST', body: desc });
+      written = res.ok && (await res.json()).written === true;
+    } catch (_) { written = false; }
+    brSetAttaching(false);
+    if (written) brNotesWritten = notes;
+  }
+  openExternal(location.origin + '/bugreports/' + encodeURIComponent(file));
+  st.textContent = (written ? '' : tr('The title and description could not be put in the zip.') + ' ')
+    + tr('The zip opens in the browser to be saved on this device (it may ask where to save it). If nothing opened, press Save the Report again.');
+});
 document.getElementById('br-submit').addEventListener('pointerdown', e => {
   e.stopPropagation();
   // No title needed: the point is to capture the moment. The host names it "untitled".
-  const t = document.getElementById('br-title').value.trim();
+  // The background image stays out unless ticked: it can be 10 MB or more and is rarely the bug.
+  const desc = document.getElementById('br-desc').value.replace(/\t/g, ' ');
+  // Fork Extras › Bug report off: the image always in, as official.
+  const bg = !extraOn(FX.BUG_REPORT) || document.getElementById('br-bgimage').checked ? '1' : '0';
   document.getElementById('br-status').textContent = tr('Creating bug report…');
   sendClientDiag(); // this browser's GPU and frame rate as they are now, into the dump
-  transport.send('app.bugReport|' + t + '\t' + document.getElementById('br-desc').value);
+  // Fork only: every report is for Renato and takes the whole day's logs not sent yet (Fork Extras › Whole day's logs).
+  const dayLogs = extraOn(FX.DAY_LOGS) ? '1' : '0';
+  transport.send('app.bugReport|' + brOne('br-title') + '\t' + desc + '\t' + bg + '\t' + dayLogs);
 });

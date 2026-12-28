@@ -36,6 +36,94 @@ public class VehicleConfig : SettingsObject
         }
     }
 
+    /// <summary>White: the vehicle's picture on the map as it is drawn.</summary>
+    public const uint DefaultColor = 0xFFFFFF;
+    private uint _color = DefaultColor;
+    /// <summary>
+    /// The vehicle's colour on the map (0xRRGGBB), saved with the vehicle profile: the body picture is
+    /// drawn multiplied by it, as AgOpenGPS draws its body texture in setDisplay_colorVehicle (white,
+    /// the default, leaves the picture as it is). Drawing only.
+    /// </summary>
+    public uint Color
+    {
+        get => _color;
+        set => Set(ref _color, value);
+    }
+
+    private int _dualWheels;
+    /// <summary>
+    /// Dual wheels on the map (Vehicle > Wheels), saved with the vehicle profile: 0 single, 1 dual on the drive
+    /// axle (a tractor's rear, a combine's front, both halves of an articulated tractor), 2 dual on both axles of a
+    /// tractor (on a combine or an articulated tractor the same as 1). Drawing only:
+    /// nothing in guidance or the tool's position reads it (fork only).
+    /// </summary>
+    public int DualWheels
+    {
+        get => _dualWheels;
+        set => Set(ref _dualWheels, value);
+    }
+
+    private string _frontTyre = "", _rearTyre = "";
+    /// <summary>
+    /// The vehicle's front tyres as written on them (Vehicle > Wheels, "440/65R28"; a combine's drive wheels, an
+    /// articulated tractor's front half), saved with the vehicle profile: the map draws them that wide and tall. "" (the default) draws the picture's own. Anything that is not a
+    /// tyre size (<see cref="TyreSize.Normalise"/>) is "". Drawing only (fork only).
+    /// </summary>
+    public string FrontTyre
+    {
+        get => _frontTyre;
+        set => SetProperty(ref _frontTyre, TyreSize.Normalise(value) ?? "");
+    }
+
+    /// <summary>The vehicle's rear tyres as written on them ("540/65R38"; a combine's steering wheels), as <see cref="FrontTyre"/>.</summary>
+    public string RearTyre
+    {
+        get => _rearTyre;
+        set => SetProperty(ref _rearTyre, TyreSize.Normalise(value) ?? "");
+    }
+
+    private string _importedPicture = "";
+    /// <summary>
+    /// The machine picture a user drew and imported that the map draws for this vehicle in place of the app's own
+    /// (Vehicle › Imported drawing; the pack's id, <c>MachinePictureService</c>), saved with the vehicle profile. "" (the
+    /// default) draws the app's own picture; anything that is not a pack's id is "". Drawing only (fork only).
+    /// </summary>
+    public string ImportedPicture
+    {
+        get => _importedPicture;
+        set => SetProperty(ref _importedPicture, MachinePictures.MachinePictureInfo.IsPackId(value) ? value : "");
+    }
+
+    private double _cabWidth, _cabLength, _cabBack;
+    /// <summary>
+    /// A tractor's cab roof, outside edge to outside edge across (Vehicle > Cab roof, metres), saved with the vehicle
+    /// profile: with <see cref="CabLength"/> also over 0 the map draws the roof that size, its back edge
+    /// <see cref="CabBack"/> ahead of the rear axle. 0 (the default) draws the picture's own roof, which is 72 % of the
+    /// track. Drawing only (fork only).
+    /// </summary>
+    public double CabWidth
+    {
+        get => _cabWidth;
+        set => Set(ref _cabWidth, value);
+    }
+
+    /// <summary>The cab roof's length, front edge to back edge (metres); 0 the picture's own. See <see cref="CabWidth"/>.</summary>
+    public double CabLength
+    {
+        get => _cabLength;
+        set => Set(ref _cabLength, value);
+    }
+
+    /// <summary>The cab roof's back edge from the rear axle (metres, + ahead). See <see cref="CabWidth"/>.</summary>
+    public double CabBack
+    {
+        get => _cabBack;
+        set => Set(ref _cabBack, value);
+    }
+
+    /// <summary>The largest cab roof width and length, and how far its back edge may be from the rear axle (metres).</summary>
+    public const double MaxCabSize = 5, MaxCabBack = 3;
+
     // Physical dimensions
     private double _wheelbase = 2.5;
     public double Wheelbase

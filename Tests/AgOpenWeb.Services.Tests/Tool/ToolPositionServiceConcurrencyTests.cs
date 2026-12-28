@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
+using AgOpenWeb.Services.Interfaces;
 using AgOpenWeb.Services.Tool;
 
 namespace AgOpenWeb.Services.Tests.Tool;
@@ -123,6 +124,151 @@ public class ToolPositionServiceConcurrencyTests
         Task.WaitAll(readers);
 
         Assert.That(torn, Is.EqualTo(0), "a section position must come from one update's position and heading");
+    }
+
+    [Test]
+    public void Pose_UnderConcurrentWrites_TakesPositionAndHeadingFromOneUpdate()
+    {
+        // The in-turn fence check places the implement's points from its position and heading: the writer flips
+        // between two poses with different headings, and each pose read must be one of the two whole, never A's
+        // position with B's heading (Sourcery on fork #686: read as two properties, the control loop could publish
+        // between them).
+        var service = new ToolPositionService(ConfigurationStore.Instance);
+        var poseA = new Vec3(100, 200, 0);
+        var poseB = new Vec3(500, 600, Math.PI / 2);
+        service.Update(poseA, poseA.Heading);
+        var expectA = (service.ToolPosition, service.ToolHeading);
+        service.Update(poseB, poseB.Heading);
+        var expectB = (service.ToolPosition, service.ToolHeading);
+        Assert.That(expectA.ToolHeading, Is.Not.EqualTo(expectB.ToolHeading), "the two poses have different headings");
+
+        // The writer starts only once every reader is reading, and the reads made while it writes are counted: a reader
+        // scheduled after the writer ended read nothing, and a broken pose passed (Sourcery on fork #686).
+        using var cts = new CancellationTokenSource();
+        var readers = new Task[4];
+        using var started = new CountdownEvent(readers.Length);
+        int torn = 0, writing = 0;
+        long readsWhileWriting = 0;
+        for (int i = 0; i < readers.Length; i++)
+            readers[i] = Task.Run(() =>
+            {
+                bool signalled = false;
+                while (!cts.IsCancellationRequested)
+                {
+                    bool duringWrites = Volatile.Read(ref writing) == 1;
+                    var p = service.Pose;
+                    bool isA = p.Position == expectA.ToolPosition && p.Heading == expectA.ToolHeading;
+                    bool isB = p.Position == expectB.ToolPosition && p.Heading == expectB.ToolHeading;
+                    if (!isA && !isB || !p.HasPosition) Interlocked.Increment(ref torn);
+                    if (duringWrites && Volatile.Read(ref writing) == 1) Interlocked.Increment(ref readsWhileWriting);
+                    if (!signalled)
+                    {
+                        signalled = true;
+                        started.Signal();
+                    }
+                }
+            });
+
+        bool allReading = started.Wait(TimeSpan.FromSeconds(10));
+        if (allReading)
+        {
+            Volatile.Write(ref writing, 1);
+            var writerEnd = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.05);
+            bool useA = false;
+            while (Stopwatch.GetTimestamp() < writerEnd)
+            {
+                var pose = useA ? poseA : poseB;
+                service.Update(pose, pose.Heading);
+                useA = !useA;
+            }
+            Volatile.Write(ref writing, 0);
+        }
+        cts.Cancel();
+        Task.WaitAll(readers);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(allReading, Is.True, "every reader reading before the writer starts");
+            Assert.That(Interlocked.Read(ref readsWhileWriting), Is.GreaterThan(0), "poses read while the writer wrote");
+            Assert.That(torn, Is.EqualTo(0), "a pose must come from one update's position and heading");
+        });
+    }
+
+    [Test]
+    public void Pose_BeforeTheFirstUpdate_HasNoPosition()
+    {
+        var service = new ToolPositionService(ConfigurationStore.Instance);
+        Assert.That(service.Pose.HasPosition, Is.False);
+        service.Update(new Vec3(1, 2, 0), 0);
+        Assert.That(service.Pose with { Rig = 0 }, Is.EqualTo(new ToolPose(service.ToolPosition, service.ToolHeading, true)));
+    }
+
+    [Test]
+    public void Pose_CarriesTheStampOfTheSettingsItWasWorkedOutWith()
+    {
+        // A place worked out with other settings that place the implement on the tractor carries another stamp, so a
+        // check that keeps a start (the in-turn fence check) can tell a change of the settings from the implement's
+        // own move, however late the update that takes the change comes (Sourcery on fork #686).
+        var tool = ConfigurationStore.Instance.Tool;
+        double angleBefore = tool.TrailingMaxAngle, offsetBefore = tool.Offset;
+        try
+        {
+            var service = new ToolPositionService(ConfigurationStore.Instance);
+            service.Update(new Vec3(1, 2, 0), 0);
+            int first = service.Pose.Rig;
+            service.Update(new Vec3(1, 3, 0), 0);
+            Assert.That(service.Pose.Rig, Is.EqualTo(first), "the same settings: the same stamp");
+
+            tool.TrailingMaxAngle = angleBefore + 10;
+            Assert.That(service.Pose.Rig, Is.EqualTo(first), "the place not worked out again yet: still the old settings'");
+            service.Update(new Vec3(1, 4, 0), 0);
+            int second = service.Pose.Rig;
+            Assert.That(second, Is.Not.EqualTo(first), "worked out with another drawbar angle");
+
+            tool.Offset = offsetBefore + 0.5;
+            service.ResetTrailingState(new Vec3(1, 5, 0), 0);
+            Assert.That(service.Pose.Rig, Is.Not.EqualTo(second), "snapped with another offset");
+
+            tool.TrailingMaxAngle = angleBefore;
+            tool.Offset = offsetBefore;
+            service.Update(new Vec3(1, 6, 0), 0);
+            Assert.That(service.Pose.Rig, Is.EqualTo(first), "the settings put back: their stamp again");
+        }
+        finally
+        {
+            tool.TrailingMaxAngle = angleBefore;
+            tool.Offset = offsetBefore;
+        }
+    }
+
+    [Test]
+    public void Pose_PlaceAndHeadingAreTheSameWhateverTheOffset()
+    {
+        // The place carries no side offset (the section spans carry it, #446): the in-turn fence check adds the offset
+        // it reads itself, so a place worked out before an offset changed is the same place after it, and the centre it
+        // gets is that one offset's (Sourcery on fork #686). Only the stamp tells the two updates apart.
+        var tool = ConfigurationStore.Instance.Tool;
+        double offsetBefore = tool.Offset;
+        try
+        {
+            var service = new ToolPositionService(ConfigurationStore.Instance);
+            tool.Offset = 0;
+            service.Update(new Vec3(10, 20, 0.4), 0.4);
+            var none = service.Pose;
+            tool.Offset = 3.2;
+            service.Update(new Vec3(10, 20, 0.4), 0.4);
+            var offset = service.Pose;
+            Assert.Multiple(() =>
+            {
+                Assert.That(offset.Position, Is.EqualTo(none.Position), "the same place");
+                Assert.That(offset.Heading, Is.EqualTo(none.Heading), "the same heading");
+                Assert.That(offset.Rig, Is.Not.EqualTo(none.Rig), "another stamp");
+            });
+        }
+        finally
+        {
+            tool.Offset = offsetBefore;
+        }
     }
 
     [Test]

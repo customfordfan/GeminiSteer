@@ -336,8 +336,17 @@ const Vt = (() => {
       isOpen: () => card.style.display !== 'none',
       fit(w, h) {
         if (w == null) { card.style.setProperty('--vt', SIZES[sizeIx] + 'px'); return; }
-        const hdr = card.querySelector('.chart-hdr').offsetHeight || 30;
-        card.style.setProperty('--vt', Math.max(120, Math.floor(Math.min((w - 12) * 3 / 4, h - hdr - 12))) + 'px');
+        // The header wraps by the card's width (fork), which the mask sets: the mask is sized, and sized
+        // again while the header comes out taller than it was sized for (a smaller mask only makes it wrap
+        // more, never less, so it settles in a row or two).
+        const hdrEl = card.querySelector('.chart-hdr');
+        let hdr = hdrEl.offsetHeight || 30;
+        for (let i = 0; i < 5; i++) {
+          card.style.setProperty('--vt', Math.max(120, Math.floor(Math.min((w - 12) * 3 / 4, h - hdr - 12))) + 'px');
+          const now = hdrEl.offsetHeight || 30;
+          if (now <= hdr) break;
+          hdr = now;
+        }
       },
     });
     const send = (cmd, arg) => transport.send('vt.' + cmd + '|' + index + (arg !== undefined ? ',' + arg : ''));

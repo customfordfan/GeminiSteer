@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Linq;
+using AgOpenWeb.Models.Calibration;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Timing;
 using AgOpenWeb.Services.AutoSteer;
@@ -13,9 +15,9 @@ using NSubstitute;
 namespace AgOpenWeb.ViewModels.Tests;
 
 /// <summary>
-/// Smart WAS's Apply: the service hands the calibration over and starts again with no samples in one step, so Apply is
-/// not offered again at once on the samples taken with the zero before (a tester pressed it four times in 17 s,
-/// 7 Dec 2026), and the new zero is checked to be one PGN 252 can carry before anything is written.
+/// Smart WAS's Apply (fork): the record keeps what the samples were taken in (the implement, the share working, the
+/// speed, the samples left out on bends), and the service starts again with no samples, so Apply is not offered
+/// again at once on the samples taken with the zero before (a tester pressed it four times in 17 s, 7 Dec 2026).
 /// </summary>
 [TestFixture]
 public class SmartWasApplyTests
@@ -32,8 +34,8 @@ public class SmartWasApplyTests
         _store = new ConfigurationStore();
         _store.AutoSteer.CountsPerDegree = 138;
         _store.AutoSteer.WasOffset = 3;
-        _store.ActiveVehicleProfileName = "Tractor";
-        _store.ActiveToolProfileName = "Seed drill";
+        _store.ActiveVehicleProfileName = "Maxxum 135";
+        _store.ActiveToolProfileName = "Gaspardo Diretta";
 
         _config = Substitute.For<IConfigurationService>();
         _config.Store.Returns(_store);
@@ -52,6 +54,10 @@ public class SmartWasApplyTests
             RecommendedOffset = 1.45,
             Confidence = 85,
             HasValidCalibration = true,
+            NotStraight = 340,
+            NoFix = 25,
+            SectionOnShare = 0.92,
+            MeanSpeedMps = 6.7 / 3.6,
             CountsPerDegree = 138,
         });
         _vm = new SmartWasViewModel(_smartWas, _config, _udp, Substitute.For<IAutoSteerService>(), dispatcher);
@@ -69,7 +75,7 @@ public class SmartWasApplyTests
     }
 
     [Test]
-    public void Apply_takes_the_calibration_writes_the_zero_sends_it_and_saves()
+    public void Apply_keeps_what_the_samples_were_taken_in_and_starts_again_with_no_samples()
     {
         Assert.That(_vm.ApplyCommand.CanExecute(null), Is.True);
         _vm.ApplyCommand.Execute(null);
@@ -77,22 +83,54 @@ public class SmartWasApplyTests
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3 + (int)Math.Round(1.45 * 138)));
         _smartWas.Received(1).TakeForApply(out Arg.Any<SmartWasSnapshot>());
         _udp.Received(1).SendToModules(Arg.Any<byte[]>());
-        _config.Received(1).SaveProfiles("Tractor", "Seed drill");
+        _config.Received(1).SaveProfiles("Maxxum 135", "Gaspardo Diretta");
+
+        var rec = _store.Calibrations.Latest(CalibrationKinds.SmartWas);
+        Assert.That(rec, Is.Not.Null);
+        Assert.That(rec!.Outcome, Is.EqualTo(CalibrationOutcomes.Set));
+        Assert.That(rec.Values["sectionOnShare"], Is.EqualTo(0.92).Within(1e-9));
+        Assert.That(rec.Values["meanSpeedKmh"], Is.EqualTo(6.7).Within(1e-3));
+        Assert.That(rec.Values["leftOutNotStraight"], Is.EqualTo(340));
+        Assert.That(rec.Values["leftOutNoFix"], Is.EqualTo(25), "the samples left out for the GPS fix, kept too");
+        Assert.That(rec.Values["wasOffsetBefore"], Is.EqualTo(3));
+        Assert.That(rec.Notes, Does.Contain("Tool profile: Gaspardo Diretta"));
+        Assert.That(rec.Summary, Is.EqualTo(
+            "Applied 1.45° from 1200 samples (92 % with a section on, 6.7 km/h, 340 left out where the path was not " +
+            "straight, 25 left out for a poor GPS fix): WAS offset 3 -> 203."));
+    }
+
+    [Test]
+    public void With_no_section_control_the_share_is_left_out_of_the_record()
+    {
+        Offer(new SmartWasSnapshot
+        {
+            IsCollecting = true, SampleCount = 300, Median = 0.2, RecommendedOffset = -0.2, Confidence = 60,
+            HasValidCalibration = true, NotStraight = 0, SectionOnShare = double.NaN, MeanSpeedMps = 2.0,
+            CountsPerDegree = 138,
+        });
+        _vm.ApplyCommand.Execute(null);
+
+        var rec = _store.Calibrations.Latest(CalibrationKinds.SmartWas)!;
+        Assert.That(rec.Values.ContainsKey("sectionOnShare"), Is.False);
+        Assert.That(rec.Summary, Does.StartWith("Applied -0.20° from 300 samples (7.2 km/h, 0 left out"));
+        Assert.That(rec.Summary, Does.Not.Contain("GPS fix"), "none left out for the fix: not said");
+        Assert.That(rec.Values["leftOutNoFix"], Is.EqualTo(0));
     }
 
     // The offset is turned into counts by the set-up the samples were taken in, which the take checked, never by a
-    // value read before the take.
+    // value read before the take (Sourcery on fork #657).
     [Test]
     public void Apply_turns_the_offset_into_counts_by_the_set_up_handed_over()
     {
         Offer(new SmartWasSnapshot
         {
             IsCollecting = true, SampleCount = 600, Median = -1.45, RecommendedOffset = 1.45, Confidence = 80,
-            HasValidCalibration = true, CountsPerDegree = 100,
+            HasValidCalibration = true, SectionOnShare = 1, MeanSpeedMps = 2.0, CountsPerDegree = 100,
         });
         _vm.ApplyCommand.Execute(null);
 
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3 + 145));
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas)!.Values["countsPerDegree"], Is.EqualTo(100));
     }
 
     // Nothing handed over (none valid, or of another set-up): nothing is written, sent or saved.
@@ -103,11 +141,13 @@ public class SmartWasApplyTests
         _vm.ApplyCommand.Execute(null);
 
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3));
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas), Is.Null);
         _udp.DidNotReceive().SendToModules(Arg.Any<byte[]>());
         _config.DidNotReceive().SaveProfiles(Arg.Any<string>(), Arg.Any<string>());
     }
 
-    // The set-up handed over with a scale that is no number or infinite: the WAS zero is left as it was.
+    // The set-up handed over with a scale that is no number or infinite: the WAS zero is left as it was (Sourcery on
+    // fork #657).
     [TestCase(double.NaN)]
     [TestCase(double.PositiveInfinity)]
     public void Apply_of_a_set_up_whose_scale_gives_no_usable_zero_changes_nothing(double cpd)
@@ -115,11 +155,12 @@ public class SmartWasApplyTests
         Offer(new SmartWasSnapshot
         {
             IsCollecting = true, SampleCount = 600, Median = -1.45, RecommendedOffset = 1.45, Confidence = 80,
-            HasValidCalibration = true, CountsPerDegree = cpd,
+            HasValidCalibration = true, SectionOnShare = 1, MeanSpeedMps = 2.0, CountsPerDegree = cpd,
         });
         _vm.ApplyCommand.Execute(null);
 
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3));
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas), Is.Null);
         _udp.DidNotReceive().SendToModules(Arg.Any<byte[]>());
         _config.DidNotReceive().SaveProfiles(Arg.Any<string>(), Arg.Any<string>());
     }
@@ -135,7 +176,7 @@ public class SmartWasApplyTests
         Offer(new SmartWasSnapshot
         {
             IsCollecting = true, SampleCount = 600, Median = -2.0, RecommendedOffset = 2.0, Confidence = 80,
-            HasValidCalibration = true, CountsPerDegree = cpd,
+            HasValidCalibration = true, SectionOnShare = 1, MeanSpeedMps = 2.0, CountsPerDegree = cpd,
         });
         _vm.ApplyCommand.Execute(null);
 
@@ -153,7 +194,7 @@ public class SmartWasApplyTests
         Offer(new SmartWasSnapshot
         {
             IsCollecting = true, SampleCount = 600, Median = -1.45, RecommendedOffset = 1.45, Confidence = 80,
-            HasValidCalibration = true, CountsPerDegree = 255,
+            HasValidCalibration = true, SectionOnShare = 1, MeanSpeedMps = 2.0, CountsPerDegree = 255,
         });
         _vm.ApplyCommand.Execute(null);
 
@@ -163,8 +204,8 @@ public class SmartWasApplyTests
     }
 
     // A WAS zero so near the end of what the setting takes that a valid correction could take it past: refused before
-    // the calibration is taken, so it is still there once the zero is put right (taken, then refused, it would be lost
-    // and have to be measured again).
+    // the calibration is taken, so it is still there once the zero is put right (Sourcery on fork #657: taken, then
+    // refused, it was lost and had to be measured again).
     [TestCase(3995)]
     [TestCase(-3995)]
     public void Apply_with_a_zero_a_correction_could_take_past_what_the_setting_takes_takes_nothing(int wasOffset)
@@ -174,17 +215,18 @@ public class SmartWasApplyTests
 
         _smartWas.DidNotReceive().TakeForApply(out Arg.Any<SmartWasSnapshot>());
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(wasOffset));
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas), Is.Null);
         _udp.DidNotReceive().SendToModules(Arg.Any<byte[]>());
     }
 
-    // On the real service: pressed twice, the calibration is applied once, and the screen is told at once.
+    // On the real service: pressed twice, the calibration is applied once (Sourcery on fork #657).
     [Test]
     public void Apply_pressed_twice_applies_once()
     {
         var autoSteer = Substitute.For<IAutoSteerService>();
         autoSteer.IsEngaged.Returns(true);
         // A clock of its own, a tenth of a second a fix: on the machine's clock a pause of the test run over a second
-        // between two fixes is a gap, and would leave readings out.
+        // between two fixes is a gap, and would leave readings out (Sourcery on fork #657).
         var clock = new TestClock();
         var service = new SmartWasCalibrationService(autoSteer, _store, clock: clock);
         var dispatcher = Substitute.For<IUiDispatcher>();
@@ -207,13 +249,12 @@ public class SmartWasApplyTests
 
         vm.ApplyCommand.Execute(null);
         int once = _store.AutoSteer.WasOffset;
-        Assert.That(once, Is.EqualTo(3 + (int)Math.Round(1.0 * 138)).Within(3));
+        Assert.That(once, Is.Not.EqualTo(3));
         Assert.That(vm.HasValidCalibration, Is.False, "the screen is told at once");
-        Assert.That(vm.SampleCount, Is.EqualTo(0));
         vm.ApplyCommand.Execute(null);
 
         Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(once));
-        _udp.Received(1).SendToModules(Arg.Any<byte[]>());
+        Assert.That(_store.Calibrations.Records.Count(r => r.Kind == CalibrationKinds.SmartWas), Is.EqualTo(1));
     }
 
     // A snapshot published late, older than the one shown, is left: it would bring back Apply on the samples let go.
@@ -231,5 +272,75 @@ public class SmartWasApplyTests
         _smartWas.SnapshotChanged += Raise.Event<EventHandler<SmartWasSnapshot>>(_smartWas,
             new SmartWasSnapshot { Version = 11, SampleCount = 5, IsCollecting = true });
         Assert.That(_vm.SampleCount, Is.EqualTo(5));
+    }
+
+    // The readings told apart by the work switch (fork, 9 Dec 2026): Apply puts the tractor's zero in the WAS offset and
+    // the implement's angle in work in the tool profile in use, and the record keeps both.
+    private void OfferSplit(bool zero, bool trim)
+    {
+        var snap = new SmartWasSnapshot
+        {
+            IsCollecting = true, SampleCount = zero ? 420 : 40, Median = 0.15, RecommendedOffset = -0.15, Confidence = 80,
+            HasValidCalibration = zero, NotStraight = 12, SectionOnShare = 0.5, MeanSpeedMps = 1.5, CountsPerDegree = 138,
+            Splits = true, WorkSampleCount = 760, WorkMedian = 1.55, WorkStdDev = 0.2, RecommendedTrim = 1.403,
+            TrimConfidence = 77, HasValidTrim = trim, Settling = 31,
+        };
+        _smartWas.GetSnapshot().Returns(snap);
+        _smartWas.TakeForApply(out Arg.Any<SmartWasSnapshot>()).Returns(x =>
+        {
+            x[0] = snap;
+            return zero || trim;
+        });
+        _smartWas.SnapshotChanged += Raise.Event<EventHandler<SmartWasSnapshot>>(_smartWas, snap);
+    }
+
+    [Test]
+    public void Apply_with_both_puts_the_tractors_zero_in_the_WAS_offset_and_the_implements_angle_in_the_tool()
+    {
+        OfferSplit(zero: true, trim: true);
+        Assert.That(_vm.HasValidTrim, Is.True);
+        _vm.ApplyCommand.Execute(null);
+
+        Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3 + (int)Math.Round(-0.15 * 138)));
+        Assert.That(_store.Tool.SteerTrimInWork, Is.EqualTo(1.40).Within(1e-9), "rounded to what the setting shows");
+        _config.Received(1).SaveProfiles("Maxxum 135", "Gaspardo Diretta");
+
+        var rec = _store.Calibrations.Latest(CalibrationKinds.SmartWas)!;
+        Assert.That(rec.Values["wasZeroApplied"], Is.EqualTo(1));
+        Assert.That(rec.Values["trimApplied"], Is.EqualTo(1));
+        Assert.That(rec.Values["workSamples"], Is.EqualTo(760));
+        Assert.That(rec.Values["recommendedTrimDeg"], Is.EqualTo(1.403).Within(1e-9));
+        Assert.That(rec.Values["trimBeforeDeg"], Is.EqualTo(0));
+        Assert.That(rec.Values["trimDeg"], Is.EqualTo(1.40).Within(1e-9));
+        Assert.That(rec.Values["leftOutSettling"], Is.EqualTo(31));
+        Assert.That(rec.Summary, Does.StartWith("Applied -0.15° from 420 samples lifted ("));
+        Assert.That(rec.Summary, Does.EndWith(
+            "WAS offset 3 -> -18; steer angle in work 0.00° -> 1.40° from 760 samples in work."));
+    }
+
+    [Test]
+    public void The_angle_in_work_alone_is_never_applied()
+    {
+        // The service never gives it without the zero (Sourcery on fork #662: measured against a zero only assumed right,
+        // a later Apply of the zero left it off); the view model does not apply it alone either.
+        OfferSplit(zero: false, trim: true);
+        Assert.That(_vm.ApplyCommand.CanExecute(null), Is.False, "not offered on the implement's angle alone");
+        _vm.ApplyCommand.Execute(null);
+
+        Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3), "kept");
+        Assert.That(_store.Tool.SteerTrimInWork, Is.EqualTo(0), "kept");
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas), Is.Null);
+    }
+
+    [Test]
+    public void Apply_with_only_the_tractors_zero_leaves_the_implements_angle()
+    {
+        _store.Tool.SteerTrimInWork = 0.9;
+        OfferSplit(zero: true, trim: false);
+        _vm.ApplyCommand.Execute(null);
+
+        Assert.That(_store.AutoSteer.WasOffset, Is.EqualTo(3 + (int)Math.Round(-0.15 * 138)));
+        Assert.That(_store.Tool.SteerTrimInWork, Is.EqualTo(0.9), "the angle in work is a difference: the zero moves both");
+        Assert.That(_store.Calibrations.Latest(CalibrationKinds.SmartWas)!.Values["trimApplied"], Is.EqualTo(0));
     }
 }

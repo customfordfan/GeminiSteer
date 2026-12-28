@@ -36,11 +36,6 @@ public class TrackGuidanceState
     public int Counter { get; set; }
 
     /// <summary>
-    /// Elapsed time accumulator for derivative calculations (seconds).
-    /// </summary>
-    public double ElapsedTime { get; set; }
-
-    /// <summary>
     /// Cross-track steer correction (Stanley).
     /// </summary>
     public double XTrackSteerCorrection { get; set; }
@@ -87,7 +82,6 @@ public class TrackGuidanceState
         PivotDistanceErrorLast = PivotDistanceErrorLast,
         PivotDerivative = PivotDerivative,
         Counter = Counter,
-        ElapsedTime = ElapsedTime,
         XTrackSteerCorrection = XTrackSteerCorrection,
         DistSteerError = DistSteerError,
         LastDistSteerError = LastDistSteerError,

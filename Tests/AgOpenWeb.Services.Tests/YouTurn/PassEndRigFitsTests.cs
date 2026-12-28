@@ -16,11 +16,13 @@ namespace AgOpenWeb.Services.Tests.YouTurn;
 /// <summary>
 /// A stretch of a pass outside the turn line is driven through when it stays inside the fence
 /// (<see cref="PassEnds.Find"/>). Beside a hard fence that is asked of the whole rig, not of the
-/// pass's line (<see cref="PassEnds.RigFits"/>).
+/// pass's line (<see cref="PassEnds.RigFits"/>; fork only).
 /// <para>
-/// On a tester's field (a 3 m no-till drill, 27 Nov 2026) a pass runs 0.7 m from the tip of a bay
-/// of the hard fence, 60 m from one end of the pass and 500 m from the other. The line is inside
-/// the fence, so the pass was driven through, with the drill's end 0.8 m over the fence at the tip.
+/// On a tester's field (Tapada da Casa, a 3 m no-till drill, 27 Nov 2026) a pass runs 0.7 m from
+/// the tip of a bay of the hard fence, 60 m from one end of the pass and 500 m from the other. The
+/// line is inside the fence,
+/// so the pass was driven through, and the hard fence guard took AutoSteer off 2 s before the tip,
+/// where the drill's end would be 0.8 m over the fence: every job with the drill ended on that pass.
 /// The fence here is that tip: a bay from the east side whose tip is 0.7 m from the pass.
 /// </para>
 /// </summary>
@@ -28,7 +30,7 @@ namespace AgOpenWeb.Services.Tests.YouTurn;
 public class PassEndRigFitsTests
 {
     private const double FromBoundary = 2.8;  // the turn line: the fence moved in by this much
-    private static readonly RigReach Drill = new(1.5, 1.5); // a 3 m drill on its own line
+    private static readonly RigReach Drill = new(1.0, 1.0); // a 3 m drill: half of it less the guard's 0.5 m
 
     // A field from x -60 to 40 and y -100 to 100, with a bay from the east side to (tipX, tipY).
     private static BoundaryPolygon Fence(double tipX, bool hard = true, double tipY = 0, double baseHalf = 12) => new()
@@ -94,9 +96,9 @@ public class PassEndRigFitsTests
     [Test]
     public void A_tip_that_leaves_the_rig_room_is_driven_through()
     {
-        // 1.8 m from the pass: the drill's end is 0.3 m inside the fence there, and the wheels
-        // (0.95 m from the pass) are inside too.
-        var end = EndAhead(Fence(tipX: 1.8), Drill);
+        // 1.3 m from the pass: the drill's end is 0.2 m over the fence there, less than the hard
+        // fence guard lets it brush (0.5 m), and the wheels are inside.
+        var end = EndAhead(Fence(tipX: 1.3), Drill);
         Assert.That(end, Is.Not.Null);
         Assert.That(Pass[end!.Value.OutsideIndex].Northing, Is.EqualTo(98).Within(1e-9), "the north end of the field");
     }
@@ -104,8 +106,8 @@ public class PassEndRigFitsTests
     [Test]
     public void A_wider_implement_ends_the_pass_at_the_tip_a_narrower_one_passes()
     {
-        // The same tip, 1.8 m from the pass, and a 6 m implement (half of it: 3 m).
-        var end = EndAhead(Fence(tipX: 1.8), new RigReach(3.0, 3.0));
+        // The same tip, 1.3 m from the pass, and a 6 m implement (half of it less 0.5 m: 2.5 m).
+        var end = EndAhead(Fence(tipX: 1.3), new RigReach(2.5, 2.5));
         Assert.That(end, Is.Not.Null);
         Assert.That(Pass[end!.Value.OutsideIndex].Northing, Is.LessThan(0), "before the tip");
     }
@@ -161,25 +163,26 @@ public class PassEndRigFitsTests
     }
 
     // How far the rig reaches either side of the line walked, the way it is driven: on the
-    // implement's own line (the state machine) and on the tractor's (the turn builder). The offset
-    // is + to the right of the tractor; the track is 1.9 m unless given.
-    [TestCase(3.0, 0.0, 1.9, true, 1.5, 1.5)]      // the drill: the same either way
-    [TestCase(3.0, 0.0, 1.9, false, 1.5, 1.5)]
-    [TestCase(8.0, 0.0, 1.9, true, 4.0, 4.0)]      // a boom
+    // implement's own line (the state machine) and on the tractor's (the turn builder). The
+    // implement's half is less the 0.5 m the hard fence guard lets an end go over a fence. The
+    // offset is + to the right of the tractor; the track is 1.9 m unless given.
+    [TestCase(3.0, 0.0, 1.9, true, 1.0, 1.0)]      // the drill: the same either way
+    [TestCase(3.0, 0.0, 1.9, false, 1.0, 1.0)]
+    [TestCase(8.0, 0.0, 1.9, true, 3.5, 3.5)]      // the front boom
     [TestCase(1.0, 0.0, 2.0, true, 1.0, 1.0)]      // narrower than the tractor: its wheels
     // A 6 m implement offset 3 m to the right: on its own line, the tractor's far wheels are
-    // 3.95 m to the left and the implement's end 3 m to the right; on the tractor's line, the
-    // implement's end 6 m to the right and the wheels 0.95 m to the left.
-    [TestCase(6.0, 3.0, 1.9, true, 3.95, 3.0)]
-    [TestCase(6.0, 3.0, 1.9, false, 0.95, 6.0)]
-    [TestCase(6.0, -3.0, 1.9, true, 3.0, 3.95)]    // offset to the left: the other way round
-    [TestCase(6.0, -3.0, 1.9, false, 6.0, 0.95)]
-    [TestCase(3.0, 1.5, 1.9, true, 2.45, 1.5)]     // the 3 m implement offset 1.5 m of the tests below
-    [TestCase(3.0, 1.5, 1.9, false, 0.95, 3.0)]
+    // 3.95 m to the left and the implement's end 2.5 m to the right; on the tractor's line, the
+    // implement's end 5.5 m to the right and the wheels 0.95 m to the left.
+    [TestCase(6.0, 3.0, 1.9, true, 3.95, 2.5)]
+    [TestCase(6.0, 3.0, 1.9, false, 0.95, 5.5)]
+    [TestCase(6.0, -3.0, 1.9, true, 2.5, 3.95)]    // offset to the left: the other way round
+    [TestCase(6.0, -3.0, 1.9, false, 5.5, 0.95)]
+    [TestCase(3.0, 1.5, 1.9, true, 2.45, 1.0)]     // a 3 m implement offset 1.5 m
+    [TestCase(3.0, 1.5, 1.9, false, 0.95, 2.5)]
     // Narrow and shifted a metre: on the tool's own line the wheels reach 1.95 m to the left and
-    // the implement's end 0.75 m to the right.
-    [TestCase(1.5, 1.0, 1.9, true, 1.95, 0.75)]
-    [TestCase(1.5, 1.0, 1.9, false, 0.95, 1.75)]
+    // the implement's end 0.25 m to the right.
+    [TestCase(1.5, 1.0, 1.9, true, 1.95, 0.25)]
+    [TestCase(1.5, 1.0, 1.9, false, 0.95, 1.25)]
     public void How_far_the_rig_reaches_either_side_of_the_line(double toolWidth, double toolOffset, double trackWidth,
         bool onToolLine, double left, double right)
     {
@@ -202,18 +205,18 @@ public class PassEndRigFitsTests
     // A 3 m implement offset 1.5 m, on its own line beside the same bay of a hard fence from the
     // east (the right, going north), its tip 2 m from the pass, inside the turn line. With the
     // implement offset to the right, the tractor runs 1.5 m to the left of its line: nothing
-    // reaches past 1.5 m on the right, and the pass is driven past the tip. With one band of 3 m
-    // either side (the offset plus half the implement) it ended there, and the turn was made
-    // early, as in J19.
+    // reaches past 1 m on the right (half the implement less the guard's 0.5 m), and the pass is
+    // driven past the tip. With one band of 2.5 m either side (the offset plus that) it ended
+    // there, and the turn was made early, as in J19.
     [Test]
     public void An_offset_implement_is_driven_past_a_tip_on_the_side_away_from_the_tractor()
     {
-        var rig = new RigReach(Left: 2.45, Right: 1.5);
+        var rig = new RigReach(Left: 2.45, Right: 1.0);
         var end = EndAhead(Fence(tipX: 2.0), rig);
         Assert.That(end, Is.Not.Null);
         Assert.That(Pass[end!.Value.OutsideIndex].Northing, Is.EqualTo(98).Within(1e-9), "the north end of the field");
 
-        var oneBand = EndAhead(Fence(tipX: 2.0), new RigReach(3.0, 3.0));
+        var oneBand = EndAhead(Fence(tipX: 2.0), new RigReach(2.5, 2.5));
         Assert.That(Pass[oneBand!.Value.OutsideIndex].Northing, Is.EqualTo(0).Within(1e-9), "one band either side ended it at the tip");
     }
 
@@ -222,7 +225,7 @@ public class PassEndRigFitsTests
     [Test]
     public void An_offset_implement_ends_the_pass_at_a_tip_on_the_tractor_s_side()
     {
-        var end = EndAhead(Fence(tipX: 2.0), new RigReach(Left: 1.5, Right: 2.45));
+        var end = EndAhead(Fence(tipX: 2.0), new RigReach(Left: 1.0, Right: 2.45));
         Assert.That(end, Is.Not.Null);
         // The first point outside the turn line is at the tip: the turn is made before it.
         Assert.That(Pass[end!.Value.OutsideIndex].Northing, Is.EqualTo(0).Within(1e-9), "at the tip");
@@ -239,8 +242,8 @@ public class PassEndRigFitsTests
         Func<Vec3, bool> insideFence = p => fence.IsPointInside(p.Easting, p.Northing);
         int first = Pass.FindIndex(p => p.Northing > -60 && !insideTurnLine(p));
         // Driven south on the tractor's line, a 3 m implement offset 1.5 m to its right (the west):
-        // 0.95 m to the left (the east, the wheels) and 3 m to the right.
-        var drivenSouth = new RigReach(Left: 0.95, Right: 3.0);
+        // 0.95 m to the left (the east, the wheels) and 2.5 m to the right.
+        var drivenSouth = new RigReach(Left: 0.95, Right: 2.5);
         Assert.Multiple(() =>
         {
             Assert.That(first, Is.GreaterThan(0), "the pass leaves the turn line at the tip");

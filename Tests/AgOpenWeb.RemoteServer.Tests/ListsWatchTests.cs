@@ -166,6 +166,7 @@ public class ListsWatchTests
     [TestCase("TrackLines.txt", true)]
     [TestCase("Boundary.txt", true)]
     [TestCase("elevation.csv", false)]
+    [TestCase("elevation.bin", false)]
     [TestCase("recorded-paths.geojson", false)]
     public void WhatMatters_InAField(string file, bool matters)
     {

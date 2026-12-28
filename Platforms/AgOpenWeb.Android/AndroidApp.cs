@@ -7,7 +7,8 @@ using Android.Runtime;
 
 namespace AgOpenWeb.Android;
 
-[global::Android.App.Application(UsesCleartextTraffic = true)]
+// Icon: the one Settings and the app list show (the launcher takes MainActivity's, the same).
+[global::Android.App.Application(UsesCleartextTraffic = true, Icon = "@mipmap/icon")]
 public class AndroidApp : global::Android.App.Application
 {
     // internal set: the foreground BackendService's AndroidBackendHost owns the DI provider and
@@ -26,7 +27,8 @@ public class AndroidApp : global::Android.App.Application
         // The one point Android guarantees runs before any Activity or Service in this
         // process — cold start via the launcher icon and a sticky BackendService restart
         // (which can happen without MainActivity ever running) both go through here first.
-        // Must happen before anything reads AppDataRoot.Documents.
+        // Must happen before anything reads AppDataRoot.Documents. With the tablet's storage not there
+        // yet (the app opened as the tablet starts) BackendService asks again before it builds the host.
         AgOpenWeb.Android.Services.AndroidDataRoot.Initialize(this);
     }
 }

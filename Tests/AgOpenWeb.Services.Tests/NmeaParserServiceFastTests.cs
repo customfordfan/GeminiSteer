@@ -648,6 +648,34 @@ public class NmeaParserServiceFastTests
         Assert.That(_lastGpsData.FixQuality, Is.EqualTo(1));
     }
 
+    /// <summary>Every sentence that gives a fix sets or clears its own roll (fork, Sourcery's nineteenth review on fork
+    /// #674): the AutoSteer service takes the roll a fix was published with, and its time, as the roll the tractor has
+    /// for a second, so a sentence that left the last one's roll in the state would keep an old roll fresh.</summary>
+    [Test]
+    public void ParseIntoState_EverySentenceThatGivesAFixSetsOrClearsItsOwnRoll()
+    {
+        var cfg = new ConfigurationStore();
+        (string family, byte[] withRoll, byte[] withNone)[] pairs =
+        {
+            ("PANDA", BuildPandaBytes(4806.0, "N", 1131.0, "E", 4, 12, 0.9, 100, 0, 5.5, 90, 2.5, 0, 0),
+                BuildPandaBytesNoImu(4806.0, "N", 1131.0, "E", 4, 12, 0.9, 100, 0, 5.5)),
+            ("PAOGI", BuildPaogiBytes(4806.0, "N", 1131.0, "E", 4, 12, 0.9, 100, 0, 5.5, 95, 2.5, 0, 0),
+                BuildSentence("PAOGI,123456.00,4806.000,N,1131.000,E,4,12,0.9,100.0,0.0,5.5,95.0,,0,0.00")),
+            ("KSXT", BuildKsxtBytes(lon: 1, lat: 1, alt: 0, heading: 90, roll: 2.5, speedKmh: 0,
+                    posQuality: 3, headingQuality: 3, sats: 20, age: 0),
+                BuildKsxtBytes(lon: 1, lat: 1, alt: 0, heading: 90, roll: 2.5, speedKmh: 0,
+                    posQuality: 3, headingQuality: 1, sats: 20, age: 0)),
+        };
+        foreach (var (family, withRoll, withNone) in pairs)
+        {
+            var state = new VehicleState();
+            Assert.That(NmeaParserServiceFast.ParseIntoState(withRoll, ref state, cfg), Is.True, family);
+            Assert.That(state.RollValid, Is.True, family + ": a roll");
+            Assert.That(NmeaParserServiceFast.ParseIntoState(withNone, ref state, cfg), Is.True, family);
+            Assert.That(state.RollValid, Is.False, family + ": the next fix carried none and left none");
+        }
+    }
+
     // ── Helpers ────────────────────────────────────────────────────────
 
     private static byte[] BuildPandaBytes(

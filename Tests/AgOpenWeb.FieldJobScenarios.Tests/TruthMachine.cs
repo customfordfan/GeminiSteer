@@ -64,6 +64,10 @@ public sealed class TruthMachine
     public readonly SystemSpec Sys;
     private readonly double _steerRate, _steerLag;
 
+    /// <summary>How far a trailed implement's wheels run downhill of where they point, degrees for each degree it leans
+    /// (0: they never slip). A real no-till drill on a side slope: 1 to 2 cm further downhill for each degree.</summary>
+    public double SlipDegPerRollDeg;
+
     public TruthMachine(VehicleSpec v, ToolSpec t, double slopeDeg, SystemSpec? sys = null)
     {
         V = v;
@@ -128,8 +132,33 @@ public sealed class TruthMachine
             var (de, dn) = Dir;
             E += de * v * h;
             N += dn * v * h;
+            Slip(v * h);
             FollowTool();
         }
+    }
+
+    /// <summary>What the implement leans at, by its own way across the slope: + = its right side lower.</summary>
+    public double ToolRollDeg => SlopeDeg * Math.Sin(Math.PI / 2 - ToolCentre.Heading);
+
+    // The wheels of a trailed implement give way downhill as they roll: sideways by the way rolled and the slip angle.
+    // The drawbar then holds them at their distance behind the pin (FollowTool), so the implement settles downhill.
+    private void Slip(double rolled)
+    {
+        if (SlipDegPerRollDeg == 0 || T.Type != "trailing") return;
+        double heading = ToolCentre.Heading;
+        double side = Math.Abs(rolled) * Math.Tan(SlipDegPerRollDeg * ToolRollDeg * Math.PI / 180);
+        ToolAxE += Math.Cos(heading) * side;
+        ToolAxN -= Math.Sin(heading) * side;
+    }
+
+    /// <summary>Where an antenna on a trailed implement is: <paramref name="behindPin"/> behind the drawbar's pin along
+    /// the implement, <paramref name="height"/> above the ground, so moved to the low side as the implement leans.</summary>
+    public (double E, double N) ToolAntenna(double behindPin, double height)
+    {
+        var (px, py) = HitchPin;
+        double heading = ToolCentre.Heading, side = height * Math.Sin(ToolRollDeg * Math.PI / 180);
+        return (px - Math.Sin(heading) * behindPin + Math.Cos(heading) * side,
+            py - Math.Cos(heading) * behindPin - Math.Sin(heading) * side);
     }
 
     private void FollowTool()

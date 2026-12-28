@@ -35,10 +35,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="ModuleLockTests.cs;SmartWasPathFromCycleTests.cs" />
-  </ItemGroup>
-
-  <ItemGroup>
     <None Update="YouTurn\Fixtures\*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

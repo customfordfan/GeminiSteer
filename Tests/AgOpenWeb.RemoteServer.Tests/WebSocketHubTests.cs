@@ -235,7 +235,26 @@ public class WebSocketHubTests
         Assert.That(lines.Last(), Does.EndWith("; it had control"), "the tablet that had control");
     }
 
-    // A tester's field, 21 Nov 2026: an outer boundary of 325 points, sent as the page's
+    [Test]
+    public async Task Text_from_a_page_stays_on_one_line_in_the_log()
+    {
+        // Any browser on the network may send these, an observer too: a line break in them
+        // would write a line of its own in the log, one that looks like the app's.
+        var log = new ConcurrentQueue<string>();
+        var hub = new WebSocketHub(new ControlAuthority()) { Log = log.Enqueue };
+        var page = new ScriptedSocket("diag.page|hidden\r\n[Steer settings] Ackermann 90 -> 0")
+        {
+            CloseText = "bye\n[Control] made up",
+        };
+        await hub.HandleAsync(page, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+
+        var lines = log.ToArray();
+        Assert.That(lines.Where(l => l.Contains('\n') || l.Contains('\r')), Is.Empty);
+        Assert.That(lines, Has.Some.Match(@"^\[Browser\] \w{6} page: hidden\\r\\n\[Steer settings\] Ackermann 90 -> 0$"));
+        Assert.That(lines, Has.Some.Contain(": bye\\n[Control] made up)"));
+    }
+
+    // Couto da Ribeira, 21 Nov 2026: a corrected outer boundary of 325 points, sent as the page's
     // "draw on map" sends it, became a field of 68 points and 1.36 ha (it was 13.24 ha). The hub
     // read into 1024 bytes and took each piece of a longer command as a command of its own, so
     // the first 1024 bytes were the whole boundary and the other pieces unknown commands.
@@ -298,6 +317,8 @@ public class WebSocketHubTests
     /// than the reader's buffer comes in pieces, as from a real socket.</summary>
     private sealed class ScriptedSocket(params string[] commands) : WebSocket
     {
+        /// <summary>The reason given with the close, if any.</summary>
+        public string? CloseText { get; init; }
         private int _next;
         private byte[]? _sending;
         private int _sent;
@@ -315,7 +336,9 @@ public class WebSocketHubTests
         public override Task<WebSocketReceiveResult> ReceiveAsync(ArraySegment<byte> buffer, CancellationToken ct)
         {
             if (_sending == null && _next >= commands.Length)
-                return Task.FromResult(new WebSocketReceiveResult(0, WebSocketMessageType.Close, true));
+                return Task.FromResult(CloseText is null
+                    ? new WebSocketReceiveResult(0, WebSocketMessageType.Close, true)
+                    : new WebSocketReceiveResult(0, WebSocketMessageType.Close, true, WebSocketCloseStatus.NormalClosure, CloseText));
             _sending ??= System.Text.Encoding.UTF8.GetBytes(commands[_next++]);
             int n = Math.Min(buffer.Count, _sending.Length - _sent);
             Array.Copy(_sending, _sent, buffer.Array!, buffer.Offset, n);

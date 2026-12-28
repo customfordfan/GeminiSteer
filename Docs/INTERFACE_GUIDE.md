@@ -43,7 +43,8 @@ Live readouts across the top of the screen. Most items are also buttons that ope
 5. **Pause info line** — the line beside it cycles through field name, work stats, and AB-line
    info; this freezes it on the current item.
 6. **GPS fix** — colored dot + label showing fix quality (RTK fixed, float, single…). Tap for full
-   GPS detail.
+   GPS detail. While the line is held after RTK was lost, the label also says by how much
+   ("GPS Fix, held 0.9 m"; fork only, see GPS_RECEIVERS.md).
 7. **Fullscreen** — hides the browser bars for a clean, full-screen display. Tap again to restore.
 
 ---
@@ -117,7 +118,12 @@ device is the operator.**
 1. **Contour** — toggle contour (follow-the-coverage) guidance.
 2. **Manual sections** — toggle manual control of the implement sections.
 3. **Auto sections** — toggle automatic section on/off based on coverage and boundaries.
-4. **U-Turn** — arm automatic U-turns at the headland.
+4. **U-Turn** — arm automatic U-turns at the headland. Switched off with AutoSteer on a pass of an
+   open track, a notice says so. AutoSteer then stops, saying U-turns are off, before an obstacle
+   chosen as *U-turn*, and at the end of a pass that leaves the field across a hard outer boundary
+   (an obstacle chosen otherwise, or a soft boundary, is driven as with U-turns on). There it follows
+   the line through the headland as far as a turn would have gone (the turn line: the boundary less
+   the U-turn distance) and stops.
 5. **AutoSteer** — the master engage/disengage for automatic steering.
 
 ### On-map overlay buttons
@@ -242,14 +248,18 @@ Opened from **Field Tools** on the left bar.
 
 - **Field Builder** — on-map editor with tabs for **Tracks**, **Headland**, and **Tram** lines.
   Each tab lets you add, edit (draw on the map), rename, and delete items. Headland can be drawn as
-  a line, a curve, or set to the whole boundary; Tram offers Wheel-Track / Edge modes and
+  a line, a curve, set to the whole boundary, or made along the passes of the active line (wide where
+  the passes end, for the U-turns, and narrow at the sides); Tram offers Wheel-Track / Edge modes and
   Left / Both / Right direction.
 - **Boundary** — build a field boundary by driving around it, importing a KML, drawing on satellite
   imagery, or building from driven tracks. While recording you can add/remove points, switch
   left/right side, and record at the antenna or the tool.
 - **Recorded Path** — record a path by driving it, then play it back (including reverse).
 - **GPS Offset Fix** — a compass D-pad (N/E/S/W with a center zero) to nudge your position a
-  centimeter at a time to correct GPS drift.
+  centimeter at a time to correct GPS drift. The offset is not saved: it is gone when the app
+  restarts. For a field drawn on a photo that is off the ground, line the tractor up with the
+  drawing, then press **Move the field instead**: the field's drawing moves by the opposite of the
+  offset and is saved, and the offset goes back to 0 (fork only).
 - **Delete Applied Area** / **Import Tracks** — clear worked-area paint, or import tracks from
   another field.
 

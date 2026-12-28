@@ -73,7 +73,8 @@ function placeCorner() {
   const rn = document.getElementById('rightnav'), lr = document.getElementById('lowerright');
   const clock = document.getElementById('clock'), bar = document.getElementById('bottomstack');
   if (!rn || !lr || !clock || !bar) return;
-  lr.style.right = ''; lr.style.bottom = ''; clock.style.bottom = '';
+  lr.style.right = ''; lr.style.bottom = ''; clock.style.bottom = ''; lr.classList.remove('under-row');
+  lr.classList.remove('fc-covered'); clock.classList.remove('fc-covered');
   const b = zoomRect(bar);
   // Screen pixels from the bottom edge to y, in the zoomed pixels bottom is set in.
   const above = (y, gap) => `${(innerHeight - y) / uiZoom + gap}px`;
@@ -95,11 +96,53 @@ function placeCorner() {
     lr.style.right = `calc(14px + var(--sar) + ${nav.width / uiZoom}px)`;
     lift();
   }
+  underSideCard(lr);
+  coveredBySideCard(lr, clock);
+}
+// The field data card and the area panel open beside the right nav, under the U-turn arrows
+// (css/map-hud.css). At a big UI size or on a short screen they reached down over the roll gauge
+// and the camera pad: on a tester's Surface at 115 % the card hid the roll and the zoom buttons.
+// The card keeps its place; while it is open over them the gauge and the pad go under it, one
+// above the other where they fit there, else side by side (shorter). Where neither fits above the
+// bottom bar and the clock (130 % and more on an 800 px screen) they stay and the card covers
+// them until it is closed. Measured on what the gauge draws: its SVG is wider than its picture.
+// Fork only.
+const sideCardRect = () => ['sb-fieldcard', 'area-panel'].map(id => zoomRect(document.getElementById(id))).find(q => q.width > 0);
+const rectsMeet = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+const cornerParts = () => [...document.querySelectorAll('#rollgauge > *, #campad > button')].map(zoomRect).filter(q => q.width > 0);
+function underSideCard(lr) {
+  const card = sideCardRect();
+  if (!card) return;
+  const meets = rectsMeet, parts = cornerParts;
+  if (!parts().some(q => meets(q, card))) return;
+  const keepOut = [...document.querySelectorAll('#bottomstack > *, #clock, #rightnav')].map(zoomRect).filter(q => q.width > 0);
+  const bottom = lr.style.bottom;
+  for (const row of [false, true]) {
+    lr.classList.toggle('under-row', row);
+    lr.style.bottom = bottom;
+    const top = Math.min(...parts().map(q => q.top)), r = zoomRect(lr);
+    lr.style.bottom = `${(innerHeight - r.bottom - (card.bottom + 8 * uiZoom - top)) / uiZoom}px`;
+    // On the screen across too: side by side, a row could reach past its left edge (Sourcery on fork #329).
+    if (parts().every(q => q.bottom <= innerHeight && q.left >= 0 && q.right <= innerWidth && !keepOut.some(k => meets(q, k)))) return;
+  }
+  lr.classList.remove('under-row');
+  lr.style.bottom = bottom;
+}
+// What the card still covers (the gauge and the pad where they could not go under it, the clock) is marked: a
+// see-through card (Screen & Alerts > Field Card Background) would show it between its rows, so it is hidden until
+// the card is closed (body.fc-see .fc-covered, css/fork-extras.css), as a solid card hides it. Fork only.
+function coveredBySideCard(lr, clock) {
+  const card = sideCardRect();
+  if (!card) return;
+  lr.classList.toggle('fc-covered', cornerParts().some(q => rectsMeet(q, card)));
+  clock.classList.toggle('fc-covered', rectsMeet(zoomRect(clock), card));
 }
 if (window.ResizeObserver) {
   const ro = new ResizeObserver(placeCorner);
   ro.observe(document.getElementById('rightnav'));
   ro.observe(document.getElementById('bottomstack'));
+  ro.observe(document.getElementById('sb-fieldcard')); // a card opening, closing or growing
+  ro.observe(document.getElementById('area-panel'));
 }
 addEventListener('resize', placeCorner);
 addEventListener('maparea', placeCorner);
@@ -140,6 +183,9 @@ function placeHud() {
     // No bar on screen (not connected yet): keep the CSS default, the bar's usual place.
     if (bottom > 0) root.setProperty('--bar-bottom', (bottom / uiZoom).toFixed(2) + 'px');
     else root.removeProperty('--bar-bottom');
+    // The field card and the area panel hang from it: moved with the same size, their observer saw nothing, and the
+    // gauge and the pad stayed where the card now covers them (Sourcery on fork #329).
+    placeCorner();
   }
 }
 if (window.ResizeObserver) {
@@ -171,11 +217,25 @@ function buildSkPaints() {
   SKP = {
     // Widths are set per frame in updateLineWidths() (world metres × pxPerM).
     boundary: mk('rgba(242,112,89,0.8)', 5), boundaryInner: mk('rgb(245,245,77)', 5), headland: mk('rgb(251,235,107)', 4),
+    // An obstacle's colour is its choice: a U-turn yellow (boundaryInner), go around blue, drive
+    // through grey and dashed; the one selected in the boundary menu is outlined white, the
+    // ones ticked there for deleting red.
+    boundaryGoRound: mk('rgb(77,208,245)', 5), boundaryDriveThru: mk('rgb(176,176,176)', 5, [6, 5]),
+    // A low obstacle (a ditch; fork only): its choice's colour with dark brown dashes over it.
+    boundaryLow: mk('rgb(74,46,22)', 5, [5, 5]),
+    boundarySel: mk('rgb(255,255,255)', 9), boundaryTicked: mk('rgb(229,57,53)', 11),
     // Out of bounds (#494, AgOpenGPS CFence / OpenGL.Designer): every boundary thick and red,
     // and an orange frame round the map.
     boundaryOut: mk('rgb(242,64,64)', 6), outFrame: mk('rgb(255,168,84)', 8),
+    // Show all lines (fork only): every saved line, hidden ones grey and dashed, the picked one thick yellow, fixed widths (px).
+    allLines: mk('rgb(90,200,255)', 3), allLinesShadow: mk('rgba(0,0,0,0.55)', 6),
+    allLinesHidden: mk('rgba(170,170,170,0.85)', 2, [8, 6]), allLinesPick: mk('rgb(255,226,60)', 6),
     track: mk('#ffd24a', 4), reference: mk('rgb(180,100,255)', 5, [9, 7]),
     guidance: mk('rgb(252,86,186)', 5), guidanceOutline: mk('rgb(0,0,0)', 15), uturn: mk('rgb(77,242,77)', 5), next: mk('rgb(0,200,200)', 4),
+    entryOffer: mk('rgb(77,242,77)', 5, [10, 8]), // the way to the start of the pass, offered (fork only)
+    // An area selected on the map to see what is left to paint in it (fork only): white, dashed, over a
+    // dark edge so it reads on the green coverage and on the aerial image alike. Fixed widths (px).
+    areaSel: mk('rgb(255,255,255)', 3, [12, 8]), areaSelShadow: mk('rgba(0,0,0,0.55)', 6),
     // Extra guidelines (adjacent passes) — green(51,153,50,153)
     // over a black shadow, both 0.3 m. Widths set per frame in updateLineWidths.
     extraGuide: mk('rgba(51,153,50,0.6)', 1), extraGuideShadow: mk('rgba(0,0,0,0.5)', 1),
@@ -188,6 +248,10 @@ function buildSkPaints() {
     hlEdit: mk('rgba(245,235,90,0.95)', 3), hlEditOff: mk('rgba(232,86,74,0.95)', 3),
     // Tram lines (wheel tracks) — orange, set per frame in drawTramLinesSk.
     tram: mk('rgba(255,140,60,0.9)', 2),
+    // The tram passes highlighted (fork only; Tool > Tram > Highlight tram passes): orange over a dark edge, fixed widths
+    // (px), and a wide orange glow under the line followed when it is one.
+    tramPass: mk('rgba(255,138,31,0.95)', 5), tramPassShadow: mk('rgba(0,0,0,0.45)', 8),
+    tramPassShown: mk('rgba(255,138,31,0.55)', 26),
     // AgOpenGPS's shadow on the current line: where the tool will land. Lighter than its 20 %
     // grey (shadowAreaGray), with clear edges, so it reads over the aerial image.
     toolBand: fill('rgba(220,220,220,0.3)'), toolBandEdge: mk('rgba(240,240,240,0.75)', 1.5),
@@ -195,8 +259,8 @@ function buildSkPaints() {
     recPath: mk('rgb(250,235,117)', 2), contourStrip: mk('rgb(250,235,107)', 2),
     // Individual finite row paths (#292 / #954) — distinct teal for inactive visible rows.
     rowPath: mk('rgba(0,220,180,0.65)', 2),
-    // AutoPath cross-width guidance passes (sky blue dashed) & guess-row seams (amber dashed).
-    autoPathPass: mk('rgba(56,189,248,0.88)', 2.5, [10, 6]),
+    // SureTrack cross-width guidance passes (sky blue dashed) & guess-row seams (amber dashed).
+    sureTrackPass: mk('rgba(56,189,248,0.88)', 2.5, [10, 6]),
     guessRow: mk('rgba(251,191,36,0.78)', 2, [5, 5]),
   };
   // Section footprint bars: one stroke paint per ColorCode (butt cap so adjacent

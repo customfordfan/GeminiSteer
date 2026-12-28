@@ -12,7 +12,7 @@ wwwroot/
 ├── js/             the client, one file per feature
 ├── transport.js    the WebSocket and the binary frames (pairs with WireCodec.cs)
 ├── i18n.js         the translation loader; i18n/<lang>.json the strings
-├── vendor/         CanvasKit (Skia in WebAssembly), bundled for offline use
+├── vendor/         CanvasKit (Skia in WebAssembly) and html-to-image (the Bug Report screenshot), bundled for offline use
 ├── icons/, sounds/
 └── manifest.webmanifest
 ```
@@ -39,9 +39,10 @@ Boundary frame's last byte). Test: `BoundaryRecorderPageTests`.
 |---|---|
 | `js/core.js` | The map canvas and its area, the model the transport feeds (`scene`, `tick`, `config`, `statusBar`…), units, render and camera state, the transport wiring, the tool width |
 | `js/alerts.js` | Host prompts and failure notices, alert sounds |
+| `js/gl-lost.js` | The map's graphics surface taken away (driver reset, display change): the page logs it and loads itself again, at most 3 times in 2 minutes |
 | `js/operator-text.js` | A host message of sentences with values (`OperatorText`): each sentence translated, a length in the operator's units |
 | `js/skia-setup.js` | Map theme, UI scale, the placement of the corner pad, panels and HUD, the Skia paints |
-| `js/map-input.js` | Camera controls (pan, zoom, tilt), map-tap capture, simulator drive keys, configured hotkeys |
+| `js/map-input.js` | Camera controls (pan, wheel zoom, two-finger pinch zoom and twist, tilt), map-tap capture, simulator drive keys, configured hotkeys |
 | `js/sim-bar.js` | The simulator bar |
 | `js/dialogs.js` | The dialog host and its cards: simulator coordinates, the lat/lon line, the shared confirm |
 | `js/osk.js` | The on-screen keyboard; the numeric-field filter |
@@ -55,21 +56,30 @@ Boundary frame's last byte). Test: `BoundaryRecorderPageTests`.
 | `js/network.js` | Network IO, NTRIP profiles and settings |
 | `js/fields.js` | Field Operations (fields and jobs), AgShare |
 | `js/app-menu.js` | The application menu: settings and tools, language, About, bug report |
+| `js/update-check.js` | Help › Check for Updates: asks GitHub whether the fork's beta is newer than this build and offers its file; asks every 6 hours by itself too, a newer beta putting a green dot on the File menu, Help and the button (`UpdateCheck`; fork only) |
+| `js/hand-tests.js` | The guided hand tests' window: the pack's list, then the test being done step by step (fork only, `Docs/HAND_TESTS.md`) |
+| `js/fork-extras.js` | The Fork Extras page: the fork's extras switched on or off on this computer (`extraOn`, `FX`), in groups that fold (`FX_GROUPS`), their page-side doors (fork only) |
+| `js/bar-buttons.js` | The Bar Buttons page: the buttons of the map's bars hidden on this computer (`data-bb`, `BAR_BUTTONS`), and the quick buttons on the bottom bar (`data-qb`, `QUICK_BUTTONS`; fork only) |
+| `js/machine-pictures.js` | Machine pictures imported by the operator (a `.zip` with `picture.png` and `machine.json`): the choice in Vehicle and Tool › Type, import, save and delete, the notes when the drawing's measures differ from the profile's, and the picture drawn on the map at its own scale (`MachinePictures`; fork only, `Docs/MACHINE_PICTURES.md`) |
 | `js/wizards.js` | Steer wizard, vehicle and tool picker |
 | `js/control.js` | Control authority (operator / observer, #397) and the right nav's actions |
 | `js/projection.js` | The screen matrix, `w2s` / `s2w` |
 | `js/overlays.js` | The per-frame DOM overlays: light bar text, HUDs, status bar, GPS and field cards, the bars' state, U-turn indicator |
+| `js/xte-filter.js` | The XTE display filter: the distance the light bar shows (a small one as 0 until it lasts), the tap on its number and its panel (`XteFilter`; fork only, Fork Extras › XTE display filter, off by definition) |
 | `js/hud-tools.js` | Lower-right cluster, the clock, charts, the tool panels (roll correction, offset fix, import tracks, recorded path, boundary recording), card dragging |
 | `js/card-pane.js` | The card pane (split layout, #456) and its drawer: Closed / Split / Full, the guidance strip |
 | `js/vt.js` | The VT painter and VT cards |
 | `js/web-cards.js` | Web cards |
 | `js/map-draw.js` | Skia map layers: lines and tracks, previews, flags, grid, hitch, vehicle, ground, imagery |
-| `js/map-layers.js` | Satellite tiles, coverage, tool footprint, light bar and steer bar |
+| `js/all-lines.js` | Show all lines: the right bar's button, every saved line drawn, a tap picks the nearest, the Use / Cancel box |
+| `js/work-textures.js` | The painted area's textures, one per kind of work (fork only) |
+| `js/map-layers.js` | Satellite tiles, coverage (plain or with its work's texture), tool footprint, light bar and steer bar |
+| `js/fps-test.js` | The frame rate test, started by frame.js only with `?fpstest` in the address (`startFpsTest`): views and looks of the painted area, fps and draw time (fork only) |
 | `js/frame.js` | `renderSkia`, the frame loop and its DOM updates; the start |
 
 The styles follow the same areas: `css/base.css` (safe areas, the map's area, the theme
 palette), `map-hud.css`, `panels.css`, `dialogs.css`, `map-side.css`, `cards.css`,
-`tool-panels.css`. `index.html` starts with a contents comment for the markup.
+`tool-panels.css`, and the fork's `fork-extras.css`. `index.html` starts with a contents comment for the markup.
 
 Each file starts with a line saying what it holds. To find where something is handled, search
 for the element's `id` or the command id (`transport.send('…`) across `js/`.
@@ -104,13 +114,23 @@ doesn't exist.
    a menu panel (`ln-hdr` header with title and ✕), written in English.
 2. **Style** in the `css/` file for that area (`panels.css` for a menu panel). The page has one
    typeface, `system-ui` (the body sets it, buttons and boxes inherit it): give a rule a size and a
-   weight, not a font of its own (numbers may use `ui-monospace`, as `.cfg-num`). Text with no font
-   of its own was in the browser's serif (Times New Roman) and buttons in its Arial before the body
-   set one (Roll Correction, GPS Offset Fix, Recorded Path, the chart titles). Test: `PageFontTests`.
+   weight, not a font of its own; numbers in boxes are `ui-monospace` (`.cfg-num`), words under an
+   icon 12 px, menu titles 16 px bold. Text with no font of its own was in the browser's serif
+   (Times New Roman) and buttons in its Arial before the body set one (Roll Correction, GPS Offset
+   Fix, Recorded Path, the chart titles). Test: `PageFontTests`.
    `.ln-panel`'s max-width and max-height keep a panel on the screen at a bigger UI size, and it
    scrolls: give it no `overflow: hidden` and no max-height of its own. A panel with bars that
    must stay (AutoSteer's title and Set/Act/Err bars) scrolls the part between them (`.as-body`).
    Test: `PanelFitTests`.
+   A button on a bar worked by a finger is 44 px wide or more: the section bar's fold arrow (28 px) was pressed
+   by mistake beside section 1. It is the last button in the bar, so the bar's first is section 1; the CSS places it on
+   the left. Test: `SectionBarMinimizeTests` (fork only).
+   A long explanation of a setting starts folded (fork only): the orange `.cfg-note` gets an `id` and
+   `hidden`, and its label a `?` button, `<button class="cfg-why" data-why="<the note's id>"
+   aria-expanded="false" aria-label="What it does">?</button>`, in a label marked `cfg-whyrow` with its
+   words in a `<span>`; `wireCfgControls` wires it (a tap or Enter shows or hides the note). Keep the note
+   to a sentence or two. The U-turn tab's notes made it scroll by more than half its height (a tester,
+   12 Dec 2026). Test: `UTurnTabNotesTests`.
 3. **Code** in the `js/` file for that feature, or a new one: open it with
    `lnOpen('<id>', '<nav button id>', populate)`, fill it from `config` / `statusBar` / `scene`,
    send changes with `cfgSend('<section>.<key>', value)` (a `config.set`) or
@@ -125,6 +145,16 @@ doesn't exist.
 
 Every command needs control: an observer (a browser without control) sees everything and
 changes nothing (#397).
+
+A tick box or button **whose state the host keeps** is drawn from the host's frame on every
+frame, so after a tap it shows the host's old value until the host's answer comes (a Status frame
+is up to half a second away). Keep the value tapped until a frame agrees or `HOLD_TAP_MS` (3 s,
+`js/sim-bar.js`) has gone by, as the sim bar's *realistic* box (`simRealShown`) and Network IO's
+*Steer the tractor for the implement* (`implSteerAsked`) do, and the Bar Buttons page's
+`PENDING_MS`. Never keep the page's own value because the box has the focus
+(`document.activeElement`): a tapped box keeps the focus, so it shows its own value until the
+operator taps somewhere else, and a tap the host refused or reversed is never put right (the
+steering switch stayed ticked after it was switched off). Test: the web client harness's S3.
 
 ## Checking a change
 

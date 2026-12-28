@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 
@@ -72,6 +73,109 @@ namespace AgOpenWeb.Models.Tool
             new(pivot.Easting + Math.Sin(heading) * x, pivot.Northing + Math.Cos(heading) * x, heading);
 
         /// <summary>
+        /// Where the point <paramref name="x"/> along the tractor (+ ahead of the rear axle) and
+        /// <paramref name="right"/> across it (+ to the right) goes while the pivot drives
+        /// <paramref name="pivotPath"/>: each point of the path moved x along the path's own
+        /// direction there (from the point before to the point after it) and right across it.
+        /// A U-turn and the way onto a pass are planned and driven for the pivot; a front
+        /// implement's working centre runs ahead of it and swings outside every bend of the path
+        /// (4.7 m ahead on a 5.4 m turn: on a 7.2 m circle, 1.8 m outside), so drawn for the
+        /// pivot the path is not where the implement goes. Fork only.
+        /// </summary>
+        public static List<Vec3> PathOfPointAhead(IReadOnlyList<Vec3> pivotPath, double x, double right = 0)
+        {
+            int n = pivotPath.Count;
+            var result = new List<Vec3>(n);
+            double heading = n > 0 ? pivotPath[0].Heading : 0;
+            for (int i = 0; i < n; i++)
+            {
+                // The nearest points before and after that are not this one again.
+                int a = i, b = i;
+                while (a > 0 && SamePlace(pivotPath[a], pivotPath[i])) a--;
+                while (b < n - 1 && SamePlace(pivotPath[b], pivotPath[i])) b++;
+                if (GeometryMath.DistanceSquared(pivotPath[a], pivotPath[b]) > 1e-12)
+                    heading = Math.Atan2(pivotPath[b].Easting - pivotPath[a].Easting, pivotPath[b].Northing - pivotPath[a].Northing);
+                var p = AlongTractor(pivotPath[i], heading, x);
+                // To the right of the way it goes: (cos, -sin) of the heading.
+                result.Add(new Vec3(p.Easting + Math.Cos(heading) * right, p.Northing - Math.Sin(heading) * right, heading));
+            }
+            return result;
+        }
+
+        private static bool SamePlace(Vec3 a, Vec3 b) =>
+            Math.Abs(a.Easting - b.Easting) < 1e-6 && Math.Abs(a.Northing - b.Northing) < 1e-6;
+
+        /// <summary>The longest step the pivot is pulled by in <see cref="PivotPathBehind"/>, m.</summary>
+        private const double PullStep = 0.05;
+
+        /// <summary>
+        /// The pivot's path while the point <paramref name="x"/> ahead of the rear axle on the
+        /// tractor's centre line drives <paramref name="pointPath"/>: the other way round from
+        /// <see cref="PathOfPointAhead"/>. The rear axle does not slide sideways, so the pivot
+        /// follows that point as a trailer follows its hitch, x behind it: on a steady bend of
+        /// radius ρ it runs on a circle of √(ρ² − x²) about the same centre, it comes into a bend
+        /// and out of it gradually (onto a straight as e^(−s/x)), and it never turns tighter than
+        /// that circle while the point's path bends no tighter than ρ. One pivot point for each
+        /// point of the path, in the same order, its heading the tractor's there. The tractor starts
+        /// in line with the path's first stretch. A U-turn planned for a front implement's centre
+        /// is turned into the path the pivot is steered on with it. Fork only.
+        /// </summary>
+        public static List<Vec3> PivotPathBehind(IReadOnlyList<Vec3> pointPath, double x)
+        {
+            int n = pointPath.Count;
+            var result = new List<Vec3>(n);
+            if (n == 0) return result;
+            if (x <= 0)
+            {
+                result.AddRange(pointPath);
+                return result;
+            }
+
+            // In line with the first stretch that has a length.
+            double heading = pointPath[0].Heading;
+            for (int i = 1; i < n; i++)
+            {
+                if (SamePlace(pointPath[i], pointPath[0])) continue;
+                heading = Math.Atan2(pointPath[i].Easting - pointPath[0].Easting, pointPath[i].Northing - pointPath[0].Northing);
+                break;
+            }
+
+            result.Add(AlongTractor(pointPath[0], ZeroToTwoPi(heading), -x));
+            for (int i = 1; i < n; i++)
+            {
+                double dE = pointPath[i].Easting - pointPath[i - 1].Easting;
+                double dN = pointPath[i].Northing - pointPath[i - 1].Northing;
+                double length = GeometryMath.Distance(pointPath[i - 1], pointPath[i]);
+                int steps = Math.Max(1, (int)Math.Ceiling(length / PullStep));
+                for (int k = 0; k < steps && length > 0; k++)
+                {
+                    double sE = dE / steps, sN = dN / steps;
+                    // The point's move across the tractor turns it: to the right of a heading h is
+                    // (cos h, -sin h). The turn is taken at the middle of the step.
+                    double first = (sE * Math.Cos(heading) - sN * Math.Sin(heading)) / x;
+                    double mid = heading + first / 2;
+                    heading += (sE * Math.Cos(mid) - sN * Math.Sin(mid)) / x;
+                }
+                result.Add(AlongTractor(pointPath[i], ZeroToTwoPi(heading), -x));
+            }
+            return result;
+        }
+
+        private static double ZeroToTwoPi(double heading)
+        {
+            heading %= 2 * Math.PI;
+            return heading < 0 ? heading + 2 * Math.PI : heading;
+        }
+
+        /// <summary>
+        /// How far ahead of the pivot a front implement works (a combine's header too: its tool
+        /// is a front one), 0 for any other mount. Negative if its working point is set behind
+        /// the rear axle.
+        /// </summary>
+        public static double FrontToolReach(VehicleConfig vehicle, ToolConfig tool) =>
+            Mount(tool) == ToolMount.FrontFixed ? AttachX(vehicle, tool) : 0;
+
+        /// <summary>
         /// How far a trailed tool's working centre is behind what pulls it (the hitch, or the TBT
         /// tank): the trailing hitch length plus AgOpenGPS's pivot distance
         /// (setTool_trailingToolToPivotLength, the Tool panel's Behind / Ahead): positive with the
@@ -107,7 +211,28 @@ namespace AgOpenWeb.Models.Tool
             TrailingToolToPivotLength: IsRigid(Mount(tool)) ? 0 : tool.TrailingToolToPivotLength,
             TankTrailingHitchLength: Mount(tool) == ToolMount.TBT ? tool.TankTrailingHitchLength : 0,
             Length: tool.Length,
-            TankRearHitchLength: Mount(tool) == ToolMount.TBT ? Math.Max(0.0, tool.TankRearHitchLength) : 0);
+            MaxAngle: TrailedMaxAngle(tool));
+
+        /// <summary>
+        /// The largest angle a trailed implement (a TBT tool's tank) makes with the tractor, radians; 0 for none
+        /// (<see cref="ToolConfig.TrailingMaxAngle"/>).
+        /// </summary>
+        public static double TrailedMaxAngle(ToolConfig tool) =>
+            tool.TrailingMaxAngle <= 0 ? 0 : Math.Max(tool.TrailingMaxAngle, ToolConfig.MinTrailingMaxAngle) * Math.PI / 180.0;
+
+        /// <summary>
+        /// <paramref name="heading"/>, a trailed implement's, held to <paramref name="maxAngle"/> (radians) either side of
+        /// <paramref name="pullHeading"/>, the heading of what pulls it: where its drawbar touches a rear tyre, the tyre
+        /// pushes it round with the tractor. A <paramref name="maxAngle"/> of 0 or less holds nothing. Fork only.
+        /// </summary>
+        public static double HoldTrailedAngle(double heading, double pullHeading, double maxAngle)
+        {
+            if (!(maxAngle > 0)) return heading;
+            double off = Math.IEEERemainder(heading - pullHeading, 2 * Math.PI); // -pi..pi, + to the right
+            if (Math.Abs(off) <= maxAngle) return heading;
+            double held = Math.IEEERemainder(pullHeading + Math.CopySign(maxAngle, off), 2 * Math.PI);
+            return held < 0 ? held + 2 * Math.PI : held;
+        }
 
         /// <summary>
         /// A stamp of every setting that moves the tool relative to the tractor: a value worked out
@@ -115,7 +240,6 @@ namespace AgOpenWeb.Models.Tool
         /// </summary>
         public static int Stamp(VehicleConfig vehicle, ToolConfig tool) => HashCode.Combine(
             Mount(tool), AttachX(vehicle, tool), tool.TrailingHitchLength,
-            tool.TrailingToolToPivotLength, tool.TankTrailingHitchLength, tool.Offset, tool.Length,
-            tool.TankRearHitchLength);
+            tool.TrailingToolToPivotLength, tool.TankTrailingHitchLength, tool.Offset, tool.Length, tool.TrailingMaxAngle);
     }
 }

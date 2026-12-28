@@ -50,7 +50,11 @@ public class SteerWizardZeroChecksTests
 
         /// <summary>A state update, as the host raises one per fix.</summary>
         public void Update(double roll = 0) =>
-            Service.StateUpdated += Raise.Event<EventHandler<VehicleStateSnapshot>>(Service, new VehicleStateSnapshot { Roll = roll });
+            Service.StateUpdated += Raise.Event<EventHandler<VehicleStateSnapshot>>(Service, new VehicleStateSnapshot
+            {
+                Roll = roll, RollRead = true,   // fork: with the roll as sent that gives it with the settings in force
+                RollSent = Store.Ahrs.IsRollInvert ? -(roll + Store.Ahrs.RollZero) : roll + Store.Ahrs.RollZero,
+            });
     }
 
     private static WasCalibrationStepViewModel WasStep(Module m)
@@ -223,6 +227,39 @@ public class SteerWizardZeroChecksTests
 
         Assert.That(Store.Ahrs.RollZero, Is.EqualTo(1.2).Within(0.01), "not 2.4");
         Assert.That(step.TestResult, Does.Contain("wait"));
+    }
+
+    [Test]
+    public void Zero_Roll_after_a_zero_set_by_anything_else_waits_for_a_roll_read_with_it()
+    {
+        // Fork, Sourcery on fork #674: a roll zero or Invert roll set while the step is shown (Zero Now, a profile loaded,
+        // a screen's setting) left the step's last roll, read with the settings before, to be added on the next press
+        Store.Ahrs.RollZero = 0;
+        var m = new Module();
+        var step = RollStep(m);
+        m.Update(roll: 1.2);
+        step.ZeroRollCommand.Execute(null);
+        Assert.That(Store.Ahrs.RollZero, Is.EqualTo(1.2).Within(1e-9));
+        m.Tick(5);
+        m.Update(roll: 0.4);   // the tractor moved
+
+        Store.Ahrs.RollZero = 2.0;   // set by something else
+        step.ZeroRollCommand.Execute(null);
+        Assert.That(Store.Ahrs.RollZero, Is.EqualTo(2.0), "the roll read before the change is not added");
+        Assert.That(step.TestResult, Does.Contain("wait"));
+        m.Tick(5);
+        step.ZeroRollCommand.Execute(null);
+        Assert.That(Store.Ahrs.RollZero, Is.EqualTo(2.0), "however long after, with no reading since");
+
+        m.Update(roll: -0.5);   // read with the zero set
+        step.ZeroRollCommand.Execute(null);
+        Assert.That(Store.Ahrs.RollZero, Is.EqualTo(1.5).Within(1e-9));
+
+        m.Tick(5);
+        m.Update(roll: 0.2);
+        Store.Ahrs.IsRollInvert = true;   // Invert roll set by a screen
+        step.ZeroRollCommand.Execute(null);
+        Assert.That(Store.Ahrs.RollZero, Is.EqualTo(1.5).Within(1e-9), "Invert roll changed: the same wait");
     }
 
     [Test]

@@ -27,7 +27,8 @@ public class ConfigurationService(
     ConfigurationStore configStore,
     IImplementPairingProfileService? pairingProfileService = null) : IConfigurationService
 {
-    private readonly IImplementPairingProfileService _pairingProfiles =
+    public ConfigurationStore Store => configStore;
+    public IImplementPairingProfileService PairingProfiles { get; } =
         pairingProfileService ?? new ImplementPairingProfileService(
             string.IsNullOrWhiteSpace(profileService.VehiclesDirectory)
                 ? string.Empty
@@ -35,15 +36,13 @@ public class ConfigurationService(
                     Path.GetDirectoryName(Path.GetFullPath(profileService.VehiclesDirectory)) ?? profileService.VehiclesDirectory,
                     "ImplementSteerPairings"));
 
-    public ConfigurationStore Store => configStore;
-
     public string ProfilesDirectory => profileService.VehiclesDirectory;
     public string ToolsDirectory => toolProfileService.ToolsDirectory;
-    public string PairingsDirectory => _pairingProfiles.PairingsDirectory;
-    public IImplementPairingProfileService PairingProfiles => _pairingProfiles;
+    public string PairingsDirectory => PairingProfiles.PairingsDirectory;
 
     public event EventHandler<string>? ProfileLoaded;
     public event EventHandler<string>? ProfileSaved;
+    public event EventHandler<VehicleProfileRename>? VehicleProfileRenamed;
 
     /// <summary>
     /// Recovery summary from the most recent <see cref="LoadProfiles"/>, or
@@ -52,6 +51,13 @@ public class ConfigurationService(
     /// <see cref="ProbeProfiles"/> instead.
     /// </summary>
     public ProfileLoadProbe? LastRecovery { get; private set; }
+
+    /// <inheritdoc/>
+    public bool LastToolProfileNotRead { get; private set; }
+
+    /// <inheritdoc/>
+    public bool LastToolSettingsFromVehicle { get; private set; }
+
 
     #region Profile Management
 
@@ -170,6 +176,8 @@ public class ConfigurationService(
         // can record it for the startup recovery prompt after the load.
         var probe = ProbeProfiles(vehicleName, toolName);
         Store.ProfileMigrationNote = null;
+        LastToolProfileNotRead = false;
+        LastToolSettingsFromVehicle = false;
 
         // profileService.Load transparently recovers from the .bak
         // last-known-good copy when the primary v2 file is damaged.
@@ -182,8 +190,9 @@ public class ConfigurationService(
         // Tool side is best-effort: a matching tool file may not exist yet
         // (pre-#346 user, no migration run, fresh install with no tool yet).
         // Failure leaves the tool/sections sub-store as the v1 reader (or
-        // CreateDefaultProfile path) populated it.
-        toolProfileService.Load(toolName, Store);
+        // CreateDefaultProfile path) populated it. Kept, for the picker to say so.
+        LastToolProfileNotRead = !toolProfileService.Load(toolName, Store);
+        LastToolSettingsFromVehicle = LastToolProfileNotRead && profileService.LastLoadCarriedTool;
 
         // A vehicle file from before the hitch moved to the vehicle loads with no hitch; a
         // format-2 tool loaded with it filled it in (HitchMigration). With no tool file to take it
@@ -194,16 +203,16 @@ public class ConfigurationService(
 
         LoadAutoSteerConfig(vehicleName);
 
-        Store.ActiveImplementPairingProfile = _pairingProfiles.LoadOrCreate(
-            Store.ActiveVehicleProfileName,
-            Store.ActiveToolProfileName,
-            ImplementLinkageTypeResolver.FromToolConfig(Store.Tool));
-
         // IsMetric source-of-truth lives in AppSettings. A legacy profile
         // may have written into Store.IsMetric above; either it's a fresh
         // value (migrate to AppSettings) or AppSettings is authoritative
         // and the profile's value is overridden.
         ReconcileIsMetricAfterProfileLoad();
+
+        Store.ActiveImplementPairingProfile = PairingProfiles.LoadOrCreate(
+            Store.ActiveVehicleProfileName,
+            Store.ActiveToolProfileName,
+            ImplementLinkageTypeResolver.FromToolConfig(Store.Tool));
 
         Store.HasUnsavedChanges = false;
 
@@ -236,9 +245,20 @@ public class ConfigurationService(
         return true;
     }
 
-    public void SaveProfiles(string vehicleName, string toolName)
+    public void SaveProfiles(string vehicleName, string toolName) =>
+        SaveProfiles(vehicleName, toolName, new ProfilesSaveOutcome());
+
+    /// <inheritdoc/>
+    public void SaveProfiles(string vehicleName, string toolName, ProfilesSaveOutcome outcome)
     {
-        profileService.Save(vehicleName, Store);
+        // fork: whether the vehicle profile was written is told to this save's caller: not until its save says so (a
+        // save that throws before it, or leaves a newer build's file as it is, is no save), and so after it whatever the
+        // tool profile's and the AutoSteer settings' saves do; in the caller's own object, never in one every save
+        // shares (Sourcery on fork #674)
+        outcome.VehicleProfileNotSaved = true;
+        outcome.ProfilesWritten = false;
+        bool vehicleWritten = profileService.Save(vehicleName, Store);
+        outcome.VehicleProfileNotSaved = !vehicleWritten;
         toolProfileService.Save(toolName, Store);
         SaveAutoSteerConfig(vehicleName);
 
@@ -256,13 +276,16 @@ public class ConfigurationService(
                 pairing.ToolProfileName = ImplementPairingKey.NormalizeName(toolName);
             }
 
-            if (pairing.TrustedSampleCount > 0 || _pairingProfiles.Exists(vehicleName, toolName))
+            if (pairing.TrustedSampleCount > 0 || PairingProfiles.Exists(vehicleName, toolName))
             {
-                _pairingProfiles.Save(pairing);
+                PairingProfiles.Save(pairing);
             }
         }
 
-        Store.HasUnsavedChanges = false;
+        // past the saves: a throw from here on is a subscriber's of the notices below, not a file (Sourcery on fork #674)
+        outcome.ProfilesWritten = true;
+        // a vehicle profile not written leaves what was changed unsaved (Sourcery on fork #674)
+        if (vehicleWritten) Store.HasUnsavedChanges = false;
         Store.OnProfileSaved();
         ProfileSaved?.Invoke(this, vehicleName);
     }
@@ -293,26 +316,55 @@ public class ConfigurationService(
     /// the store's ActiveVehicleProfileName/Path and AppSettings.LastUsedVehicleProfile
     /// follow the rename so the active pointer survives. Returns false on
     /// collision / missing source. Throws on I/O failure.
+    /// Fork: a name that is not a file in the profiles folder (a folder separator in it) is
+    /// refused, and a rename whose AutoSteer file can't follow it is put back (Sourcery on fork
+    /// #464): renamed without it, the profile loaded the defaults. The new name is held to what a
+    /// screen lets a profile be called (<see cref="ProfileNames.WhyNot"/>: no <c>.AutoSteer</c> at
+    /// its end, no <c>a/../b</c>), and the AutoSteer file's failure is thrown with what the disk
+    /// said, the rename put back; when it can't be put back, the app follows the profile to its new
+    /// name, so the active pointer and the disk agree, and the message says where the AutoSteer
+    /// file stayed (Sourcery on fork #513).
     /// </summary>
     public bool RenameVehicleProfile(string oldName, string newName)
     {
+        if (!InProfilesFolder(oldName) || ProfileNames.WhyNot(newName) != null || !InProfilesFolder(newName))
+            return false;
         if (!profileService.Rename(oldName, newName))
             return false;
+        try
+        {
+            MoveAutoSteerConfig(oldName, newName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            bool putBack;
+            try { putBack = profileService.Rename(newName, oldName); }
+            catch (Exception back) when (back is IOException or UnauthorizedAccessException) { putBack = false; }
+            if (putBack)
+                throw new IOException(
+                    $"its AutoSteer settings could not be renamed with it ({ex.Message}), so it keeps its name", ex);
+            FollowVehicleRename(oldName, newName);
+            throw new IOException(
+                $"it is now '{newName}', but its AutoSteer settings could not follow ({ex.Message}) and the rename " +
+                $"could not be put back: they are still in '{oldName}.AutoSteer.json'", ex);
+        }
 
-        _pairingProfiles.RenameVehicle(oldName, newName);
+        FollowVehicleRename(oldName, newName);
+        try { PairingProfiles.RenameVehicle(oldName, newName); } catch { }
+        return true;
+    }
 
+    /// <summary>The active pointer and the listeners follow a vehicle profile to its new name.</summary>
+    private void FollowVehicleRename(string oldName, string newName)
+    {
         if (string.Equals(Store.ActiveVehicleProfileName, oldName, StringComparison.OrdinalIgnoreCase))
         {
             Store.ActiveVehicleProfileName = newName;
             Store.ActiveVehicleProfilePath = Path.Combine(profileService.VehiclesDirectory, $"{newName}.json");
-            if (Store.ActiveImplementPairingProfile is not null)
-            {
-                Store.ActiveImplementPairingProfile.VehicleProfileName = ImplementPairingKey.NormalizeName(newName);
-            }
             settingsService.Settings.LastUsedVehicleProfile = newName;
             settingsService.Save();
         }
-        return true;
+        VehicleProfileRenamed?.Invoke(this, new VehicleProfileRename(oldName, newName));
     }
 
     /// <summary>
@@ -323,19 +375,14 @@ public class ConfigurationService(
         if (!toolProfileService.Rename(oldName, newName))
             return false;
 
-        _pairingProfiles.RenameTool(oldName, newName);
-
         if (string.Equals(Store.ActiveToolProfileName, oldName, StringComparison.OrdinalIgnoreCase))
         {
             Store.ActiveToolProfileName = newName;
             Store.ActiveToolProfilePath = Path.Combine(toolProfileService.ToolsDirectory, $"{newName}.json");
-            if (Store.ActiveImplementPairingProfile is not null)
-            {
-                Store.ActiveImplementPairingProfile.ToolProfileName = ImplementPairingKey.NormalizeName(newName);
-            }
             settingsService.Settings.LastUsedToolProfile = newName;
             settingsService.Save();
         }
+        try { PairingProfiles.RenameTool(oldName, newName); } catch { }
         return true;
     }
 
@@ -348,10 +395,7 @@ public class ConfigurationService(
         if (string.Equals(Store.ActiveVehicleProfileName, name, StringComparison.OrdinalIgnoreCase))
             return false;
         bool deleted = profileService.Delete(name);
-        if (deleted)
-        {
-            _pairingProfiles.DeleteAllForVehicle(name);
-        }
+        if (deleted) { try { PairingProfiles.DeleteAllForVehicle(name); } catch { } }
         return deleted;
     }
 
@@ -363,10 +407,7 @@ public class ConfigurationService(
         if (string.Equals(Store.ActiveToolProfileName, name, StringComparison.OrdinalIgnoreCase))
             return false;
         bool deleted = toolProfileService.Delete(name);
-        if (deleted)
-        {
-            _pairingProfiles.DeleteAllForTool(name);
-        }
+        if (deleted) { try { PairingProfiles.DeleteAllForTool(name); } catch { } }
         return deleted;
     }
 
@@ -391,9 +432,6 @@ public class ConfigurationService(
 
             var autoSteerPath = Path.Combine(ProfilesDirectory, $"{name}.AutoSteer.json");
             if (File.Exists(autoSteerPath)) File.Delete(autoSteerPath);
-
-            if (_pairingProfiles.DeleteAllForVehicle(name) > 0) deleted = true;
-            if (_pairingProfiles.DeleteAllForTool(name) > 0) deleted = true;
         }
         catch
         {
@@ -524,6 +562,12 @@ public class ConfigurationService(
         settingsService.Save();
     }
 
+    public bool TrySaveAppSettings()
+    {
+        ApplyStoreToAppSettings(settingsService.Settings);
+        return settingsService.Save();
+    }
+
     /// <summary>
     /// Reconcile the device-scoped <see cref="AppSettings.IsMetric"/> with
     /// whatever value a vehicle profile just wrote into the store. Called
@@ -571,6 +615,11 @@ public class ConfigurationService(
         // STATE moved to PersistentAppState).
         store.Display.StartFullscreen = settings.StartFullscreen;
         store.Display.ImageryVisible = settings.ImageryVisible;
+        store.Display.RollingWheels = settings.RollingWheels;
+        store.Display.FieldCardOpacity = settings.FieldCardOpacity; // fork only
+        store.ForkExtras.Off = ForkExtras.FromSaved(settings.ForkExtrasOff, settings.ForkExtrasOn); // fork only
+        store.ForkExtras.HiddenButtons = BarButtons.FromKeys(settings.BarButtonsHidden);
+        store.ForkExtras.QuickButtons = QuickButtons.FromKeys(settings.QuickButtons);
         store.Display.SvennArrowVisible = settings.SvennArrowVisible;
         store.Display.KeyboardEnabled = settings.KeyboardEnabled;
         store.Display.HeadlandDistanceVisible = settings.HeadlandDistanceVisible;
@@ -593,7 +642,7 @@ public class ConfigurationService(
         store.Display.GridVisible = settings.GridVisible;
         store.Display.CompassVisible = settings.CompassVisible;
         store.Display.SpeedVisible = settings.SpeedVisible;
-        store.Display.ElevationLogEnabled = settings.ElevationLogEnabled;
+        store.Display.ElevationLogEnabled = settings.GroundLogEnabled;
         store.Display.PolygonsVisible = settings.PolygonsVisible;
         store.Display.SpeedometerVisible = settings.SpeedometerVisible;
         store.Display.LineSmoothEnabled = settings.LineSmoothEnabled;
@@ -620,6 +669,14 @@ public class ConfigurationService(
         store.Connections.AgShareApiKey = settings.AgShareApiKey;
         store.Connections.AgShareEnabled = settings.AgShareEnabled;
         store.Connections.RtcmBroadcast = settings.RtcmBroadcast;
+        store.Connections.ImplementGpsEnabled = settings.ImplementGpsEnabled;
+        store.Connections.ImplementGpsAntennaHeight = settings.ImplementGpsAntennaHeight;
+        store.Connections.ImplementGpsAntennaRight = settings.ImplementGpsAntennaRight;
+        store.Connections.ImplementGpsAntennaBehindHitch = settings.ImplementGpsAntennaBehindHitch;
+        store.Connections.ImplementGpsRollInvert = settings.ImplementGpsRollInvert;
+        store.Connections.ImplementGpsRollZero = settings.ImplementGpsRollZero;
+        store.Connections.ImplementGpsWorkSwitch = settings.ImplementGpsWorkSwitch;
+        store.Connections.ImplementSteerEnabled = settings.ImplementSteerEnabled;
         store.Connections.SendCorrectedPosition = settings.SendCorrectedPosition;
         store.Connections.NtripEnabled = settings.NtripEnabled;
         store.Connections.NtripProfilePerField = settings.NtripProfilePerField;
@@ -630,8 +687,6 @@ public class ConfigurationService(
         store.Connections.IsImuConfigured = settings.IsImuConfigured;
         store.Connections.IsAutoSteerConfigured = settings.IsAutoSteerConfigured;
         store.Connections.IsMachineConfigured = settings.IsMachineConfigured;
-        store.Connections.ImplementReceiverSource = settings.ImplementReceiverSource;
-        store.Connections.ImplementReceiverPort = settings.ImplementReceiverPort;
 
         // Hotkey bindings
         if (settings.HotkeyBindings.Count > 0)
@@ -655,6 +710,12 @@ public class ConfigurationService(
         // STATE is persisted by PersistentStateService).
         settings.StartFullscreen = store.Display.StartFullscreen;
         settings.ImageryVisible = store.Display.ImageryVisible;
+        settings.RollingWheels = store.Display.RollingWheels;
+        settings.FieldCardOpacity = store.Display.FieldCardOpacity; // fork only
+        settings.ForkExtrasOff = ForkExtras.ToSavedOff(store.ForkExtras.Off); // fork only
+        settings.ForkExtrasOn = ForkExtras.ToSavedOn(store.ForkExtras.Off);
+        settings.BarButtonsHidden = BarButtons.ToKeys(store.ForkExtras.HiddenButtons);
+        settings.QuickButtons = QuickButtons.ToKeys(store.ForkExtras.QuickButtons);
         settings.SvennArrowVisible = store.Display.SvennArrowVisible;
         settings.KeyboardEnabled = store.Display.KeyboardEnabled;
         settings.HeadlandDistanceVisible = store.Display.HeadlandDistanceVisible;
@@ -672,7 +733,7 @@ public class ConfigurationService(
         settings.GridVisible = store.Display.GridVisible;
         settings.CompassVisible = store.Display.CompassVisible;
         settings.SpeedVisible = store.Display.SpeedVisible;
-        settings.ElevationLogEnabled = store.Display.ElevationLogEnabled;
+        settings.GroundLogEnabled = store.Display.ElevationLogEnabled;
         settings.PolygonsVisible = store.Display.PolygonsVisible;
         settings.SpeedometerVisible = store.Display.SpeedometerVisible;
         settings.LineSmoothEnabled = store.Display.LineSmoothEnabled;
@@ -699,6 +760,14 @@ public class ConfigurationService(
         settings.AgShareApiKey = store.Connections.AgShareApiKey;
         settings.AgShareEnabled = store.Connections.AgShareEnabled;
         settings.RtcmBroadcast = store.Connections.RtcmBroadcast;
+        settings.ImplementGpsEnabled = store.Connections.ImplementGpsEnabled;
+        settings.ImplementGpsAntennaHeight = store.Connections.ImplementGpsAntennaHeight;
+        settings.ImplementGpsAntennaRight = store.Connections.ImplementGpsAntennaRight;
+        settings.ImplementGpsAntennaBehindHitch = store.Connections.ImplementGpsAntennaBehindHitch;
+        settings.ImplementGpsRollInvert = store.Connections.ImplementGpsRollInvert;
+        settings.ImplementGpsRollZero = store.Connections.ImplementGpsRollZero;
+        settings.ImplementGpsWorkSwitch = store.Connections.ImplementGpsWorkSwitch;
+        settings.ImplementSteerEnabled = store.Connections.ImplementSteerEnabled;
         settings.SendCorrectedPosition = store.Connections.SendCorrectedPosition;
         settings.NtripEnabled = store.Connections.NtripEnabled;
         settings.NtripProfilePerField = store.Connections.NtripProfilePerField;
@@ -709,8 +778,6 @@ public class ConfigurationService(
         settings.IsImuConfigured = store.Connections.IsImuConfigured;
         settings.IsAutoSteerConfigured = store.Connections.IsAutoSteerConfigured;
         settings.IsMachineConfigured = store.Connections.IsMachineConfigured;
-        settings.ImplementReceiverSource = store.Connections.ImplementReceiverSource;
-        settings.ImplementReceiverPort = store.Connections.ImplementReceiverPort;
 
         // Simulator config — only the Enabled preference (position is state).
         settings.SimulatorEnabled = store.Simulator.Enabled;
@@ -739,6 +806,55 @@ public class ConfigurationService(
     private string GetAutoSteerConfigPath(string profileName)
     {
         return Path.Combine(ProfilesDirectory, $"{profileName}.AutoSteer.json");
+    }
+
+    /// <summary>
+    /// The renamed vehicle's AutoSteer file goes with it (fork; Sourcery on fork #407): left under the
+    /// old name, the renamed profile loaded with no AutoSteer file, the defaults (gains, Minimum To
+    /// Move, the WAS zero and counts, the left / right values), at the next start or whenever it was
+    /// loaded again. A file under the new name is an older profile's that was deleted (a profile's
+    /// delete leaves its AutoSteer file, and the rename has made sure no profile has that name): the
+    /// renamed profile's own takes its place, and with none of its own the old file is deleted, or
+    /// the renamed profile would load that deleted profile's settings (Sourcery on fork #464). A
+    /// rename by letter case alone too (Sourcery on fork #513): with no file under the old name, a
+    /// file under the new one is another file, a deleted profile's on a disk that tells case apart
+    /// (on one that does not, there is none, as it would be the old name's). Throws what the disk
+    /// said when it refused: the caller puts the rename back.
+    /// </summary>
+    private void MoveAutoSteerConfig(string oldName, string newName)
+    {
+        var from = GetAutoSteerConfigPath(oldName);
+        var to = GetAutoSteerConfigPath(newName);
+        if (string.Equals(from, to, StringComparison.Ordinal))
+            return;
+        if (File.Exists(from))
+            File.Move(from, to, overwrite: true);
+        else if (File.Exists(to))
+            File.Delete(to);
+    }
+
+    /// <summary>
+    /// Is <paramref name="name"/> a profile in the profiles folder, not a path out of it (fork;
+    /// Sourcery on fork #464)? The screens refuse such a name (<see cref="ProfileNames.WhyNot"/>);
+    /// the service does not take one either, as a rename moves and overwrites files by it: a name
+    /// with a folder separator in it is refused, <c>a/../b</c> too, whose path ends in the folder
+    /// (Sourcery on fork #513).
+    /// </summary>
+    private bool InProfilesFolder(string name)
+    {
+        if (string.IsNullOrEmpty(name) || name is "." or ".."
+            || name.IndexOfAny(new[] { '/', '\\', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }) >= 0)
+            return false;
+        try
+        {
+            var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(ProfilesDirectory));
+            return string.Equals(Path.GetDirectoryName(Path.GetFullPath(GetAutoSteerConfigPath(name))), folder,
+                StringComparison.Ordinal);
+        }
+        catch (Exception)
+        {
+            return false; // not a path at all
+        }
     }
 
     /// <summary>
@@ -782,6 +898,9 @@ public class ConfigurationService(
                 LightbarEnabled = a.LightbarEnabled,
                 SteerBarEnabled = a.SteerBarEnabled,
                 GuidanceBarOn = a.GuidanceBarOn,
+                // Fork: the XTE display filter, beside the light bar's own.
+                XteFilterMinCm = a.XteFilterMinCm,
+                XteFilterSeconds = a.XteFilterSeconds,
             };
             File.WriteAllText(path, JsonSerializer.Serialize(dto, JsonOptions));
         }

@@ -11,17 +11,21 @@
 // to ConfigurationStore). Grows one entry per sub-phase.
 // Navigation: top-level buttons open a panel; sub-panels (vehicle/tool config) are
 // reached from the hub and carry a Back button. One panel open at a time.
-const LN_NAV_PANELS = ['screenalerts', 'tools', 'rollcorr', 'fieldtools', 'fieldbuilder', 'offsetfix', 'importtracks', 'recpath', 'boundarymenu', 'boundaryplayer', 'kmlboundary', 'vehtoolhub', 'vehiclecfg', 'toolcfg', 'autosteercfg', 'networkio', 'ntripsettings', 'systemdata', 'ntripprofiles', 'ntripeditor', 'smartwas', 'fieldops', 'fieldsandjobs', 'newfield', 'fromexisting', 'isoimport', 'kmlimport', 'resumejob', 'agsettings', 'agupload', 'agdownload', 'filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'updates', 'about', 'bugreport'];
+const LN_NAV_PANELS = ['screenalerts', 'tools', 'rollcorr', 'tractorturn', 'fieldtools', 'fieldbuilder', 'offsetfix', 'importtracks', 'recpath', 'boundarymenu', 'boundaryplayer', 'kmlboundary', 'vehtoolhub', 'vehiclecfg', 'toolcfg', 'autosteercfg', 'networkio', 'ntripsettings', 'rollturn', 'systemdata', 'ntripprofiles', 'ntripeditor', 'smartwas', 'linetune', 'fieldops', 'fieldsandjobs', 'newfield', 'fromexisting', 'isoimport', 'kmlimport', 'resumejob', 'agsettings', 'agupload', 'agdownload', 'filemenu', 'appsettings', 'language', 'viewsettings', 'logviewer', 'hotkeys', 'help', 'about', 'bugreport'];
 // Watch-the-tractor panels opt OUT of the light-dismiss scrim — the map must stay
 // interactive (pan/zoom to follow the tractor while capturing). They close only via
 // the header (Back / ✕).
 // The bug report panel too: leave it open while driving and press the button the
 // moment a problem shows, since the dump holds only the last 60 s of GPS data.
-const NO_SCRIM = new Set(['smartwas', 'recpath', 'boundaryplayer', 'fieldbuilder', 'bugreport', 'ntripsettings', 'ntripprofiles', 'ntripeditor']);
+// boundarymenu: the map stays live beside it, to pick an obstacle's row by tapping it.
+// rollturn, tractorturn: the map stays live while the implement or the tractor is turned round for its roll zero (fork only).
+const NO_SCRIM = new Set(['smartwas', 'linetune', 'recpath', 'boundaryplayer', 'boundarymenu', 'fieldbuilder', 'bugreport', 'ntripsettings', 'ntripprofiles', 'ntripeditor', 'rollturn', 'tractorturn']);
 const lnScrim = document.getElementById('ln-scrim');
 // The panels whose settings belong to the vehicle and implement profiles.
 const PROFILE_PANELS = ['vehiclecfg', 'toolcfg', 'autosteercfg'];
 function lnCloseAll() {
+  if (mapTap && mapTap.bmTool) endMapTap(); // the boundary menu's circle taps end with it
+  lnStopLineTune();
   if (PROFILE_PANELS.some(id => document.getElementById(id).classList.contains('open'))) {
     // A box still being typed in sends its value when it loses focus, after this tap: blur it
     // first so the value is in before the save (as Save Profile does).
@@ -41,12 +45,24 @@ function lnCloseAll() {
   document.getElementById('ln-tools').classList.remove('active');
   document.getElementById('ln-fieldtools').classList.remove('active');
 }
+// Tune on Line moves the line and steers with the values it tries while it runs (Waiting, Measuring): its panel
+// going (its ✕ or Back, another menu opened) stops the run, so nothing changes the steering with its status and
+// its Stop out of sight. Only the screen in control sends it (another's would be dropped). Fork only (Sourcery on
+// the review copy of official #805). Sent whatever the last Status frame said: a run started just before the
+// panel closed is not in it yet, and the host's stop changes nothing outside a run (a value found still waits
+// for its answer; Sourcery on fork #642).
+function lnStopLineTune() {
+  if (!document.getElementById('linetune').classList.contains('open')) return;
+  if (iHoldControl) transport.send('linetune.stop');
+}
 // Panels that show fields, jobs, tracks or profiles from disk. The host reads those lists when
 // they change, not in its loop (#604); opening one asks it to read them again, which also shows
 // a folder copied in by hand. (The Import folder's pickers ask with import.scan, #603.)
 const LIST_PANELS = new Set(['fieldops', 'fieldsandjobs', 'newfield', 'fromexisting', 'resumejob',
   'agupload', 'agdownload', 'importtracks', 'ntripprofiles', 'ntripeditor', 'vehtoolhub']);
 function lnOpen(panelId, navBtnId, onOpen) {
+  // A panel of a part the installer locked is not opened (fork only, js/installer-lock.js; the host refuses its commands too).
+  if (typeof installerLockRefuses === 'function' && installerLockRefuses(panelId)) return;
   // Opening a menu leaves an AB line being drawn on the map, like Esc (#399).
   if (abFlow === 'straight' || abFlow === 'curve') abCancel();
   lnCloseAll();

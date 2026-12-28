@@ -107,6 +107,98 @@ public class VehicleToolHubPageTests
             """), Is.EqualTo("veh=Puma tool=Boom | veh=Puma tool=Seeder"));
     }
 
+    // A new tool by its implement (fork only): the list above the tool's name box, on the page's own IMPLEMENT_PICTURES.
+    [Test]
+    public void An_implement_chosen_names_the_new_tool_and_New_sends_its_picture_and_type()
+    {
+        Assert.That(Run("""
+            open(); implement(5); out(HUB.toolName.value + ' '); press('new', 'tool'); out(sent.join(','));
+            """), Is.EqualTo("Manure spreader profile.new|tool\tManure spreader\t5\ttrailing"));
+    }
+
+    [Test]
+    public void The_name_an_implement_gives_can_be_changed_and_a_name_already_typed_is_kept()
+    {
+        Assert.That(Run("""
+            open(); implement(5); type('tool', 'Muckspreader'); press('new', 'tool');
+            type('tool', 'Old Joe'); implement(30); press('new', 'tool');
+            out(sent.join(','));
+            """), Is.EqualTo("profile.new|tool\tMuckspreader\t5\ttrailing,profile.new|tool\tOld Joe\t30\trear"));
+    }
+
+    [Test]
+    public void The_name_an_implement_gives_is_a_free_one_and_changes_with_the_implement()
+    {
+        Assert.That(Run("""
+            frame({ tools: ['Drill', 'Boom', 'MANURE spreader', 'Manure spreader 2'] });
+            open(); implement(5); out(HUB.toolName.value);
+            implement(2); out(' | ' + HUB.toolName.value);
+            implement(''); out(' | ' + HUB.toolName.value + ' | ');
+            pick('tool', 'Boom'); implement(26); out(HUB.toolName.value);
+            """), Is.EqualTo("Manure spreader 3 | Front sprayer boom |  | Power harrow + seed drill"));
+    }
+
+    [Test]
+    public void The_name_of_the_tool_just_made_is_not_kept_for_the_next_one()
+    {
+        Assert.That(Run("""
+            open(); implement(5); type('tool', 'Muckspreader'); press('new', 'tool');
+            frame({ activeTool: 'Muckspreader', tools: ['Drill', 'Boom', 'Muckspreader'] });
+            implement(2); out(HUB.toolName.value);
+            """), Is.EqualTo("Front sprayer boom"));
+    }
+
+    [Test]
+    public void The_implement_chosen_is_let_go_once_the_tool_is_made_a_profile_is_picked_or_the_picker_opens_again()
+    {
+        Assert.That(Run("""
+            const row = () => out(`[${HUB.implement.value}]`);
+            open(); implement(5); frame(); row();
+            frame({ activeTool: 'Manure spreader', tools: ['Drill', 'Boom', 'Manure spreader'] }); row();
+            implement(5); pick('tool', 'Boom'); row();
+            implement(5); close(); open(); row();
+            type('tool', 'Plain'); press('new', 'tool'); out(sent.join(','));
+            """), Is.EqualTo("[5][][][]profile.new|tool\tPlain"), "a tool with no implement chosen is made as before");
+    }
+
+    [Test]
+    public void The_implements_are_those_of_the_vehicle_in_use()
+    {
+        Assert.That(Run("""
+            const ids = () => out(HUB.implement.options.map(o => o.value).filter(v => v).length + ' ');
+            open(); ids(); implement(5);
+            vehicleType = 1; settingsFrame(); ids(); out(`[${HUB.implement.value}] `); implement(3); out(HUB.toolName.value);
+            """), Is.EqualTo("29 2 [] Grain header"));
+    }
+
+    [Test]
+    public void With_the_map_drawings_off_a_new_tool_has_no_implement()
+    {
+        Assert.That(Run("""
+            open(); implement(5); drawings = false; press('new', 'tool'); out(sent.join(','));
+            """), Is.EqualTo("profile.new|tool\tManure spreader"));
+    }
+
+    [Test]
+    public void The_name_of_every_implement_can_name_a_profile_in_every_language()
+    {
+        // ProfileNames refuses what no file can be called; a translation may hold a colon, a slash or its own comma.
+        var names = Run("""
+            const fs = require('fs'), dir = process.env.AOW_I18N;
+            for (const file of ['', ...fs.readdirSync(dir).filter(f => f.endsWith('.json'))]) {
+              const words = file ? JSON.parse(fs.readFileSync(dir + '/' + file, 'utf8')) : {};
+              globalThis.tr = s => words[s] || s;
+              for (const q of IMPLEMENT_PICTURES) out(file + '\t' + q.id + '\t' + implementProfileName(q, []) + '\n');
+            }
+            """).Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split('\t')).ToList();
+        Assert.That(names, Has.Count.GreaterThan(31 * 10));
+        Assert.Multiple(() =>
+        {
+            foreach (var n in names)
+                Assert.That(AgOpenWeb.Services.Profile.ProfileNames.WhyNot(n[2]), Is.Null, string.Join(' ', n));
+        });
+    }
+
     [Test]
     public void A_profiles_frame_and_every_way_the_picker_opens_call_it_as_the_tests_do()
     {
@@ -120,10 +212,40 @@ public class VehicleToolHubPageTests
             "a new way to open the picker: check it starts on the profiles in use");
     }
 
+    // Fork (6 Dec 2026): the lines the fork wrote first, kept beside the tests that run them.
+    [Test]
+    public void Opening_the_picker_shows_the_profiles_in_use_and_a_frame_keeps_a_pick_only_while_they_stay()
+    {
+        var wizards = File.ReadAllText(Path.Combine(WwwRoot(), "js", "wizards.js"));
+        // A name picked is kept only when asked, and only if it is still in the list.
+        Assert.That(wizards, Does.Contain("sel.value = keepPick && entries.some(e => e.name === prev) ? prev : activeName;"));
+        // Kept only by a profiles frame, and only while that column's profile in use is the one shown.
+        Assert.That(wizards, Does.Contain("const keepVeh = keepPick === true && profiles.activeVehicle === hubShownVeh;"));
+        Assert.That(wizards, Does.Contain("const keepTool = keepPick === true && profiles.activeTool === hubShownTool;"));
+        Assert.That(wizards, Does.Contain("if (document.getElementById('vehtoolhub').classList.contains('open')) refreshHub(true); }"));
+
+        // Every way the picker opens calls refreshHub with no argument (lnOpen calls onOpen()): the
+        // lists start on the profiles in use.
+        foreach (var file in new[] { "left-nav.js", "field-builder.js" })
+        {
+            var js = File.ReadAllText(Path.Combine(WwwRoot(), "js", file));
+            Assert.That(js, Does.Contain("lnOpen('vehtoolhub', 'ln-vehicle', refreshHub)"), file);
+        }
+        var all = string.Concat(Directory.GetFiles(Path.Combine(WwwRoot(), "js"), "*.js").Select(File.ReadAllText));
+        Assert.That(Regex.Matches(all, @"lnOpen\('vehtoolhub'").Count, Is.EqualTo(2),
+            "a new way to open the picker: check it starts on the profiles in use");
+    }
+
     private static string Run(string body)
     {
         var script = new StringBuilder("""
             const sent = [];
+            let vehicleType = 0, drawings = true;
+            const FX = { MAP_DRAWINGS: 1 }, extraOn = () => drawings;
+            const cfgGet = key => key === 'vehicle.type' ? vehicleType : 0;
+            const buttons = {};
+            for (const kind of ['vehicle', 'tool']) for (const act of ['new', 'delete', 'rename', 'reset'])
+              buttons[act + kind] = { dataset: { kind, act }, addEventListener(type, fn) { this.press = fn; } };
             // A select as a browser keeps one: its options, and a value that is one of them or ''.
             function element(id) {
               const el = {
@@ -133,6 +255,9 @@ public class VehicleToolHubPageTests
                 appendChild(o) { this.options.push(o); if (this.options.length === 1) this._value = o.value; },
                 get value() { return this._value; },
                 set value(v) { this._value = this.options.length === 0 ? v : (this.options.some(o => o.value === v) ? v : ''); },
+                replaceChildren(...rows) { this.innerHTML = ''; this.append(...rows); },
+                append(...rows) { for (const r of rows) for (const o of r.rows || [r]) this.appendChild(o); },   // an optgroup's own
+                blur() {},
                 addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
                 fire(type) { for (const fn of this.listeners[type] || []) fn({ stopPropagation() {} }); },
               };
@@ -141,8 +266,8 @@ public class VehicleToolHubPageTests
             const elements = {};
             globalThis.document = {
               getElementById: id => (elements[id] ||= element(id)),
-              querySelectorAll: () => [],
-              createElement: () => ({ value: '', textContent: '' }),
+              querySelectorAll: q => q === '#vehtoolhub .hub-cbtn' ? Object.values(buttons) : [],
+              createElement: tag => tag === 'optgroup' ? { rows: [], append(...o) { this.rows.push(...o); } } : { value: '', textContent: '' },
             };
             globalThis.tr = (s, v) => s.replace(/\{(\w+)\}/g, (_, k) => v && k in v ? v[k] : '');
             globalThis.transport = { send: m => sent.push(m) };
@@ -154,6 +279,7 @@ public class VehicleToolHubPageTests
             const start = { activeVehicle: 'Puma', activeTool: 'Drill', vehicles: ['Puma', 'Maxxum'], tools: ['Drill', 'Boom'] };
 
             """);
+        script.AppendLine(Pictures());
         script.AppendLine(HubCode());
         script.AppendLine(FrameCode());
         script.AppendLine("""
@@ -167,6 +293,8 @@ public class VehicleToolHubPageTests
             const frame = p => { handlers.onProfiles(profilesFrame(p || {})); settingsFrame(); };   // as the page takes one
             const pick = (kind, name) => { const l = kind === 'veh' ? HUB.vehList : HUB.toolList; l.value = name; l.fire('change'); };
             const type = (kind, name) => { const box = kind === 'veh' ? HUB.vehName : HUB.toolName; box.value = name; box.fire('input'); };
+            const implement = id => { HUB.implement.value = String(id); HUB.implement.fire('change'); };
+            const press = (act, kind) => buttons[act + kind].press({ stopPropagation() {} });
             const show = () => out(`veh=${HUB.vehList.value} tool=${HUB.toolList.value}`);
             const configure = kind => { document.getElementById(kind === 'vehicle' ? 'vth-vehconfig' : 'vth-toolconfig').fire('pointerdown'); out(' sent=' + sent.join(',')); };
             """);
@@ -176,6 +304,7 @@ public class VehicleToolHubPageTests
         try
         {
             var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            start.Environment["AOW_I18N"] = Path.Combine(WwwRoot(), "i18n");
             start.ArgumentList.Add(path);   // one argument, whatever the temporary folder's name holds
             Process p;
             try { p = Process.Start(start)!; }
@@ -208,7 +337,17 @@ public class VehicleToolHubPageTests
         Assert.That(onProfiles.Success, Is.True, "onProfiles is in js/core.js's frame handlers");
         var refresh = Regex.Match(Js("wizards.js"), @"^\s*if \(profilesDirty\) \{[^\n]*\}\r?$", RegexOptions.Multiline);
         Assert.That(refresh.Success, Is.True, "renderSettings refreshes the picker on a profiles frame");
-        return "const handlers = {\n" + onProfiles.Value + "\n};\nfunction settingsFrame() {\n" + refresh.Value + "\n}";
+        var config = Regex.Match(Js("wizards.js"), @"^\s*if \([^\n]*'vehtoolhub'[^\n]* fillHubImplements\(false\);\r?$", RegexOptions.Multiline);
+        Assert.That(config.Success, Is.True, "renderSettings looks at the vehicle's implements on a config frame");
+        return "const handlers = {\n" + onProfiles.Value + "\n};\nfunction settingsFrame() {\n" + config.Value + "\n" + refresh.Value + "\n}";
+    }
+
+    /// <summary>The page's own rows of implements (<c>js/map-draw.js</c>), their drawing left out.</summary>
+    private static string Pictures()
+    {
+        var m = Regex.Match(Js("map-draw.js"), @"\nconst IMPLEMENT_PICTURES = \[\r?\n.*?\n\];", RegexOptions.Singleline);
+        Assert.That(m.Success, Is.True, "IMPLEMENT_PICTURES is in js/map-draw.js");
+        return Regex.Replace(m.Value, @", draw: \w+|, swaths: \w+", "");
     }
 
     private static string Js(string file) => File.ReadAllText(Path.Combine(WwwRoot(), "js", file));

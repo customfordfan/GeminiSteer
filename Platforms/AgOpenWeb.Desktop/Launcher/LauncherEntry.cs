@@ -19,11 +19,16 @@ namespace AgOpenWeb.Desktop.Launcher;
 /// </summary>
 internal static class LauncherEntry
 {
+    /// <summary>The window's title. Fork only: it says this is Renato's fork, as the web page's
+    /// title, About and the Android app's name do (renatorgr/AgOpenWeb): nothing in the app told it
+    /// from the official build once it was open (Renato, 9 Dec 2026). At a sync keep the fork's.</summary>
+    public const string WindowTitle = "AgOpenWeb (fork)";
+
     public static void Run(string[] args)
     {
         bool console = Array.IndexOf(args, "--console") >= 0;
         var window = new PhotinoWindow()
-            .SetTitle("AgOpenWeb")
+            .SetTitle(WindowTitle)
             .SetUseOsDefaultLocation(false)
             .SetUseOsDefaultSize(false)
             .SetLogVerbosity(0);
@@ -87,9 +92,8 @@ internal static class LauncherEntry
         return false; // now let it close
     }
 
-    private const string SplashCss = "html,body{margin:0;height:100%;background:#0b1020;color:#fff;font:16px system-ui,sans-serif}" +
-        "body{display:flex;align-items:center;justify-content:center;text-align:center}p{max-width:560px;white-space:pre-line;line-height:1.5}";
-
-    public static string SplashHtml(string text) =>
-        $"<!doctype html><html><head><meta charset=\"utf-8\"><style>{SplashCss}</style></head><body><p>{System.Net.WebUtility.HtmlEncode(text)}</p></body></html>";
+    /// <summary>The window's page until the web UI is up: the app's logo above the text, as on Android
+    /// and iOS (<see cref="AgOpenWeb.RemoteServer.StartupSplash"/>); a start that failed shows its reason
+    /// without the logo (<paramref name="showLogo"/> false), so the text stays on the screen.</summary>
+    public static string SplashHtml(string text, bool showLogo = true) => AgOpenWeb.RemoteServer.StartupSplash.Html(text, showLogo);
 }

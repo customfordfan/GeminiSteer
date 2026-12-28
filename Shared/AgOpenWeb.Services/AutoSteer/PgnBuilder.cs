@@ -175,6 +175,9 @@ public static class PgnBuilder
         return WithCrc(buf);
     }
 
+    /// <summary>The cross-track error the guidance gives with no usable line (AgOpenGPS's 32000), and more.</summary>
+    public const double NoLineDistance = 32000;
+
     /// <summary>
     /// PGN 254 byte 10, AgOpenGPS's lightbar distance: mm × 0.05 clamped to ±127, plus 127, so 127
     /// is on the line, 0 and 254 are 2.54 m or more either side; 255 means no line. The guidance
@@ -183,7 +186,7 @@ public static class PgnBuilder
     /// </summary>
     private static byte LineDistanceByte(ref VehicleState state)
     {
-        if (!state.IsAutoSteerEngaged || !state.GuidanceValid || Math.Abs(state.CrossTrackError) >= 32000)
+        if (!state.IsAutoSteerEngaged || !state.GuidanceValid || Math.Abs(state.CrossTrackError) >= NoLineDistance)
             return 255;
         short mm = unchecked((short)Math.Round(state.CrossTrackError * 1000.0, MidpointRounding.AwayFromZero));
         int distanceX2 = Math.Clamp((int)(mm * 0.05), -127, 127);
@@ -265,6 +268,10 @@ public static class PgnBuilder
     /// the right in the high one, as AutoSteer keeps them (<c>SetToolTipSpeeds</c>).</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static byte[] BuildSection64Pgn(ref VehicleState state, ushort toolTipSpeedTenths)
+        => BuildSection64Pgn(state.SectionStates, toolTipSpeedTenths);
+
+    /// <summary>PGN 229 with these 64 section bits (section 1 = bit 0); all off when a field closes (#1164).</summary>
+    public static byte[] BuildSection64Pgn(ulong sections, ushort toolTipSpeedTenths)
     {
         _sections64Buffer ??= new byte[SECTIONS_64_PGN_SIZE];
         var buf = _sections64Buffer;
@@ -277,14 +284,13 @@ public static class PgnBuilder
         buf[4] = 10;  // Data length
 
         // 64 section bits, little-endian (section 1 = bit 0 of byte 5)
-        ulong sections = state.SectionStates;
         for (int i = 0; i < 8; i++)
             buf[5 + i] = (byte)((sections >> (8 * i)) & 0xFF);
 
         // The implement's left and right tips' speed in m/s * 10, as AgOpenGPS (Sections.Designer.cs: tool.farLeftSpeed,
         // farRightSpeed, set by the control tick's ToolTipSpeeds), for a rate controller's turn compensation. They were the
         // tractor's speed in km/h * 10 in both, PGN 239's byte: the same on both sides in a bend, and 3.6 times AgOpenGPS's
-        // figure (#1094). The pair the tick wrote in one go: the left tip in the low byte, the right in the high one.
+        // figure (fork only). The pair the tick wrote in one go: the left tip in the low byte, the right in the high one.
         buf[13] = (byte)(toolTipSpeedTenths & 0xFF);
         buf[14] = (byte)(toolTipSpeedTenths >> 8);
 
@@ -581,6 +587,36 @@ public static class PgnBuilder
         return WithCrc(buf);
     }
 
+    /// <summary>The most name bytes PGN 243 carries, as AgOpenGPS caps them: the length byte allows 255.</summary>
+    public const int FieldNameMaxBytes = 248;
+
+    /// <summary>
+    /// Build PGN 243 (0xF3) for the ISOBUS task controller: the open field's name in UTF-8, its byte
+    /// count in the length byte; empty (length 0) when no field is open. AgOpenGPS
+    /// CISOBUS.SendFieldName, with the CRC; a name over <see cref="FieldNameMaxBytes"/> is cut there,
+    /// between two characters (#1164).
+    /// </summary>
+    public static byte[] BuildIsobusFieldNamePgn(string? fieldName)
+    {
+        var name = fieldName ?? string.Empty;
+        var encoding = System.Text.Encoding.UTF8;
+        int chars = name.Length;
+        while (encoding.GetByteCount(name.AsSpan(0, chars)) > FieldNameMaxBytes)
+        {
+            chars--;
+            if (chars > 0 && char.IsLowSurrogate(name[chars])) chars--; // never half a pair
+        }
+        int count = encoding.GetByteCount(name.AsSpan(0, chars));
+        var buf = new byte[6 + count];
+        buf[0] = HEADER1;
+        buf[1] = HEADER2;
+        buf[2] = SOURCE;
+        buf[3] = PgnNumbers.ISOBUS_FIELD_NAME;
+        buf[4] = (byte)count;
+        encoding.GetBytes(name.AsSpan(0, chars), buf.AsSpan(5, count));
+        return WithCrc(buf);
+    }
+
     private static byte CalculateCrc(byte[] data, int start, int length)
     {
         byte crc = 0;
@@ -778,7 +814,9 @@ public static class PgnBuilder
     ///   bit 2: Current Sensor
     ///   bit 3-4: IMU Axis Swap
     /// Byte 9:  Angular velocity
-    /// Byte 10-12: 0
+    /// Byte 10: left / right balance, signed -50..50 (fork: <see cref="AutoSteerConfig.SideBalance"/>; 0 = both sides the same)
+    /// Byte 11: one side's extra Minimum To Move, signed -50..50 (fork: <see cref="AutoSteerConfig.SideMinExtra"/>)
+    /// Byte 12: 0
     /// Byte 13: CRC
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -811,9 +849,11 @@ public static class PgnBuilder
         // Angular velocity (not currently used, set to 0)
         buf[9] = 0;
 
-        // AgOpenGPS pads the frame to 8 data bytes
-        buf[10] = 0;
-        buf[11] = 0;
+        // AgOpenGPS pads the frame to 8 data bytes with zeros. The fork sends the left / right
+        // balance in two of them (the AiO_WEB Teensy firmware reads them; a module that does not
+        // ignores them, as it ignores AgOpenGPS's zeros): both 0 is the frame AgOpenGPS sends.
+        buf[10] = unchecked((byte)(sbyte)Math.Clamp(config.SideBalance, -AutoSteerConfig.SideLimit, AutoSteerConfig.SideLimit));
+        buf[11] = unchecked((byte)(sbyte)Math.Clamp(config.SideMinExtra, -AutoSteerConfig.SideLimit, AutoSteerConfig.SideLimit));
         buf[12] = 0;
 
         return WithCrc(buf);

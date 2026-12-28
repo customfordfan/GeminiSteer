@@ -34,8 +34,6 @@ public struct EpochMemberData
     public EpochMembers Kind;
     /// <summary>The sentence's UTC as hhmmss.ss × 100, or -1 when it has none (VTG, HDT, THS).</summary>
     public int UtcCentiseconds;
-    /// <summary>The sentence's UTC in milliseconds since midnight, or -1 when it has none.</summary>
-    public int UtcTimeOfDayMs;
     /// <summary>The talker was an IMU / heading sensor (IN, HE), not the receiver: the heading goes to the IMU slot.</summary>
     public bool FromImuTalker;
     /// <summary>GNS rather than GGA (for the family text).</summary>
@@ -114,6 +112,14 @@ public sealed class NmeaEpochAssembler
     public long DroppedEpochs { get; private set; }
 
     /// <summary>
+    /// The receiver's time of day on the position sentence of the last fix emitted, in 1/100 s since
+    /// midnight; under 0 = none (no fix yet, a position sentence with no time). It is that fix's own
+    /// time: an epoch can be closed by the first sentence of the next one, which carries the next
+    /// time. Fork only.
+    /// </summary>
+    public int LastFixTimeCentiseconds { get; private set; } = -1;
+
+    /// <summary>
     /// Take one decoded sentence. Returns true when a fix was written into
     /// <paramref name="state"/>: the epoch it completed, or the previous epoch this sentence
     /// closed. At most one fix per call.
@@ -121,17 +127,16 @@ public sealed class NmeaEpochAssembler
     public bool Add(in EpochMemberData m, ref VehicleState state, ConfigurationStore configStore)
     {
         bool emitted = false;
-        int time = m.UtcTimeOfDayMs >= 0 ? m.UtcTimeOfDayMs : (m.UtcCentiseconds >= 0 ? m.UtcCentiseconds * 10 : -1);
         bool startsNew = !_open
-            || (time >= 0 && _utc >= 0 && time != _utc)
+            || (m.UtcCentiseconds >= 0 && _utc >= 0 && m.UtcCentiseconds != _utc)
             || (_members & m.Kind) != 0;
 
         if (_open && startsNew)
             emitted = Close(ref state, configStore);
         if (startsNew)
             Open();
-        if (time >= 0 && _utc < 0)
-            _utc = time;
+        if (m.UtcCentiseconds >= 0 && _utc < 0)
+            _utc = m.UtcCentiseconds;
 
         Store(in m);
 
@@ -220,10 +225,22 @@ public sealed class NmeaEpochAssembler
         }
     }
 
+    /// <summary>A sentence's time as <see cref="EpochMemberData.UtcCentiseconds"/> holds it (hhmmss.ss × 100)
+    /// in 1/100 s since midnight; -1 for none, or what is no time of day.</summary>
+    internal static int TimeOfDay(int printed)
+    {
+        if (printed < 0) return -1;
+        int hundredths = printed % 100, hhmmss = printed / 100;
+        int hh = hhmmss / 10000, mm = hhmmss / 100 % 100, ss = hhmmss % 100;
+        if (hh > 23 || mm > 59 || ss > 60) return -1;
+        return ((hh * 60 + mm) * 60 + ss) * 100 + hundredths;
+    }
+
     private void Emit(ref VehicleState state, ConfigurationStore configStore)
     {
         _emitted = true;
         EpochsEmitted++;
+        LastFixTimeCentiseconds = TimeOfDay(_position.UtcCentiseconds);
 
         state.SentenceType = GpsSentenceType.NmeaEpoch;
         state.Latitude = _position.Latitude;
@@ -233,8 +250,6 @@ public sealed class NmeaEpochAssembler
         state.Satellites = _position.Satellites;
         state.Hdop = _position.Hdop;
         state.DifferentialAge = _position.DifferentialAge;
-        state.UtcTimeOfDayMs = _position.UtcTimeOfDayMs >= 0 ? _position.UtcTimeOfDayMs : (_position.UtcCentiseconds >= 0 ? _position.UtcCentiseconds * 10 : -1);
-        state.UtcEpochMs = NmeaParserServiceFast.ComputeUtcEpochMs(state.UtcTimeOfDayMs);
 
         bool hasVtg = (_members & EpochMembers.Vtg) != 0;
         state.Speed = hasVtg ? _vtg.SpeedMps : 0;
@@ -258,13 +273,13 @@ public sealed class NmeaEpochAssembler
         if (receiverHeading && _receiverHeading.RollValid)
         {
             state.Roll = _receiverHeading.RollDeg;
-            NmeaParserServiceFast.ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            NmeaParserServiceFast.CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         else if (imuHeading && _imuHeading.RollValid)
         {
             state.Roll = _imuHeading.RollDeg;
-            NmeaParserServiceFast.ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            NmeaParserServiceFast.CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         state.Pitch = 0;

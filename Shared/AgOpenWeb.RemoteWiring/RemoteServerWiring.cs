@@ -26,12 +26,16 @@ public static partial class RemoteServerWiring
     {
         // "UI thread" marshaller: the HostLoopDispatcher (the dedicated host-loop thread).
         var dispatcher = services.GetRequiredService<IUiDispatcher>();
+        var sureTrack = services.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackController>(); // SureTrack rows (#292 / #954)
 
         // AgShareRemote marshals its async cloud-op results back to the UI thread via
         // this dispatcher (this backend's; let go when it stops).
         AgShareRemote.Ui = dispatcher;
 
-        // Send Report: the outbox retries reports queued while offline, from now on.
+        // Send Report: the outbox retries reports queued while offline, from now on. A report sent moves the whole day's
+        // logs on past what it held (fork only), set first: the outbox's first send goes at once.
+        BugReportRemote.ReportSent = services.GetService<AgOpenWeb.Services.Logging.DayLogService>() is { } dayLogs
+            ? dayLogs.MarkSent : null;
         BugReportRemote.Start(services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>(), dispatcher,
             services.GetService<AgOpenWeb.Services.Network.INetworkWatcher>());
 
@@ -45,6 +49,30 @@ public static partial class RemoteServerWiring
             BugReportRemote.Stop();
         };
 
+        // What the operator is told (toasts, alarm sounds, module messages, dialogs and their
+        // answers) goes into the log as "[Screen]" lines, so a bug report says what was on the
+        // screen and what sounded (fork only).
+        var operatorLog = new AgOpenWeb.Services.Logging.OperatorMessageLog(
+            services.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("Screen"));
+        server.OperatorLog = operatorLog;
+        vm.OperatorLog = operatorLog;
+        // ... and into the implement GPS file's next row (its "told" column: a field trial's day says why AutoSteer went
+        // off whatever took it off; phase 10 of the plan for steering a passive implement)
+        if (services.GetService<AgOpenWeb.Services.Implement.ImplementGpsService>() is { } implementGpsTold)
+            operatorLog.Told += implementGpsTold.Told;
+        LogDialogAlreadyUp(vm, operatorLog);
+
+        // The app menu's "Check for updates" (fork only): the page asks the server's /update routes, the service looks
+        // on GitHub and swaps the files; it waits while AutoSteer is on, as it closes the program. Only a head with a
+        // window that can close itself (the Windows launcher) gives the service its exit.
+        if (services.GetService<AgOpenWeb.Services.Update.UpdateService>() is { } updates)
+        {
+            // IsAutoSteerEngaged is a flag the host loop writes; read here from a web-server thread, a moment old at worst.
+            updates.BlockedReason = () => vm.IsAutoSteerEngaged ? AgOpenWeb.Services.Update.UpdateRules.WhyNotNow(true) : "";
+            updates.Port = () => server.Port;
+            server.Updates = updates;
+        }
+
         // Alert sounds play on the CLIENT, not the host (a headless box has no speaker).
         // The gating-aware WebClientAudioService raises an effect; forward it to clients.
         if (services.GetService<IAudioService>() is AgOpenWeb.Services.Audio.WebClientAudioService audio)
@@ -56,7 +84,9 @@ public static partial class RemoteServerWiring
 
                     // The ISOBUS virtual terminal (VT card), when this head has one.
                     var vt = services.GetService<IVirtualTerminalService>();
-                    if (vt is not null) VirtualTerminalRemote.Start(server, vt);
+                    // Fork: registered whatever the Fork Extras page says (the head registers before the settings
+                    // are read), started only when it was on at this start.
+                    if (vt is not null && AgOpenWeb.Models.FeatureSwitches.VirtualTerminal) VirtualTerminalRemote.Start(server, vt);
 
                     // Capture + save the aerial imagery covering a boundary in a
                     // CRASH-ISOLATED child process — SkiaSharp can hard-crash on a
@@ -85,6 +115,46 @@ public static partial class RemoteServerWiring
                         });
                     }
 
+                    // The AutoSteer card's edits go into the log (fork): with the "[Steer settings]"
+                    // line after it, a bug report shows a value changed from a screen and when.
+                    var webSettingsLog = services.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("WebSettings");
+                    // Guided hand tests (fork only): their own service, commands and frame.
+                    var handTests = services.GetService<AgOpenWeb.Services.HandTests.HandTestService>();
+                    var handTestSetup = WireHandTests(server, handTests, services, vm, operatorLog);
+                    // GPS_Out started with the app (fork only): its own service, its own frame.
+                    var gpsOut = services.GetService<AgOpenWeb.Services.GpsOut.GpsOutService>();
+                    if (gpsOut is not null) server.GpsOutProvider = () => gpsOut.Snapshot;
+                    // The Fork Extras page's switches (fork only): their own service, not the view model.
+                    var forkExtras = services.GetService<AgOpenWeb.Services.Extras.ForkExtrasService>();
+                    // The installer lock (fork only): its commands, its gate (below) and its state in the Status frame.
+                    var installerLock = services.GetService<AgOpenWeb.Services.InstallerLock.InstallerLockService>();
+                    if (installerLock is not null) server.InstallerLockProvider = () => InstallerLockDtoOf(installerLock.ViewAt());
+                    // Restore points (fork only, File › Restore Settings): their commands, the points kept before the
+                    // commands that change many settings at once (below), and their frame.
+                    var restorePoints = services.GetService<AgOpenWeb.Services.RestorePoints.RestorePointService>();
+                    WireRestorePoints(server, restorePoints);
+                    // The machine pictures users imported (fork only): the web host imports and serves them, lists them in
+                    // the Config frame, and the delete command comes here. A rig without the service has none.
+                    var machinePictures = services.GetService<AgOpenWeb.Services.MachinePictures.MachinePictureService>();
+                    server.MachinePictures = machinePictures;
+                    // The ground left to paint, the job's pace and the area looked at (fork only).
+                    var fieldProgress = services.GetRequiredService<AgOpenWeb.Services.Fields.FieldProgressService>();
+                    // A GPS on a trailed implement, UDP 9990 (fork only): Network IO's numbers, the Tick's implement and
+                    // its roll zero by turning round (implGps.rollZeroTurn, told by its own toast).
+                    var implementGps = services.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>();
+                    // the steer wizard's Roll step zeroes the roll by turning round with it, and so does the Tractor Roll
+                    // Zero card (Tools › Roll Correction, Vehicle › Roll), whose words are toasts (fork only; a rig may
+                    // have none)
+                    var tractorRollTurn = services.GetService<AgOpenWeb.Services.AutoSteer.TractorRollTurnZeroService>();
+                    implementGps.Notice += msg => server.ShowToast(msg);
+                    if (tractorRollTurn != null)
+                    {
+                        tractorRollTurn.Ended += e =>
+                        {
+                            if (e.Place == AgOpenWeb.Services.AutoSteer.TractorRollTurnPlace.RollCard) server.ShowToast(e.Say);
+                        };
+                        server.TractorRollTurnProvider = () => TractorRollTurnDtoOf(tractorRollTurn.View);
+                    }
                     var commandStore = services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>();
                     server.CommandHandler = (cmd, arg) =>
                         dispatcher.Post(() =>
@@ -94,14 +164,104 @@ public static partial class RemoteServerWiring
                             // setting keeps its value. config.set answers for its own (below).
                             using var sent = AgOpenWeb.Models.Configuration.SettingSource.Command(commandStore, cmd,
                                 refused => vm.ReportFailure(string.Join(". ", refused.Select(r => r.Reason))));
+                            if (cmd.StartsWith("handtest.", StringComparison.Ordinal))
+                            {
+                                if (handTests is not null) HandTestCommand(handTests, handTestSetup, server, cmd, arg);
+                                return;
+                            }
+                            // The installer lock's own commands, then its gate: a part the installer locked takes no
+                            // command that changes it, whatever screen sends it (its doors are hidden on the page too).
+                            // Before every other door, the Fork Extras page's included (fork only).
+                            if (installerLock is not null && ApplyInstallerLock(installerLock, server, cmd, arg)) return;
+                            if (cmd.StartsWith("restore.", StringComparison.Ordinal))
+                            {
+                                if (restorePoints is not null)
+                                    RestorePointCommand(restorePoints, server, cmd, arg, vm.IsAutoSteerEngaged, wizardActive);
+                                else server.ShowToast("No restore points on this host.");
+                                return;
+                            }
+                            // A restore point before the Steer Wizard or a reset (fork only): after the lock's gate, so a
+                            // command it refuses keeps none.
+                            if (restorePoints is not null) KeepRestorePointBefore(restorePoints, cmd);
+                            if (cmd.StartsWith("gpsout.", StringComparison.Ordinal))
+                            {
+                                if (gpsOut is not null) GpsOutCommand(gpsOut, cmd, arg);
+                                return;
+                            }
+                            switch (cmd)
+                            {
+                                // Before the switched features' gate: it is how they are switched back on.
+                                case "extras.set":
+                                    if (forkExtras?.Set(arg, vm.IsSimulatorSpeed10x) is { } say) server.ShowToast(say);
+                                    // What goes with an extra switched off, as official has none of it: an area being
+                                    // looked at; a line tune running (its panel hidden, it would go on when AutoSteer is
+                                    // on again) and the simulator moving the real steering.
+                                    if (forkExtras?.IsOn(AgOpenWeb.Models.ForkExtra.FieldTools) == false) fieldProgress.SetAreaSelection(null);
+                                    if (forkExtras?.IsOn(AgOpenWeb.Models.ForkExtra.SteerTests) == false)
+                                    {
+                                        if (vm.LineTuneViewModel is { Active: true } tuning) tuning.StopCommand.Execute(null);
+                                        vm.IsSimulatorDrivingSteering = false;
+                                    }
+                                    return;
+                                case "implementSteer.set": // Network IO › Implement GPS › Steer the tractor for the implement (fork only)
+                                    services.GetService<AgOpenWeb.Services.Implement.ImplementSteerService>()?.Set(arg == "1");
+                                    return;
+                                case "implementSteer.reset": // Tool › Type › Reset implement learning (fork only)
+                                    services.GetService<AgOpenWeb.Services.Implement.ImplementSteerService>()?.ResetLearning();
+                                    return;
+                                case "tuning.set": // TEMPORARY (Docs/TEMPORARY_TUNING.md): the tuning page, "key:value"
+                                    if (arg.IndexOf(':') is > 0 and var colon && double.TryParse(arg[(colon + 1)..],
+                                            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var tuned))
+                                        services.GetService<AgOpenWeb.Services.Implement.TemporaryTuningService>()?.Set(arg[..colon], tuned);
+                                    return;
+                                case "tuning.reset": // TEMPORARY
+                                    services.GetService<AgOpenWeb.Services.Implement.TemporaryTuningService>()?.Reset();
+                                    return;
+                                case "tuning.feed": // TEMPORARY: the live feed on or off
+                                    services.GetService<AgOpenWeb.Services.Implement.TemporaryTuningService>()?.SetFeed(arg == "1");
+                                    return;
+                                case "buttons.hide": // the Bar Buttons page (fork only)
+                                    forkExtras?.SetButton(arg);
+                                    return;
+                                case "buttons.quick": // the quick buttons on the bottom bar, picked there (fork only)
+                                    if (forkExtras?.SetQuickButton(arg) is { } refused) server.ShowToast(refused);
+                                    return;
+                            }
                             // A feature switched off (VT, web cards, AgShare) takes no
                             // commands: its controls are gone, and an old page can't reach it.
                             if (!AgOpenWeb.Models.FeatureSwitches.Allows(cmd, arg, AgOpenWeb.Models.FeatureSwitches.Enabled)) return;
+                            // Nor does an extra switched off on the Fork Extras page (ForkExtras.OwnerOf).
+                            if (forkExtras?.Takes(cmd, arg) == false) return;
+                            // a machine picture a user imported, deleted (fork only; after the gates: Fork Extras › Map
+                            // drawings off takes it no more, ForkExtras.OwnerOf)
+                            switch (cmd)
+                            {
+                                case "machinePictures.delete":
+                                    if (machinePictures is not null)
+                                    {
+                                        machinePictures.Delete(arg, out var said);
+                                        server.ShowToast(said);
+                                        server.ResendConfig();
+                                    }
+                                    return;
+                            }
+                            // the implement GPS's roll zero by turning round, and the settings it goes by refused while
+                            // it is under way (fork only); after the two gates, so a gate given to them holds them
+                            // (Sourcery on fork #651)
+                            if (ApplyImplementGpsCommand(implementGps, cmd, arg, out var implementGpsNote))
+                            {
+                                if (implementGpsNote != null)
+                                {
+                                    vm.ReportFailure(implementGpsNote);
+                                    server.ResendConfig();   // the box shows what is kept
+                                }
+                                return;
+                            }
                             var inv = System.Globalization.CultureInfo.InvariantCulture;
                             // Starting a line or path turns contour off first, like AgOpenGPS's
                             // track / AB+ / draw / record / path Go buttons (#110).
                             if (vm.IsContourModeOn && cmd is "track.activate" or "track.aPlus" or "track.latLonHeading" or "track.latLonAB" or "track.latLonPivot" or "track.drawStraight"
-                                    or "track.drawCurve" or "track.recordCurve" or "track.recordPivot" or "track.recordRow" or "track.selectNearestRow" or "autopath.guideEnable" or "autopath.stepPass" or "track.driveAB" or "recpath.play")
+                                    or "track.drawCurve" or "track.recordCurve" or "track.recordPivot" or "track.recordRow" or "track.selectNearestRow" or "track.driveAB" or "recpath.play")
                                 vm.ToggleContourModeCommand?.Execute(null);
 
                             // Sim ids that set a property or carry an arg (all Tier-1,
@@ -113,6 +273,16 @@ public static partial class RemoteServerWiring
                                     vm.IsSimulatorEnabled = !vm.IsSimulatorEnabled; return;
                                 case "sim.toggle10x":
                                     vm.IsSimulatorSpeed10x = !vm.IsSimulatorSpeed10x; return;
+                                case "sim.realistic": // arg = 1|0: the sim bar's "Add realistic roll, pitch and side
+                                {                     // draft" (phase 7b; fork only). Not saved; not hardware: the simulator's own.
+                                    var sim = services.GetRequiredService<IGpsSimulationService>();
+                                    sim.IsRealistic = arg == "1";
+                                    services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>().Simulator.IsRealistic = sim.IsRealistic;
+                                    return;
+                                }
+                                case "sim.driveSteering": // arg = 1|0: the simulator moves the real
+                                    // steering (a bench test). Not hardware-safe: only what is asked.
+                                    vm.RequestSimulatorDrivesSteering(arg == "1"); return;
                                 case "sim.togglePanel": // show/hide the sim panel; persisted across runs
                                 {
                                     var ps = services.GetRequiredService<IPersistentStateService>();
@@ -142,12 +312,6 @@ public static partial class RemoteServerWiring
                                 case "isobus.sectionControl": // Tier-2 (gated); toggle the implement's section control (#312)
                                     services.GetRequiredService<AgOpenWeb.Services.Interfaces.IIsobusTaskControllerService>()
                                         .ToggleSectionControl();
-                                    return;
-                                case "passiveSteer.resetLearned":
-                                case "implsteer.resetLearned": // Tier-2 (gated); reset active (Vehicle, Tool) learned slip model
-                                    services.GetService<AgOpenWeb.Services.Interfaces.IPassiveImplementSteerService>()
-                                        ?.ResetLearnedModel();
-                                    server.ShowToast("Implement learned slip model reset to nominal defaults");
                                     return;
                                 // VT card: the implement's soft keys, buttons and input fields. Each
                                 // arg starts with the terminal ("0," to "3,"): one card per terminal.
@@ -222,23 +386,21 @@ public static partial class RemoteServerWiring
                                     return;
                                 case "config.set": // config bridge (Phase 9a). arg = "key:value"
                                     var ci = arg.IndexOf(':');
-                                    if (ci > 0)
+                                    if (ci > 0 && arg.StartsWith("autosteer.", StringComparison.Ordinal) && webSettingsLog != null)
+                                        Microsoft.Extensions.Logging.LoggerExtensions.LogInformation(webSettingsLog,
+                                            "[Config] From a web screen: {Key} = {Value}", OneLine(arg[..ci]), OneLine(arg[(ci + 1)..]));
+                                    if (ci > 0
+                                        && ApplyCheckedConfigSet(
+                                            services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
+                                            configService, arg[..ci], arg[(ci + 1)..]) is { } setNote)
                                     {
-                                        string cKey = arg[..ci];
-                                        if (ApplyCheckedConfigSet(
-                                                services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
-                                                configService, cKey, arg[(ci + 1)..]) is { } setNote)
-                                        {
-                                            // Refused (or changed by the app): say why, and send the
-                                            // settings again so the box shows what is kept.
-                                            vm.ReportFailure(setNote);
-                                            server.ResendConfig();
-                                        }
-                                        else if (cKey.StartsWith("autopath.", StringComparison.Ordinal))
-                                        {
-                                            vm.RefreshAutoPathGuidanceAfterConfigChange();
-                                        }
+                                        // Refused (or changed by the app): say why, and send the
+                                        // settings again so the box shows what is kept.
+                                        vm.ReportFailure(setNote);
+                                        server.ResendConfig();
                                     }
+                                    else if (ci > 0 && (arg.StartsWith("suretrack.", StringComparison.Ordinal) || arg.StartsWith("tool.", StringComparison.Ordinal)))
+                                        sureTrack?.RefreshAfterConfigChange(); // the passes across the row set made again
                                     return;
                                 case "display.capResolution": // web auto-quality: arg = min multiplier
                                     if (FiniteNumber(arg, out var capMult)) // (2.5 = Medium)
@@ -282,21 +444,23 @@ public static partial class RemoteServerWiring
                                     // Mirrors RollCalibrationStepViewModel.ZeroRollCommand
                                     // (RollZero += LiveRoll; LiveRoll is already post-calibration
                                     // so the running offset accumulates correctly on repeat presses).
-                                {
-                                    var rollStore = services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>();
-                                    var rollState = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
-                                    rollStore.Ahrs.RollZero += rollState.Vehicle.Roll;
-                                    var cfg = services.GetRequiredService<AgOpenWeb.Services.Interfaces.IConfigurationService>();
-                                    cfg.SaveProfiles(rollStore.ActiveVehicleProfileName, rollStore.ActiveToolProfileName);
+                                    // Vehicle › Roll's Zero Now sends it too (fork: TractorRollTurnZeroService.ZeroNow).
+                                case "roll.turnRound": // the Tractor Roll Zero card (fork only): watch, close, start, second, cancel
+                                    if (ApplyRollCommand(services, tractorRollTurn, cmd, arg) is { } rollSay) server.ShowToast(rollSay);
                                     return;
-                                }
                                 case "heading.resetDirection": // tap on the vehicle (AgOpenGPS "Reset Direction");
                                     // Tier-2: it changes the heading the steering uses.
                                     services.GetRequiredService<AgOpenWeb.Services.Interfaces.IGpsHeadingFusionService>().ResetDirection();
                                     return;
                                 case "field.deleteApplied": // Tier-1; browser already confirmed
+                                {
+                                    bool deletes = vm.IsFieldOpen; // with no field open nothing is deleted
                                     vm.DeleteAppliedAreaConfirmed();
+                                    // Fork: the job's work time and its time with a section on start again with
+                                    // its applied area, also when nothing was painted yet (Sourcery on fork #568).
+                                    if (deletes) fieldProgress.AppliedAreaDeleted();
                                     return;
+                                }
                                 case "field.importTracks": // arg = source field name (Tier-1)
                                     if (vm.ImportTracksFromFieldCommand?.CanExecute(arg) == true)
                                         vm.ImportTracksFromFieldCommand.Execute(arg);
@@ -323,6 +487,100 @@ public static partial class RemoteServerWiring
                                 case "boundary.select": // arg = boundary list index (Tier-1)
                                     if (int.TryParse(arg, out var bsi)) vm.SelectedBoundaryIndex = bsi;
                                     return;
+                                case "boundary.atObstacle": // arg = "index:turn|goRound|driveThrough": the
+                                {                           // obstacle on that list row (field data)
+                                    var bc = arg.IndexOf(':');
+                                    if (bc > 0 && int.TryParse(arg[..bc], out var boi)
+                                        && AgOpenWeb.Models.ObstacleActionNames.Parse(arg[(bc + 1)..]) is { } boa)
+                                        vm.RemoteSetObstacleAction(boi, boa);
+                                    return;
+                                }
+                                case "boundary.level": // arg = "index:soft|low|hard": the obstacle on that
+                                    SetObstacleLevel(vm, services, arg); // list row (field data; fork only)
+                                    return;
+                                case "boundary.deleteObstacles": // arg = "rows:i,j,k": the obstacles on list
+                                {                                // rows i, j, k, the list being that many rows long
+                                    var bdc = arg.IndexOf(':');
+                                    if (bdc <= 0 || !int.TryParse(arg[..bdc], out var bdn)) return;
+                                    var bdr = new List<int>();
+                                    foreach (var s in arg[(bdc + 1)..].Split(',', StringSplitOptions.RemoveEmptyEntries))
+                                    {
+                                        if (!int.TryParse(s, out var r)) return; // a bad row: nothing deleted
+                                        bdr.Add(r);
+                                    }
+                                    vm.RemoteDeleteObstacles(bdn, bdr);
+                                    return;
+                                }
+                                case "boundary.atObstacleAll": // arg = turn|goRound|driveThrough: every
+                                    if (AgOpenWeb.Models.ObstacleActionNames.Parse(arg) is { } baa) // obstacle (a
+                                        vm.RemoteSetAllObstacleActions(baa);                     // column title)
+                                    return;
+                                case "boundary.circle.add": // arg = "e,n,d": a round obstacle centred at
+                                {                           // (e, n) field metres, d metres across
+                                    var bca = arg.Split(',');
+                                    if (bca.Length == 3 && FiniteNumber(bca[0], out var bce)
+                                        && FiniteNumber(bca[1], out var bcn)
+                                        && FiniteNumber(bca[2], out var bcd))
+                                        vm.RemoteAddObstacleCircle(bce, bcn, bcd);
+                                    return;
+                                }
+                                case "area.select": // arg = "e,n;e,n;…": an area selected on the map, to see
+                                {                   // how much of it is still to paint (fork only)
+                                    var corners = new System.Collections.Generic.List<AgOpenWeb.Models.Base.Vec2>();
+                                    foreach (var pair in arg.Split(';'))
+                                    {
+                                        var en = pair.Split(',');
+                                        if (en.Length == 2
+                                            && FiniteNumber(en[0], out var ae)
+                                            && FiniteNumber(en[1], out var an))
+                                            corners.Add(new AgOpenWeb.Models.Base.Vec2(ae, an));
+                                    }
+                                    fieldProgress.SetAreaSelection(corners);
+                                    return;
+                                }
+                                case "area.clear": fieldProgress.SetAreaSelection(null); return;
+                                case "boundary.obstacle.fromMapPoints": // arg = "e,n;e,n;…": an obstacle drawn
+                                {                                       // on the map, its corners in order
+                                    var bop = new System.Collections.Generic.List<(double, double)>();
+                                    foreach (var pair in arg.Split(';'))
+                                    {
+                                        var en = pair.Split(',');
+                                        if (en.Length == 2
+                                            && FiniteNumber(en[0], out var pe)
+                                            && FiniteNumber(en[1], out var pn))
+                                            bop.Add((pe, pn));
+                                    }
+                                    vm.RemoteAddObstacleFromMapPoints(bop);
+                                    return;
+                                }
+                                case "boundary.circle.diameter": // arg = "row:d": that obstacle becomes a
+                                {                                // circle d metres across
+                                    var bcc = arg.IndexOf(':');
+                                    if (bcc > 0 && int.TryParse(arg[..bcc], out var bcr)
+                                        && FiniteNumber(arg[(bcc + 1)..], out var bcdd))
+                                        vm.RemoteSetObstacleCircleDiameter(bcr, bcdd);
+                                    return;
+                                }
+                                case "boundary.circle.diameterAll": // arg = d: every circle up to a
+                                    if (FiniteNumber(arg, out var bcda))    // tree's size
+                                        vm.RemoteSetObstacleCirclesDiameter(bcda);      // gets it
+                                    return;
+                                case "boundary.circle.move": // arg = "row:e,n": that obstacle becomes a
+                                {                            // circle centred there
+                                    var bcc = arg.IndexOf(':');
+                                    var bcm = bcc > 0 ? arg[(bcc + 1)..].Split(',') : System.Array.Empty<string>();
+                                    if (bcm.Length == 2 && int.TryParse(arg[..bcc], out var bcr)
+                                        && FiniteNumber(bcm[0], out var bme)
+                                        && FiniteNumber(bcm[1], out var bmn))
+                                        vm.RemoteMoveObstacleCircle(bcr, bme, bmn);
+                                    return;
+                                }
+                                case "boundary.circle.round": // arg = row: the smallest circle holding it
+                                    if (int.TryParse(arg, out var bro)) vm.RemoteMakeObstacleRound(bro);
+                                    return;
+                                case "boundary.circle.roundAll": // every obstacle up to a tree's size
+                                    vm.RemoteMakeObstaclesRound();
+                                    return;
                                 case "boundary.setOffset": // arg = recording offset cm (Tier-1)
                                     if (FiniteNumber(arg, out var boff)) vm.BoundaryOffset = boff;
                                     return;
@@ -339,6 +597,12 @@ public static partial class RemoteServerWiring
                                 case "track.aPlus": // Quick AB. arg = heading in degrees, or empty for
                                     // the vehicle's heading (#335). Ungated, like the other creators.
                                     vm.CreateAPlusLine(FiniteNumber(arg, out var apd) ? apd : null);
+                                    return;
+                                case "track.recordPoint": // Quick AB. arg = tractor|implement: the point new lines and curves are
+                                    // recorded from; sent before A+ / Drive AB / Curve, and only with the implement's GPS heard (fork only)
+                                    implementGps.Recording.Choice = arg == "implement"
+                                        ? AgOpenWeb.Models.Track.RecordingPoint.Implement
+                                        : AgOpenWeb.Models.Track.RecordingPoint.Tractor;
                                     return;
                                 case "track.refSide": // Quick AB. arg = left|right: the side of a driven
                                     // line its first pass lies on; sent before A+ / Drive AB / Curve (#345)
@@ -365,9 +629,34 @@ public static partial class RemoteServerWiring
                                     if (int.TryParse(arg, out var tsi)) vm.SelectTrackAt(tsi);
                                     return;
                                 }
-                                case "track.delete": // Tracks manager / Field Builder. arg = highlighted index (#109).
-                                    vm.DeleteTrackAt(int.TryParse(arg, out var tdel) ? tdel : -1);
+                                case "lines.request": // "show all lines" (fork): every saved line goes to the screens.
+                                    server.SendAllLines(); // looking changes nothing, so also with AutoSteer on
                                     return;
+                                case "track.pickAny": // arg = "index,unhide": pick a line from the all-lines view.
+                                {                     // Only with AutoSteer off; a hidden line is shown first when asked.
+                                    if (vm.IsAutoSteerEngaged) { server.ShowToast("Turn AutoSteer off to pick a line"); return; }
+                                    var pp = arg.Split(',');
+                                    if (pp.Length >= 1 && int.TryParse(pp[0], out var pi)
+                                        && pi >= 0 && pi < vm.SavedTracks.Count && vm.SavedTracks[pi].IsGuidanceTrack)
+                                    {
+                                        if (!vm.SavedTracks[pi].IsVisible && pp.Length == 2 && pp[1] == "1")
+                                        {
+                                            vm.SavedTracks[pi].IsVisible = true;
+                                            vm.OnTrackVisibilityChanged();
+                                        }
+                                        vm.SelectTrackAt(pi);
+                                    }
+                                    return;
+                                }
+                                case "track.delete": // Tracks manager / Field Builder. arg = highlighted index (#109).
+                                {
+                                    var tdelI = int.TryParse(arg, out var tdel) ? tdel : -1;
+                                    if (vm.IsAutoSteerEngaged && tdelI >= 0 && tdelI < vm.SavedTracks.Count
+                                        && (vm.SavedTracks[tdelI].IsActive || ReferenceEquals(vm.SavedTracks[tdelI], vm.SelectedTrack)))
+                                    { server.ShowToast("Can't change the line you're steering on"); return; }
+                                    vm.DeleteTrackAt(tdelI);
+                                    return;
+                                }
                                 case "track.swapAB": // Tracks manager. arg = highlighted index (#109).
                                     vm.SwapTrackABAt(int.TryParse(arg, out var tswi) ? tswi : -1);
                                     return;
@@ -380,38 +669,54 @@ public static partial class RemoteServerWiring
                                     if (vp.Length == 2 && int.TryParse(vp[0], out var tvi)
                                         && tvi >= 0 && tvi < vm.SavedTracks.Count)
                                     {
+                                        if (vm.IsAutoSteerEngaged
+                                            && (vm.SavedTracks[tvi].IsActive || ReferenceEquals(vm.SavedTracks[tvi], vm.SelectedTrack)))
+                                        { server.ShowToast("Can't change the line you're steering on"); return; }
                                         vm.SavedTracks[tvi].IsVisible = vp[1] == "1";
                                         vm.OnTrackVisibilityChanged();
                                     }
                                     return;
                                 }
-                                case "autopath.start":
-                                    vm.StartAutoPathRecordingCommand?.Execute(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
+                                case "suretrack.start":
+                                    sureTrack?.StartRecording(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
                                     return;
-                                case "autopath.stop":
-                                    vm.StopAutoPathRecordingCommand?.Execute(null);
+                                case "suretrack.stop":
+                                    sureTrack?.StopRecording();
                                     return;
-                                case "autopath.setVisible": // arg = "rowSetId,0|1"
+                                case "suretrack.setVisible": // arg = "rowSetId,0|1"
                                 {
                                     var vp = arg.Split(',');
-                                    if (vp.Length == 2) vm.SetRowSetVisibleCommand?.Execute((vp[0], vp[1] == "1"));
+                                    if (vp.Length == 2) sureTrack?.SetRowSetVisible(vp[0], vp[1] == "1");
                                     return;
                                 }
-                                case "autopath.deleteSet": // arg = "rowSetId"
-                                    vm.DeleteRowSetCommand?.Execute(arg);
+                                case "suretrack.deleteSet": // arg = "rowSetId"
+                                    sureTrack?.DeleteRowSet(arg);
                                     return;
-                                case "autopath.guideEnable": // arg = "rowSetId" (optional; empty = first set)
-                                    vm.EnableAutoPathGuidance(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
+                                case "suretrack.guideEnable": // arg = rowSetId, or empty for the first set
+                                    sureTrack?.EnableGuidance(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
                                     return;
-                                case "autopath.guideDisable":
-                                    vm.DisableAutoPathGuidance();
+                                case "suretrack.guideDisable":
+                                    sureTrack?.DisableGuidance();
                                     return;
-                                case "autopath.fitToolWidth": // arg = optional rowSetId
-                                    vm.FitAutoPathRowsToTool(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
-                                    return;
-                                case "autopath.stepPass": // arg = "-1" or "+1"
+                                case "suretrack.stepPass": // arg = +1 / -1
                                     if (int.TryParse(arg, System.Globalization.NumberStyles.Integer, inv, out var apStep) && apStep != 0)
-                                        vm.StepAutoPathPass(apStep);
+                                        sureTrack?.StepPass(Math.Sign(apStep));
+                                    return;
+                                case "autosteer.toggle" when sureTrack != null && !vm.IsAutoSteerEngaged && !sureTrack.PrepareEngage():
+                                    return; // SureTrack found no row within capture distance and said so
+                                case "track.finishCurve" when sureTrack is { IsRecordingRow: true }:
+                                    sureTrack.FinishRowRecording();
+                                    return;
+                                case "track.recordRow":
+                                    sureTrack?.StartRowRecording();
+                                    return;
+                                case "track.selectNearestRow":
+                                    sureTrack?.SelectNearestRow();
+                                    return;
+                                case "track.snapLeft" or "track.snapRight" or "track.cycle" or "track.cycleBack" when sureTrack is { OwnsSteering: true }:
+                                    // The SureTrack passes steer: a lateral move or the cycle button takes the next pass.
+                                    if (cmd is "track.snapLeft" or "track.snapRight") sureTrack.StepSide(right: cmd == "track.snapRight");
+                                    else sureTrack.StepPass(cmd == "track.cycle" ? 1 : -1);
                                     return;
                                 case "headland.fromMapPoints": // Field Builder stage 2. arg =
                                 {                              // "<line|curve>,offset,e1,n1,e2,n2"
@@ -430,6 +735,22 @@ public static partial class RemoteServerWiring
                                     if (FiniteNumber(arg, out var hwb)) // offset inward.
                                         vm.RemoteCreateHeadlandWholeBoundary(hwb);
                                     return;
+                                case "headland.alongPasses": // arg = "ends,sides" (m): wide where the
+                                {                            // active line's passes end (fork only).
+                                    var ap = arg.Split(',');
+                                    if (ap.Length == 2 && FiniteNumber(ap[0], out var hape)
+                                        && FiniteNumber(ap[1], out var haps))
+                                        vm.RemoteCreateHeadlandAlongPasses(hape, haps);
+                                    return;
+                                }
+                                case "headland.setSides": // arg = "index,sides" (m), along the passes only.
+                                {
+                                    var ss = arg.Split(',');
+                                    if (ss.Length == 2 && int.TryParse(ss[0], out var hssi)
+                                        && FiniteNumber(ss[1], out var hsss))
+                                        vm.RemoteSetHeadlandSidesAt(hssi, hsss);
+                                    return;
+                                }
                                 case "headland.setOffset": // arg = "index,offset" (m).
                                 {
                                     var so = arg.Split(',');
@@ -511,11 +832,18 @@ public static partial class RemoteServerWiring
                                     st.Save();
                                     return;
                                 }
+                                case "webcard.scan": // "Search the network" in the bookmark editor; the answer is in the WebCards frame.
+                                    _ = ScanWebPagesAsync(dispatcher, services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>(),
+                                        services.GetRequiredService<AgOpenWeb.Services.Interfaces.ILocalNetworkInfoProvider>(),
+                                        services.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()?.CreateLogger("WebCardSearch"));
+                                    return;
                                 case "boundary.importKmlFile": // Import-KML picker. arg = KML file name.
                                     vm.RemoteImportKmlBoundary(arg);
                                     return;
                                 case "boundary.fromMapPoints": // Phase MT — Draw boundary on map.
+                                case "boundary.obstacleFromMapPoints": // An obstacle drawn (#1082).
                                 {                              // arg = "e,n;e,n;…" (field E/N from s2w).
+                                    bool obstacle = cmd == "boundary.obstacleFromMapPoints";
                                     var bmp = new System.Collections.Generic.List<(double, double)>();
                                     foreach (var pair in arg.Split(';'))
                                     {
@@ -525,8 +853,10 @@ public static partial class RemoteServerWiring
                                             && FiniteNumber(en[1], out var pn))
                                             bmp.Add((pe, pn));
                                     }
-                                    vm.RemoteCreateBoundaryFromMapPoints(bmp);
-                                    CaptureBoundaryImagery(bmp);
+                                    vm.RemoteCreateBoundaryFromMapPoints(bmp, obstacle);
+                                    // The aerial is the field's, for its outer boundary: an
+                                    // obstacle leaves it as it is.
+                                    if (!obstacle) CaptureBoundaryImagery(bmp);
                                     return;
                                 }
                                 case "boundary.captureImagery": // Boundary menu: the aerial for the
@@ -614,6 +944,15 @@ public static partial class RemoteServerWiring
                                         vm.OffsetFixSet(oe, on);
                                     return;
                                 }
+                                case "field.move": // Offset Fix › Move the field. arg = "dEasting,dNorthing,tracks 1|0" (m)
+                                {
+                                    var mv = arg.Split(',');
+                                    if (mv.Length == 3
+                                        && FiniteNumber(mv[0], out var me)
+                                        && FiniteNumber(mv[1], out var mn))
+                                        _ = vm.RemoteMoveFieldAsync(me, mn, mv[2] == "1");
+                                    return;
+                                }
                                 case "profile.save": // persist active vehicle+tool profiles (Phase 9b)
                                     var cs = services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>();
                                     configService.SaveProfiles(cs.ActiveVehicleProfileName, cs.ActiveToolProfileName);
@@ -622,11 +961,9 @@ public static partial class RemoteServerWiring
                                 case "profile.load": case "profile.new": case "profile.delete":
                                 case "profile.rename": case "profile.reset":
                                 case "profile.configureVehicle": case "profile.configureTool":
-                                    if (AgOpenWeb.Services.Profile.ProfilePicker.Apply(
-                                        services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
-                                        configService, cmd, arg) is { } profileNote)
+                                    if (ApplyProfileCommand(services, configService, cmd, arg) is { } profileNote)
                                         vm.ReportFailure(profileNote);
-                                    vm.RefreshAutoPathGuidanceAfterConfigChange();
+                                    sureTrack?.RefreshAfterConfigChange(); // another implement: the SureTrack passes made again
                                     return;
                                 // --- AutoSteer config hardware-push actions (Phase 9). All
                                 // route through the AutoSteerConfigViewModel so the PGN /
@@ -673,11 +1010,30 @@ public static partial class RemoteServerWiring
                                     if (sc?.CanExecute(null) == true) sc.Execute(null);
                                     return;
                                 }
+                                // Tuning on the line (AutoSteer page, fork): AutoSteer engaged on a line,
+                                // the run moves it and tries values; gated like every command.
+                                // linetune.start|both tunes Pure Pursuit and Stanley and proposes the better.
+                                case "linetune.start": case "linetune.stop":
+                                case "linetune.accept": case "linetune.discard":
+                                {
+                                    var lt = vm.EnsureLineTuneViewModel();
+                                    System.Windows.Input.ICommand lc = cmd switch
+                                    {
+                                        "linetune.start" when arg == "both" => lt.StartBothCommand,
+                                        "linetune.start" => lt.StartCommand,
+                                        "linetune.stop" => lt.StopCommand,
+                                        "linetune.accept" => lt.AcceptCommand,
+                                        _ => lt.DiscardCommand,
+                                    };
+                                    if (lc.CanExecute(null)) lc.Execute(null);
+                                    return;
+                                }
                                 // --- Steer Wizard (host-driven). The real SteerWizardViewModel
                                 // runs here; the browser forwards nav + edits + actions. Only
                                 // wizard.action (calibration/actuation) is Tier-2 gated. ---
                                 case "wizard.open":
                                     vm.StartRemoteSteerWizard();
+                                    if (vm.SteerWizardViewModel is { } opened) opened.RollTurn = tractorRollTurn;
                                     wizardActive = true;
                                     return;
                                 case "wizard.cancel": case "wizard.close":
@@ -744,6 +1100,10 @@ public static partial class RemoteServerWiring
                                 case "field.fromExisting": case "field.fromIsoXml": case "field.fromKml":
                                     ApplyFieldCommand(vm, cmd, arg);
                                     return;
+                                // A job's work type after it was started (fork): the job service, not the VM.
+                                case "field.setWorkType": // field \t taskName \t workType
+                                    server.ShowToast(ApplyJobWorkType(services.GetRequiredService<IJobService>(), arg));
+                                    return;
                                 case "field.resumeLast": ExecCmd(vm.ResumeLastJobCommand); return;
                                 case "field.driveIn": ExecCmd(vm.DriveInCommand); return;
                                 case "field.driveInOpen": vm.DriveInOpen(arg); return; // pick-list choice (#109)
@@ -773,6 +1133,7 @@ public static partial class RemoteServerWiring
                                     return;
                                 case "app.resetSettings": case "app.setHotkey":
                                 case "app.resetHotkeys": case "app.bugReport": case "app.bugReport.send":
+                                case "app.bugReport.sendFork":
                                     ApplyAppCommand(services, vm, cmd, arg, server.ClientDiagnosticsSummary);
                                     return;
                             }
@@ -796,6 +1157,8 @@ public static partial class RemoteServerWiring
                                 "youturn.direction" => vm.ToggleUTurnDirectionCommand,
                                 "youturn.manualLeft" => vm.ManualYouTurnLeftCommand,
                                 "youturn.manualRight" => vm.ManualYouTurnRightCommand,
+                                "youturn.entryTake" => vm.TakeLineEntryCommand,      // the way to the pass start (fork only)
+                                "youturn.entryKeep" => vm.KeepNearestEntryCommand,
                                 "autosteer.toggle" => vm.ToggleAutoSteerCommand,
                                 // Screen & Alerts (Phase 9): theme + display-quality cycle.
                                 "display.toggleTheme" => vm.ToggleDayNightCommand,
@@ -862,8 +1225,6 @@ public static partial class RemoteServerWiring
                                 "track.driveAB" => vm.StartDriveABCommand,
                                 "track.recordCurve" => vm.StartCurveRecordingCommand,
                                 "track.recordPivot" => vm.StartPivotRecordingCommand,
-                                "track.recordRow" => vm.StartRowRecordingCommand,
-                                "track.selectNearestRow" => vm.SelectNearestRowCommand,
                                 "track.finishCurve" => vm.FinishCurveRecordingCommand,
                                 "track.setABGps" => vm.SetABPointCommand,
                                 // Tracks manager toolbar (act on the active/selected track).
@@ -1036,7 +1397,8 @@ public static partial class RemoteServerWiring
                         var items = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.BoundaryItemDto>();
                         foreach (var it in vm.BoundaryItems)
                             items.Add(new AgOpenWeb.RemoteServer.BoundaryItemDto(
-                                it.Index, it.BoundaryType, it.AreaHectares, it.IsDriveThrough, it.IsHard));
+                                it.Index, it.BoundaryType, it.AreaHectares, it.IsDriveThrough, it.IsHard,
+                                it.IsInner, (int)it.AtObstacle, it.SizeMeters, it.CircleDiameter, it.IsLow));
                         var bpts = new System.Collections.Generic.List<double>(brs.RecordedPoints.Count * 2);
                         foreach (var p in brs.RecordedPoints) { bpts.Add(p.Easting); bpts.Add(p.Northing); }
                         return new AgOpenWeb.RemoteServer.BoundaryDto(
@@ -1079,12 +1441,37 @@ public static partial class RemoteServerWiring
                     var headingFusion = services.GetRequiredService<AgOpenWeb.Services.Interfaces.IGpsHeadingFusionService>();
                     server.HeadingChartProvider = () => (headingFusion.GpsHeadingDeg, headingFusion.ImuCorrectedDeg);
 
-                    // Field data card (#321): boundary area, actual area and the trip counters.
+                    // Field data card (#321): boundary area, actual area, the trip counters and the
+                    // work rate of the sections that are on; the ground left to paint, the job's pace
+                    // and the time left; the job's work time and time with a section on; the ground
+                    // painted and the work since the app was opened (fork).
                     var fieldDataCoverage = services.GetRequiredService<AgOpenWeb.Services.Interfaces.ICoverageMapService>();
-                    server.FieldDataProvider = () => vm.IsFieldOpen
-                        ? new AgOpenWeb.RemoteServer.FieldDataDto(vm.FieldBoundaryAreaSqM,
-                            fieldDataCoverage.ActualAreaCovered, fieldDataCoverage.TotalWorkedAreaUser, vm.TripDistanceMeters)
+                    server.FieldDataProvider = () =>
+                    {
+                        if (!vm.IsFieldOpen) return null;
+                        var session = fieldProgress.Session; // one object: its two numbers of the same sample
+                        return new AgOpenWeb.RemoteServer.FieldDataDto(vm.FieldBoundaryAreaSqM,
+                            fieldDataCoverage.ActualAreaCovered, fieldDataCoverage.TotalWorkedAreaUser, vm.TripDistanceMeters,
+                            vm.WorkRateHaPerHour, fieldProgress.FieldPaintedSqM, fieldProgress.FieldUnpaintedSqM,
+                            fieldProgress.JobPaceHaPerHour, fieldProgress.FieldTimeLeftSeconds,
+                            fieldProgress.SelectionInsideSqM, fieldProgress.SelectionUnpaintedSqM,
+                            fieldProgress.SelectionTimeLeftSeconds, fieldProgress.JobWorkSeconds,
+                            fieldProgress.JobSectionsOnSeconds, session.PaintedSqM, session.WorkSeconds);
+                    };
+
+                    var groundField = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>().Field;
+                    var groundConfig = services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>();
+                    server.ElevationCsvProvider = () => groundField.ActiveField is { } f
+                        ? AgOpenWeb.Services.Fields.GroundExport.Csv(f.DirectoryPath, groundField.LocalPlane, groundConfig.Vehicle.AntennaHeight)
                         : null;
+
+                    // TEMPORARY (Docs/TEMPORARY_TUNING.md)
+                    if (services.GetService<AgOpenWeb.Services.Implement.TemporaryTuningService>() is { } temporaryTuning)
+                    {
+                        server.TuningProvider = () => temporaryTuning.Json;
+                        server.TuningPlace = (repo, key) => services.GetRequiredService<AgOpenWeb.Services.Interfaces.IUiDispatcher>()
+                            .InvokeAsync(() => temporaryTuning.SetFeedPlace(repo, key));
+                    }
 
                     // ISOBUS task controller (#312): its heartbeat for the status frame.
                     var isobusSvc = services.GetRequiredService<AgOpenWeb.Services.Interfaces.IIsobusTaskControllerService>();
@@ -1096,47 +1483,24 @@ public static partial class RemoteServerWiring
                             : null;
                     };
 
-                    var implSteerSvc = services.GetService<AgOpenWeb.Services.Interfaces.IPassiveImplementSteerService>();
-                    if (implSteerSvc != null)
-                    {
-                        server.ImplementSteerProvider = () =>
-                        {
-                            var tel = implSteerSvc.GetTelemetrySnapshot();
-                            return new AgOpenWeb.RemoteServer.ImplementSteerStatusDto(
-                                tel.IsEnabled,
-                                (int)tel.LinkageType,
-                                (int)tel.ReceiverSourceMode,
-                                tel.ReceiverPort,
-                                tel.ReceiverConnected,
-                                tel.ImplementFixQuality,
-                                tel.ImplementFixRateHz,
-                                tel.ImplementFixAgeSec,
-                                (int)tel.HealthStatus,
-                                tel.EstimatorValid,
-                                (int)tel.ActiveRollSource,
-                                tel.BorrowedRollWarningActive,
-                                (int)tel.MapHealthStatus,
-                                tel.TerrainCoveredCells,
-                                tel.TerrainHealedStamps,
-                                tel.WorkingPointErrorM,
-                                tel.TractorCrossTrackM,
-                                tel.HitchJointAngleDeg,
-                                tel.SecondHitchJointAngleDeg,
-                                tel.CrabAngleDeg,
-                                tel.TractorSlipDeg,
-                                tel.ImplementSlipDeg,
-                                tel.SteeringEfficiencyEta,
-                                tel.TongueResidualM,
-                                (int)tel.TrustGateStatus,
-                                tel.LearnedWindows,
-                                tel.LearnedDistanceM,
-                                tel.ImplementLearnedTrust,
-                                tel.TractorLearnedTrust,
-                                tel.LearnedSteeringEta,
-                                tel.ActivePairingKey,
-                                tel.LastDisengageReason);
-                        };
-                    }
+                    // Sprayer readout (PGN 160 from the machine module), under the section buttons.
+                    // Optional: the scenario harnesses boot the backend with the upstream
+                    // registrations, which have no sprayer service; the strip then never shows.
+                    var sprayerSvc = services.GetService<AgOpenWeb.Services.Interfaces.ISprayerService>();
+                    if (sprayerSvc is not null)
+                        server.SprayerProvider = () => sprayerSvc.Status is { } sp
+                            ? new AgOpenWeb.RemoteServer.SprayerDto(sp.PressureBar, sp.FlowLpm, sp.TotalLitres, sp.MasterOn,
+                                sp.Sections, sp.OpenWidthM, (int)sp.Alarms,
+                                sp.ModuleChecks, sp.RateLha, sp.TargetLha, sp.PressureNeededBar, sp.MinPressureBar, sp.MaxPressureBar)
+                            : null;
+
+                    // Tuning on the line (AutoSteer page): the run's state for its panel, read off
+                    // the broadcaster thread (strings and an enum: tolerates the same transient
+                    // races as the other projectors).
+                    server.LineTuneProvider = () => vm.LineTuneViewModel is { } lt
+                        ? new AgOpenWeb.RemoteServer.LineTuneDto((int)lt.Stage, lt.Stanley, lt.LevelsTried,
+                            lt.Description, lt.ResultText, lt.Measurements, lt.BothModes)
+                        : null;
 
                     // GPS source (#157): the incoming sentence for the GPS detail card, and
                     // "Dual GPS on but no dual heading" while real GPS is live ($PANDA with
@@ -1176,6 +1540,68 @@ public static partial class RemoteServerWiring
                             list[i] = new AgOpenWeb.RemoteServer.DataStreamDto(q.Name, (int)q.Finding, q.Faulty, q.RateHz, q.NominalHz, q.Amount);
                         }
                         return list;
+                    };
+                    // The implement's own steer angle in work now (fork only), for the Smart WAS panel: the work state for
+                    // the steering and the angle added. A rig without the service shows "not told apart".
+                    if (services.GetService<AgOpenWeb.Services.AutoSteer.SteerTrimService>() is { } steerTrim)
+                        server.SteerTrimProvider = () => ((int)steerTrim.Work, steerTrim.AppliedDeg);
+                    // The base of corrections that come by radio (fork only), for the distance to it.
+                    if (services.GetService<AgOpenWeb.Services.Gps.RadioCorrectionsService>() is { } radio)
+                        server.RadioBaseProvider = () => radio.Base;
+                    // The tram passes highlighted near the pass shown (fork only): the last GPS cycle's, kept as each cycle
+                    // ends (the cycle's thread) and read by the Scene's projector, not mirrored through the view model.
+                    if (services.GetService<IGpsPipelineService>() is { } tramPipeline)
+                    {
+                        var lastTram = new TramPassesHeld();
+                        tramPipeline.CycleCompleted += r => lastTram.Lines = r.Guidance?.TramPasses;
+                        server.TramPassesProvider = () => lastTram.Lines;
+                    }
+                    // A GPS on a trailed implement (implementGps, above): Network IO's numbers and the Tick's implement.
+                    server.ImplementGpsProvider = () =>
+                    {
+                        var v = implementGps.View;
+                        if (!v.Enabled) return null;
+                        var sv = implementGps.SectionsViewAt(System.Environment.TickCount64);
+                        return new AgOpenWeb.RemoteServer.ImplementGpsDto(
+                            v.Listening, v.Error ?? "", v.Sender ?? "", v.Sentence ?? "", v.Heard, v.RateHz,
+                            v.FixQuality, v.Satellites, v.AgeS, v.Paired, v.TimeDiffS,
+                            v.ReceiverHeadingDeg, v.RollRawDeg, v.RollUsedDeg,
+                            v.HasPose, v.AcrossM, v.AlongM, v.HeadingDiffDeg, v.ReceiverHeadingDiffDeg,
+                            v.Why ?? "", v.Refused, v.LogName ?? "", v.LogRows,
+                            v.AntennaHeight, v.AntennaRight, v.RollInvert, v.RollZero, v.BehindPin, v.Trailed,
+                            v.Lost, v.Repeated, v.OtherSender ?? "", v.FromOthers,
+                            (int)v.WorkInput, (int)v.WorkUse,
+                            (int)v.TurnStep, v.TurnFirstDeg, v.TurnSecondsLeft,
+                            (int)v.TurnChecks, v.TurnOffRoundDeg, v.TurnApartAcrossM, v.TurnApartAlongM,
+                            sv.On, sv.Following, sv.AcrossM, (int)sv.Why, v.SectionsSet,
+                            v.TowBetween, v.AntennaBehindHitch, v.Latitude, v.Longitude, v.Altitude, v.Hdop);
+                    };
+                    // Steering the tractor for the implement (fork only, phase 8): its card's numbers and the predicted path.
+                    if (services.GetService<AgOpenWeb.Services.Implement.ImplementSteerService>() is { } implementSteer)
+                        server.ImplementSteerProvider = () =>
+                        {
+                            var v = implementSteer.View;
+                            if (!v.On) return null;
+                            int flags = 1 | (v.Steering ? 2 : 0) | (v.Settled ? 4 : 0) | (v.MapUsed ? 8 : 0)
+                                | (v.LearningUsed ? 16 : 0) | (v.RollBorrowed ? 32 : 0) | (v.TractorRoll ? 64 : 0);
+                            return new AgOpenWeb.RemoteServer.ImplementSteerDto(flags, v.WhyNot ?? "", v.MeasuredErrorM,
+                                v.PredictedErrorM, v.Confidence, v.MapTrust, v.LearnedGain, v.SolveMs,
+                                v.PathE ?? System.Array.Empty<float>(), v.PathN ?? System.Array.Empty<float>(), v.AverageErrorM,
+                                v.BorrowedRollDeg);
+                        };
+                    server.ImplementPoseProvider = () =>
+                    {
+                        var v = implementGps.View;
+                        if (!v.Enabled || !v.HasPose || v.SampleMs == 0) return null;
+                        double age = (System.Environment.TickCount64 - v.SampleMs) / 1000.0;
+                        return new AgOpenWeb.RemoteServer.ImplementPoseDto(v.PoseReady, v.AcrossM, v.AlongM,
+                            v.HeadingDiffDeg, v.AntennaAcrossM, v.AntennaAlongM, age, v.HitchAcrossM, v.HitchAlongM);
+                    };
+                    // the drill's roll on the roll gauge while its GPS is heard (a fix in the last 2 s), pose or not
+                    server.ImplementRollProvider = () =>
+                    {
+                        var v = implementGps.View;
+                        return v.Enabled && v.Heard ? v.RollUsedDeg : double.NaN;
                     };
                     // The control loop's delivered rate against the rate it asks for, and its
                     // worst gap in the last second: the dev overlay's TICK readout, and the same
@@ -1223,23 +1649,23 @@ public static partial class RemoteServerWiring
                     };
 
                     server.HeadlandCanUndoProvider = () => vm.CanUndoHeadland; // #978
-                    server.AutoPathRecordingProvider = () => vm.IsAutoPathRecording; // Phase 3 (#292 / #954)
-                    var autoPathGuidance = services.GetService<IAutoPathGuidanceService>();
-                    if (autoPathGuidance is not null)
+                    server.SureTrackRecordingProvider = () => sureTrack?.IsRecording == true; // Phase 3 (#292 / #954)
+                    var sureTrackGuidance = services.GetService<AgOpenWeb.Services.Interfaces.ISureTrackGuidanceService>();
+                    if (sureTrackGuidance is not null)
                     {
                         var appStateForAp = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
-                        server.AutoPathGuidanceFingerprintProvider = () =>
+                        server.SureTrackGuidanceFingerprintProvider = () =>
                         {
-                            var snap = autoPathGuidance.CurrentSnapshot;
+                            var snap = sureTrackGuidance.CurrentSnapshot;
                             long h = snap.Version * 31 + (snap.IsEnabled ? 1 : 0);
-                            h = h * 31 + autoPathGuidance.GetPassNumber(appStateForAp.Field.ActiveTrack);
+                            h = h * 31 + sureTrackGuidance.GetPassNumber(appStateForAp.Field.ActiveTrack);
                             h = h * 31 + appStateForAp.Field.Tracks.Count;
                             return h;
                         };
-                        server.AutoPathGuidanceProvider = () =>
+                        server.SureTrackGuidanceProvider = () =>
                         {
                             var fieldTracks = appStateForAp.Field.Tracks.ToArray();
-                            var rowSets = autoPathGuidance.GetAvailableRowSets(fieldTracks);
+                            var rowSets = sureTrackGuidance.GetAvailableRowSets(fieldTracks);
                             var rowSetDtos = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.RowSetSummaryDto>(rowSets.Count);
                             for (int i = 0; i < rowSets.Count; i++)
                             {
@@ -1248,12 +1674,12 @@ public static partial class RemoteServerWiring
                                     rs.RowSetId, rs.RowSetName, rs.RowCount, rs.SourcePassCount, rs.NominalRowSpacingMeters));
                             }
 
-                            var snap = autoPathGuidance.IsEnabled
-                                ? autoPathGuidance.Refresh(fieldTracks)
-                                : autoPathGuidance.CurrentSnapshot;
+                            var snap = sureTrackGuidance.IsEnabled
+                                ? sureTrackGuidance.Refresh(fieldTracks)
+                                : sureTrackGuidance.CurrentSnapshot;
                             if (!snap.IsEnabled)
                             {
-                                return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
+                                return new AgOpenWeb.RemoteServer.SureTrackGuidanceSceneDto(
                                     "",
                                     0,
                                     0,
@@ -1263,7 +1689,7 @@ public static partial class RemoteServerWiring
                             }
 
                             var activeTrack = appStateForAp.Field.ActiveTrack;
-                            int activePassNum = autoPathGuidance.GetPassNumber(activeTrack);
+                            int activePassNum = sureTrackGuidance.GetPassNumber(activeTrack);
                             var passLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(snap.Passes.Count);
                             for (int i = 0; i < snap.Passes.Count; i++)
                             {
@@ -1290,7 +1716,7 @@ public static partial class RemoteServerWiring
                                 }
                             }
 
-                            return new AgOpenWeb.RemoteServer.AutoPathGuidanceSceneDto(
+                            return new AgOpenWeb.RemoteServer.SureTrackGuidanceSceneDto(
                                 snap.ActiveRowSetId ?? "",
                                 snap.Passes.Count,
                                 activePassNum,
@@ -1313,39 +1739,29 @@ public static partial class RemoteServerWiring
                             var endA = bp.Count > 0 ? new AgOpenWeb.RemoteServer.Vec2Dto(bp[0].Easting, bp[0].Northing) : new AgOpenWeb.RemoteServer.Vec2Dto(0, 0);
                             var endB = bp.Count > 0 ? new AgOpenWeb.RemoteServer.Vec2Dto(bp[^1].Easting, bp[^1].Northing) : new AgOpenWeb.RemoteServer.Vec2Dto(0, 0);
                             list.Add(new AgOpenWeb.RemoteServer.HeadlandSegInfoDto(
-                                i, s.Name, s.Type.ToString(), s.Offset, s.IsEffective, editPts, endA, endB));
+                                i, s.Name, s.Type.ToString(), s.Offset, s.IsEffective, editPts, endA, endB,
+                                s.Type == AgOpenWeb.Models.Headland.HeadlandSegmentType.AlongPasses ? s.SideOffset : 0));
                         }
                         return list;
                     };
 
                     // Tram lines: the generated geometry lives in ITramLineService (pipeline
-                    // state, not injected into the projector), so project it here. Native draws
-                    // FOUR collections (SetTramLines): the outer + inner boundary tracks, the
-                    // parallel lines, and the boundary-extra passes — gather them all.
-                    var tramSvc = services.GetRequiredService<AgOpenWeb.Services.Interfaces.ITramLineService>();
-                    server.TramLinesProvider = () =>
-                    {
-                        var outLines = new System.Collections.Generic.List<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>();
-                        void Add(System.Collections.Generic.IReadOnlyList<AgOpenWeb.Models.Base.Vec2> line)
-                        {
-                            if (line == null || line.Count < 2) return;
-                            var pl = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.Vec2Dto>(line.Count);
-                            foreach (var p in line) pl.Add(new AgOpenWeb.RemoteServer.Vec2Dto(p.Easting, p.Northing));
-                            outLines.Add(pl);
-                        }
-                        // Display mode (#111): All, Lines only (parallel) or Outer only
-                        // (boundary tracks) — AgOpenGPS tram.displayMode. Off is gated client-side.
-                        var mode = services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>().Tram.DisplayMode;
-                        bool bnd = mode != AgOpenWeb.Models.Configuration.TramDisplayMode.LinesOnly;
-                        bool par = mode != AgOpenWeb.Models.Configuration.TramDisplayMode.OuterOnly;
-                        if (bnd)
-                        {
-                            Add(tramSvc.OuterBoundaryTrack);
-                            Add(tramSvc.InnerBoundaryTrack);
-                            foreach (var line in tramSvc.BoundaryExtraLines) Add(line);
-                        }
-                        if (par) foreach (var line in tramSvc.ParallelTramLines) Add(line);
-                        return outLines;
-                    };
+                    // state, not injected into the projector), so project it here, once per change
+                    // of the lines (TramLinesProjection).
+                    var tramLines = new TramLinesProjection(
+                        services.GetRequiredService<AgOpenWeb.Services.Interfaces.ITramLineService>(),
+                        services.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>().Tram);
+                    server.TramLinesProvider = tramLines.Lines;
+    }
+
+    // The last GPS cycle's tram passes highlighted (fork only): written on the cycle's thread, read on the broadcaster's.
+    private sealed class TramPassesHeld
+    {
+        private AgOpenWeb.Models.Guidance.TramPassLines? _lines;
+        public AgOpenWeb.Models.Guidance.TramPassLines? Lines
+        {
+            get => System.Threading.Volatile.Read(ref _lines);
+            set => System.Threading.Volatile.Write(ref _lines, value);
+        }
     }
 }

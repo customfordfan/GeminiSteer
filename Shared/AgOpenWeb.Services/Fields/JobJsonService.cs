@@ -77,6 +77,26 @@ public static class JobJsonService
     /// </summary>
     public static void Save(Job job, string fieldDirectory)
     {
+        lock (FileGate) SaveOne(job, fieldDirectory, null);
+    }
+
+    /// <summary>
+    /// Write the job's job.json with another work type, the job itself left as it is (Fields and Jobs' Set on
+    /// Job, fork): the caller gives the job the type once it is saved, so a save that fails changes nothing.
+    /// False when nothing was written: the job.json is a newer build's (it may have become one since a check).
+    /// </summary>
+    public static bool TrySaveWithWorkType(Job job, string fieldDirectory, string workType)
+    {
+        lock (FileGate) return SaveOne(job, fieldDirectory, workType);
+    }
+
+    // One job.json read or written at a time in the process: the coverage autosave saves the job from its worker
+    // (fork) while the host loop can save it (a job ended or suspended) or read it (the jobs list), and two writes of
+    // one file at once could leave the end of one after the other, or a read take half of one (Sourcery on fork #326).
+    private static readonly object FileGate = new();
+
+    private static bool SaveOne(Job job, string fieldDirectory, string? workType)
+    {
         if (string.IsNullOrWhiteSpace(fieldDirectory))
             throw new ArgumentException("fieldDirectory must be set", nameof(fieldDirectory));
         if (string.IsNullOrWhiteSpace(job.TaskName))
@@ -87,11 +107,13 @@ public static class JobJsonService
 
         var path = Path.Combine(dir, JobFileName);
         if (SchemaVersionOf(path) > CurrentSchemaVersion)
-            return; // a newer build's job: read, never written
+            return false; // a newer build's job: read, never written
 
         var dto = JobDto.FromJob(job);
+        if (workType != null) dto.WorkType = workType;
         var json = JsonSerializer.Serialize(dto, SerializerOptions);
         File.WriteAllText(path, json);
+        return true;
     }
 
     /// <summary>
@@ -126,9 +148,12 @@ public static class JobJsonService
     public static Job? Load(string fieldDirectory, string taskName)
     {
         var path = JobFilePath(fieldDirectory, taskName);
-        if (!File.Exists(path)) return null;
-
-        var json = File.ReadAllText(path);
+        string json;
+        lock (FileGate)
+        {
+            if (!File.Exists(path)) return null;
+            json = File.ReadAllText(path);
+        }
         var dto = JsonSerializer.Deserialize<JobDto>(json, SerializerOptions)
                   ?? throw new InvalidDataException($"job.json at {path} deserialized to null");
 
@@ -180,13 +205,20 @@ public static class JobJsonService
         public double DistanceTraveledMeters { get; set; }
         public double AreaWorkedHectares { get; set; }
         public int UTurnCount { get; set; }
+        public double WorkSeconds { get; set; }
+        public double WorkPaintedSqM { get; set; }
+        public double SectionsOnSeconds { get; set; }
         public JobRig? Rig { get; set; }
 
         /// <summary>Members this build doesn't read, kept as they were.</summary>
         [JsonExtensionData]
         public Dictionary<string, JsonElement>? Other { get; set; }
 
-        public static JobDto FromJob(Job j) => new()
+        public static JobDto FromJob(Job j) => FromJob(j, j.Work);
+
+        /// <summary><paramref name="work"/> is the job's totals taken once: this runs on the coverage autosave's
+        /// worker while the host loop samples the job's pace, and the three numbers written are one sample's.</summary>
+        private static JobDto FromJob(Job j, JobWorkTotals work) => new()
         {
             SchemaVersion = CurrentSchemaVersion,
             Id = j.Id,
@@ -201,6 +233,9 @@ public static class JobJsonService
             DistanceTraveledMeters = j.DistanceTraveledMeters,
             AreaWorkedHectares = j.AreaWorkedHectares,
             UTurnCount = j.UTurnCount,
+            WorkSeconds = work.WorkSeconds,
+            WorkPaintedSqM = work.WorkPaintedSqM,
+            SectionsOnSeconds = work.SectionsOnSeconds,
             Rig = j.Rig,
             Other = j.UnknownProperties?.ToDictionary(p => p.Key, p => p.Value),
         };
@@ -219,6 +254,7 @@ public static class JobJsonService
             DistanceTraveledMeters = DistanceTraveledMeters,
             AreaWorkedHectares = AreaWorkedHectares,
             UTurnCount = UTurnCount,
+            Work = new JobWorkTotals(WorkSeconds, WorkPaintedSqM, SectionsOnSeconds),
             Rig = Rig,
             UnknownProperties = Other,
         };

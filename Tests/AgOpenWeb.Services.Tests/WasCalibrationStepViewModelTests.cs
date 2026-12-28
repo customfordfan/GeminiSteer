@@ -153,4 +153,22 @@ public class WasCalibrationStepViewModelTests
         Assert.That(step.WasOffset, Is.EqualTo(700),
             "Zero-WAS at zero angle must preserve the existing offset");
     }
+
+    [Test]
+    public void ZeroWas_is_kept_in_the_calibration_history_with_the_reading()
+    {
+        _store.AutoSteer.CountsPerDegree = 100;
+        _store.AutoSteer.WasOffset = 40;
+        GivenReportedAngle(1.5);
+
+        var step = new WasCalibrationStepViewModel(_configService, _autoSteer) { IsActive = true };
+        ((ICommand)step.ZeroWasCommand).Execute(null);
+
+        var r = _store.Calibrations.Latest(AgOpenWeb.Models.Calibration.CalibrationKinds.WasZero)!;
+        Assert.That(r.Outcome, Is.EqualTo(AgOpenWeb.Models.Calibration.CalibrationOutcomes.Set));
+        Assert.That(r.Get("angleReadDeg"), Is.EqualTo(1.5));
+        Assert.That(r.Get("wasOffsetBefore"), Is.EqualTo(40));
+        Assert.That(r.Get("wasOffset"), Is.EqualTo(-110));
+        Assert.That(r.Notes, Is.EqualTo(new[] { "From the Steer Wizard." }));
+    }
 }

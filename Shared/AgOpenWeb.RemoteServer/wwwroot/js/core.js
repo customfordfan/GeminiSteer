@@ -78,7 +78,8 @@ const POSE_BUF_MAX = 12; // ~1.2 s @ 10 Hz — plenty of bracket for the delay +
 // drain the buffer are bridged by EXTRAPOLATION (sample(), below) rather than a freeze, so
 // we get smoothness without the lag. ~130 ms covers the pose interval + interpolation room.
 const RENDER_DELAY = 130; // ms
-// Max coverage cells rasterized per frame. A full-coverage snapshot (sent by the host on
+// Max coverage rects rasterized per frame: a cell of a delta, or a run of cells of the seed (#1105,
+// one rect whatever its length). A full-coverage snapshot (sent by the host on
 // grid bounds-expansion / reconnect / field reload) can be hundreds of thousands of cells;
 // draining it all in one frame is a multi-hundred-ms main-thread block that froze the map
 // then jumped the tractor forward (issue #34). We instead drain up to this many cells per
@@ -145,7 +146,7 @@ let iHoldControl = false;
 const UNIT_DEFS = {
   m:   { metric: 'm',    imp: 'ft',  toImp: v => v * 3.280839895, fromImp: v => v / 3.280839895, dec: 2, impStep: 0.01 },
   cm:  { metric: 'cm',   imp: 'in',  toImp: v => v / 2.54,        fromImp: v => v * 2.54,        dec: 1, impStep: 0.1 },
-  kmh: { metric: 'kph', imp: 'mph', toImp: v => v * 0.621371192, fromImp: v => v / 0.621371192, dec: 1, impStep: 0.1 },
+  kmh: { metric: 'km/h', imp: 'mph', toImp: v => v * 0.621371192, fromImp: v => v / 0.621371192, dec: 1, impStep: 0.1 },
   km:  { metric: 'km',   imp: 'mi',  toImp: v => v * 0.621371192, fromImp: v => v / 0.621371192, dec: 2, impStep: 0.01 },
   ha:  { metric: 'ha',   imp: 'ac',  toImp: v => v * 2.471053815, fromImp: v => v / 2.471053815, dec: 2, impStep: 0.01 },
 };
@@ -385,6 +386,7 @@ const transport = RemoteTransport.create({
         e: t.pose.e, n: t.pose.n, heading: t.pose.heading, speed: t.pose.speed,
         tool: t.tool, goal: t.goal, t: performance.now(), hostT: t.hostMs,
       };
+      brakeSample(lastTick); // the tractor's brake lights (js/map-draw.js), from every Tick
       // Keep the buffer strictly increasing in host time. The 30 Hz render-pull vs 10 Hz
       // broadcast can occasionally resend the same pose (equal hostT) — a duplicate/
       // backward stamp would break the bracket search, so replace rather than append.
@@ -449,11 +451,24 @@ const transport = RemoteTransport.create({
     // front of the tool at speed (gap = speed × RENDER_DELAY; hidden under the tool below
     // ~5 km/h, visible above). arrival + RENDER_DELAY matches the host-timeline pose
     // playback exactly (same socket/latency), so the front now tracks the tool at any speed.
-    cov.pending.push({ cells: msg.cells, t: performance.now() });
+    cov.pending.push({ cells: msg.cells, stride: 3, t: performance.now() });
+  },
+  onCoverageRuns(msg) { // the seed as runs (fork only): a piece of it a frame, drawn in order with the live cells
+    if (!cov || !msg.runs) return;
+    cov.pending.push({ runs: msg.runs, t: performance.now() });
   },
   onCoverageEdge(polylines) { coverageEdges = polylines; }, // crisp worked-area perimeter (~2 Hz)
-  onStatusBar(s) { statusBar = s; syncUnits(); if (typeof applySimBarVisible === 'function') applySimBarVisible(); syncUnsavedCov(); syncDualHeadingWarning(s); syncGpsLost(s); },
-  onConfig(c) { config = c; configDirty = true; applyTheme(c && c.display && c.display.isDayMode); applyUiScale(c && c.display && c.display.uiScale); if (typeof renderRowCaptureControls === 'function') renderRowCaptureControls(); },
+  onStatusBar(s) { statusBar = s; renderSprayerBar(); syncUnits(); if (typeof applySimBarVisible === 'function') applySimBarVisible(); syncUnsavedCov(); syncDualHeadingWarning(s); syncGpsLost(s);
+    if (typeof InstallerLockPage !== 'undefined') InstallerLockPage.onStatus(); // the installer lock (fork only, js/installer-lock.js)
+    if (typeof RestorePointsPage !== 'undefined') RestorePointsPage.onStatus(); }, // what the lock lets the restore page do (fork only)
+  onConfig(c) {
+    config = c; configDirty = true; applyTheme(c && c.display && c.display.isDayMode); applyUiScale(c && c.display && c.display.uiScale);
+    ForkExtras.onConfig(c); // the extras switched off on the Fork Extras page (fork only, js/fork-extras.js)
+    applyFieldCardLook(); // how solid the field card's background is (fork only, js/overlays.js)
+    BarButtons.onConfig(c); // the buttons hidden on the Bar Buttons page (fork only, js/bar-buttons.js)
+    MachinePictures.onConfig(c); // the machine pictures users imported (fork only, js/machine-pictures.js)
+    if (typeof renderRowCaptureControls === 'function') renderRowCaptureControls(); // SureTrack row capture controls (js/tracks.js)
+  },
   onProfiles(p) { profiles = p; profilesDirty = true; },
   onNtripProfiles(p) { ntripProfiles = p; ntripDirty = true; },
   onNtripMountpoints(m) { ntripMounts = m; renderNtripMounts(); },
@@ -482,12 +497,18 @@ const transport = RemoteTransport.create({
     document.body.classList.toggle('fs-no-vt', !(features & 1));
     document.body.classList.toggle('fs-no-webcards', !(features & 2));
     document.body.classList.toggle('fs-no-agshare', !(features & 4));
-    document.body.classList.toggle('fs-no-planner', !(features & 8)); // the U-turn planner's settings
+    // The U-turn planner is the method unless the host runs the one before it (bit 8): each has settings of its own.
+    document.body.classList.toggle('fs-no-oldturn', !(features & 8));
+    document.body.classList.toggle('fs-no-planner', !!(features & 8));
     if (features & 2) WebCards.enable();
     myClientId = id; updateControlUi(); claimSeatIfFree(); Vt.render(); WebCards.render();
   },
   onControlState(s) { lastControl = s; updateControlUi(); claimSeatIfFree(); Vt.render(); WebCards.render(); },
-  onWebCards(list) { WebCards.setBookmarks(list); },
+  onWebCards(list, scan) { WebCards.setBookmarks(list, scan); },
+  onHandTests(s) { HandTests.set(s); }, // fork only: js/hand-tests.js
+  onGpsOut(s) { renderGpsOut(s); }, // fork only: js/network.js
+  onAllLines(l) { allLinesArrived(l); }, // fork only: js/all-lines.js
+  onRestorePoints(s) { if (typeof RestorePointsPage !== 'undefined') RestorePointsPage.set(s); }, // fork only: js/restore-points.js
   onSound(id) { Sounds.play(id); },
   onPrompt(p) { hostPrompt = p; renderHostPrompt(); },
   onToast(msg) { showToast(operatorText(msg)); }, // sentences with values: js/operator-text.js

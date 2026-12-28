@@ -89,7 +89,12 @@ public sealed class TrackCopierService : ITrackCopierService
             Name = source.Name,
             Type = source.Type,
             IsClosed = source.IsClosed,
+            // driven on the line itself (a boundary-follow curve) in the copy too: left out, the copy's passes were
+            // half a pass off the line (Sourcery on fork #478; official develop the same)
+            NoPassOffset = source.NoPassOffset,
             NudgeDistance = source.NudgeDistance,
+            PassWidth = source.PassWidth,
+            Nudge = source.Nudge,
             IsVisible = true, // Copied tracks should be visible by default
             Points = convertedPoints,
             // Reset worked paths — they're meaningless in the new field's coordinate system

@@ -7,6 +7,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Services;
 using AgOpenWeb.Services.GeoJson;
+using AgOpenWeb.Services.Headland;
 
 namespace AgOpenWeb.Services.Tests;
 
@@ -97,6 +98,26 @@ public class FieldCopyServiceTests
             Assert.That(_fields.LoadField(NewDir).Boundary?.HeadlandPolygon, Is.Not.Null, "headland");
             Assert.That(File.Exists(Path.Combine(NewDir, "HeadlandSegments.json")), "headland segments");
             Assert.That(File.Exists(Path.Combine(NewDir, "jobs", "job1", "coverage.bin")), "applied area");
+        });
+    }
+
+    [Test]
+    public void The_line_chosen_goes_with_each_implements_own_when_the_headland_and_the_lines_are_copied()
+    {
+        // Sourcery on fork #481: PerImplement.json names the implement whose line ActiveTrack.txt holds; copied
+        // without it, the copy opened with that implement had no line chosen (fork only).
+        File.WriteAllText(Path.Combine(_src, PerImplementFile.FileName), "{ \"fieldHolds\": \"Drill\" }");
+        File.WriteAllText(Path.Combine(_src, PerImplementFile.ChosenLineFileName), "AB");
+
+        FieldCopyService.CreateFromExisting(_fields, _src, NewDir, "Copy", true, true, true, true);
+        string other = Path.Combine(_root, "Lines only");
+        FieldCopyService.CreateFromExisting(_fields, _src, other, "Lines only", true, true, false, true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(File.ReadAllText(Path.Combine(NewDir, PerImplementFile.ChosenLineFileName)), Is.EqualTo("AB"));
+            Assert.That(File.Exists(Path.Combine(other, PerImplementFile.ChosenLineFileName)), Is.False,
+                "without the headland nothing names an implement: a copy opens with no line chosen, as before");
         });
     }
 }

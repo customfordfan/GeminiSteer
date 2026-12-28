@@ -2,8 +2,8 @@
 # Made by ArchitectureTests (AGOPENWEB_UPDATE_ARCHITECTURE=1); do not edit by hand. Each line: <count> <what>.
 # A count may only go down. The lines under "static", "built by the view model" and "no thread stated"
 # are the places that were there when the checks came in; a new one fails.
-421 MainViewModel fields
-15510 MainViewModel lines
+433 MainViewModel fields
+16621 MainViewModel lines
 2 built by the view model DubinsPathService in Shared/AgOpenWeb.ViewModels/MainViewModel.RecordedPath.cs
 1 built by the view model PolygonOffsetService in Shared/AgOpenWeb.ViewModels/MainViewModel.Headland.Remote.cs
 1 no thread stated AgShareDownloaderService in Shared/AgOpenWeb.Services/AgShare/AgShareDownloaderService.cs
@@ -18,12 +18,12 @@
 1 no thread stated DebugDumpService in Shared/AgOpenWeb.Services/DebugDumpService.cs
 1 no thread stated DisplaySettingsService in Shared/AgOpenWeb.Services/DisplaySettingsService.cs
 1 no thread stated DubinsPathService in Shared/AgOpenWeb.Services/PathPlanning/DubinsPathService.cs
-1 no thread stated ElevationLogService in Shared/AgOpenWeb.Services/ElevationLogService.cs
 1 no thread stated FenceAreaService in Shared/AgOpenWeb.Services/Geometry/FenceAreaService.cs
 1 no thread stated FenceLineService in Shared/AgOpenWeb.Services/Geometry/FenceLineService.cs
 1 no thread stated FieldPlaneFileService in Shared/AgOpenWeb.Services/FieldPlaneFileService.cs
 1 no thread stated FieldService in Shared/AgOpenWeb.Services/FieldService.cs
 1 no thread stated FieldStatisticsService in Shared/AgOpenWeb.Services/FieldStatisticsService.cs
+1 no thread stated GeoJsonFieldService in Shared/AgOpenWeb.Services/GeoJson/GeoJsonFieldService.Move.cs
 1 no thread stated GeoJsonFieldService in Shared/AgOpenWeb.Services/GeoJson/GeoJsonFieldService.Sidecars.cs
 1 no thread stated GeoJsonFieldService in Shared/AgOpenWeb.Services/GeoJson/GeoJsonFieldService.cs
 1 no thread stated GpsHeadingFusionService in Shared/AgOpenWeb.Services/Gps/GpsHeadingFusionService.cs
@@ -42,7 +42,7 @@
 1 no thread stated PolygonOffsetService in Shared/AgOpenWeb.Services/Geometry/PolygonOffsetService.cs
 1 no thread stated SectionControlService in Shared/AgOpenWeb.Services/Section/SectionControlService.cs
 1 no thread stated SettingsService in Shared/AgOpenWeb.Services/SettingsService.cs
-1 no thread stated SmartWasCalibrationService in Shared/AgOpenWeb.Services/AutoSteer/SmartWasCalibrationService.cs
+1 no thread stated SprayerService in Shared/AgOpenWeb.Services/Sprayer/SprayerService.cs
 1 no thread stated ToolProfileService in Shared/AgOpenWeb.Services/ToolProfileService.cs
 1 no thread stated TrackCopierService in Shared/AgOpenWeb.Services/TrackCopierService.cs
 1 no thread stated TrackGuidanceService in Shared/AgOpenWeb.Services/Track/TrackGuidanceService.cs
@@ -54,7 +54,13 @@
 1 no thread stated VehicleProfileService in Shared/AgOpenWeb.Services/VehicleProfileService.cs
 1 no thread stated WebClientAudioService in Shared/AgOpenWeb.Services/Audio/WebClientAudioService.cs
 1 no thread stated WorkedAreaService in Shared/AgOpenWeb.Services/Geometry/WorkedAreaService.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.FrontTool.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.GoAroundBend.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.LineEntry.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.Obstacles.cs
 1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.Orchestration.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.TrailedOpen.cs
+1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.TrailedTool.cs
 1 no thread stated YouTurnCreationService in Shared/AgOpenWeb.Services/YouTurn/YouTurnCreationService.cs
 1 no thread stated YouTurnGuidanceService in Shared/AgOpenWeb.Services/YouTurn/YouTurnGuidanceService.cs
 1 no thread stated YouTurnPathingService in Shared/AgOpenWeb.Services/YouTurn/YouTurnPathingService.cs

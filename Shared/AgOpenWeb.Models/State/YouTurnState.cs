@@ -59,6 +59,23 @@ public class YouTurnState : ObservableObject
         set => SetProperty(ref _arcStart, value);
     }
 
+    // The planned turn is made before an obstacle (an inner boundary chosen for a U-turn), not at
+    // the field's edge: a turn missed there is not turned from where the tractor is.
+    private bool _turnAtObstacle;
+    public bool TurnAtObstacle
+    {
+        get => _turnAtObstacle;
+        set => SetProperty(ref _turnAtObstacle, value);
+    }
+
+    // With TurnAtObstacle, that obstacle's index in the inner boundaries; else -1.
+    private int _turnAtObstacleIndex = -1;
+    public int TurnAtObstacleIndex
+    {
+        get => _turnAtObstacleIndex;
+        set => SetProperty(ref _turnAtObstacleIndex, value);
+    }
+
     // Direction
     private bool _isTurnLeft;
     public bool IsTurnLeft
@@ -223,6 +240,20 @@ public class YouTurnState : ObservableObject
     public bool? HeldDirectionLeft { get; set; }
 
     /// <summary>
+    /// The way the next snake order goes from the pass it is planned from.
+    /// Mirror of <see cref="Pipeline.YouTurnWorkingState.SnakeOrderWay"/> for the shape the two classes
+    /// share (YouTurnWorkingStateTests); the cycle's own state, not copied here. Fork only.
+    /// </summary>
+    public int SnakeOrderWay { get; set; }
+
+    /// <summary>
+    /// The turn being driven started on the side picked with the U-turn arrow.
+    /// Mirror of <see cref="Pipeline.YouTurnWorkingState.TurnOnArrowSide"/> for the shape the two classes
+    /// share (YouTurnWorkingStateTests); the cycle's own state, not copied here. Fork only.
+    /// </summary>
+    public bool TurnOnArrowSide { get; set; }
+
+    /// <summary>
     /// The pass the turn was built to land on.
     /// Mirror of <see cref="Pipeline.YouTurnWorkingState.PlannedNextPath"/>.
     /// </summary>
@@ -234,6 +265,8 @@ public class YouTurnState : ObservableObject
         IsExecuting = false;
         TurnPath = null;
         ArcStart = null;
+        TurnAtObstacle = false;
+        TurnAtObstacleIndex = -1;
         PathIndex = 0;
         DistanceToHeadland = double.MaxValue;
         DistanceToTrigger = 0;
@@ -245,6 +278,8 @@ public class YouTurnState : ObservableObject
         ReturnPassTargetPath = null;
         SnakeSequence = null;
         SnakeIndex = -1;
+        SnakeOrderWay = 0;
+        TurnOnArrowSide = false;
         AltSign = 0;
         CurrentZone = TractorZone.OutsideBoundary;
         NextUTurnDirectionLeftOverride = null;
@@ -258,8 +293,11 @@ public class YouTurnState : ObservableObject
         IsTriggered = false;
         TurnPath = null;
         ArcStart = null;
+        TurnAtObstacle = false;
+        TurnAtObstacleIndex = -1;
         LastTurnWasLeft = IsTurnLeft;
         HeldDirectionLeft = null;
+        TurnOnArrowSide = false;
         PlannedNextPath = null;
         HasCompletedFirstTurn = true;
         YouTurnCounter = 0;

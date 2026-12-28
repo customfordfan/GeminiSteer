@@ -12,6 +12,11 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- App Settings > Start with the Tablet (fork only, off by definition; StartWithTablet): told when the tablet has
+       started, and, from Android 10, allowed to open its window then, which the operator gives in Android's settings
+       ("Display over other apps"). -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
   <application>
     <service
         android:name="com.agopenweb.android.BackendService"

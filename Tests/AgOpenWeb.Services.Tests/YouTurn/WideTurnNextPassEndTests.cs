@@ -11,7 +11,7 @@ using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Services.Geometry;
 using AgOpenWeb.Services.YouTurn;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using NUnit.Framework;
 
 namespace AgOpenWeb.Services.Tests.YouTurn;
@@ -27,6 +27,11 @@ namespace AgOpenWeb.Services.Tests.YouTurn;
 /// tester's field (an 8 m front boom, radius 5.4 m, 6.3 m from the boundary, one row skipped) 300 m
 /// round a corner, refused as malformed with the next pass's real end 16 m from the turn's start.
 /// </para>
+/// <para>
+/// And where the next pass really does run on far past the end of the tractor's (this pass ends at
+/// a notch of the fence the next one runs by), the wide turn along the turn line is no U-turn: the
+/// omega turn, abreast, is tried before the turn is refused.
+/// </para>
 /// </summary>
 [TestFixture, NonParallelizable] // ConfigurationStore is a singleton.
 public class WideTurnNextPassEndTests
@@ -40,7 +45,15 @@ public class WideTurnNextPassEndTests
         ? new() { new(-60, -100), new(60, -100), new(60, FenceNorth), new(-60, FenceNorth), new(-60, 58), new(-17, 15), new(-17, -15), new(-60, -58) }
         : new() { new(-60, -100), new(60, -100), new(60, FenceNorth), new(-60, FenceNorth) };
 
-    private static YouTurnCreationService NewCreation()
+    // A 15 m notch of the fence comes in from the east at y = 60 as far as x = -2: the tractor's
+    // pass (x = 4) ends at it, the next pass (x = -12) runs by it and on to y = 300. The turn line
+    // between the two ends goes round the notch, up the east side and along the north end.
+    private static List<Vec2> FenceWithNotch() => new()
+    {
+        new(-60, -100), new(60, -100), new(60, 60), new(-2, 60), new(-2, 75), new(60, 75), new(60, 300), new(-60, 300),
+    };
+
+    private static YouTurnCreationService NewCreation(ListLogger log)
     {
         ConfigurationStore.SetInstance(new ConfigurationStore());
         var c = ConfigurationStore.Instance;
@@ -62,7 +75,7 @@ public class WideTurnNextPassEndTests
         c.Guidance.UTurnRadius = 5.4;
         c.Guidance.UTurnExtension = 11.0;
         c.Guidance.UTurnStyle = 0;
-        return new YouTurnCreationService(NullLogger<YouTurnCreationService>.Instance, new PolygonOffsetService(), c);
+        return new YouTurnCreationService(log, new PolygonOffsetService(), c);
     }
 
     private static Boundary Field(List<Vec2> fence, bool hard) => new()
@@ -75,10 +88,10 @@ public class WideTurnNextPassEndTests
     };
 
     /// <summary>Pass 0 (x = 4) north from y = -70, one row skipped: the next pass is x = -12, to the left.</summary>
-    private static YouTurnCreationService.TurnPathResult TurnFromTheSouth(Boundary field, double passEndNorth)
+    private static YouTurnCreationService.TurnPathResult TurnFromTheSouth(Boundary field, double passEndNorth, ListLogger? log = null)
     {
         const double y = -70;
-        var creation = NewCreation();
+        var creation = NewCreation(log ?? new ListLogger());
         var turnLine = new PolygonOffsetService().CreateInwardOffset(
             field.OuterBoundary!.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList(), FromBoundary)!
             .Select(p => new Vec3(p.Easting, p.Northing, 0)).ToList();
@@ -125,45 +138,32 @@ public class WideTurnNextPassEndTests
         });
     }
 
-    /// <summary>
-    /// AgOpenGPS (CYouTurn.FindABOutTurnPoint, as FindCurveOutTurnPoint) walks the turn line from
-    /// the tractor's crossing in the turn's direction and takes the first segment the next pass
-    /// crosses: the bulge, further on round the turn line, does not change its turn.
-    /// </summary>
-    [Test]
-    public void AgOpenGPS_makes_the_same_turn_with_the_bulge_or_without()
+    [Test(Description = "A wide turn that runs round the field along the turn line to the far end of the next pass is not refused: the omega turn, abreast, is made")]
+    public void A_wide_turn_that_is_no_U_turn_gives_way_to_the_omega_turn()
     {
-        List<Vec3> Theirs(bool bulge) => new AgOpenGpsYouTurnOracle(EveryTwoMetres(FenceWithBulge(bulge)))
-        {
-            youTurnRadius = 5.4, uturnDistanceFromBoundary = FromBoundary, uTurnStyle = 0,
-            toolWidth = 8, toolOverlap = 0, toolOffset = 0, rowSkipsWidth = 2, // x = 4 to x = -12
-        }.Build(new Vec3(4, -70, 0), new Vec3(0, -100, 0), new Vec3(0, 100, 0), 0, turnLeft: true);
+        var log = new ListLogger();
+        var turn = TurnFromTheSouth(Field(FenceWithNotch(), hard: true), passEndNorth: 60, log);
 
-        var plain = Theirs(bulge: false);
-        var withBulge = Theirs(bulge: true);
-        var ours = TurnFromTheSouth(Field(FenceWithBulge(bulge: true), hard: false), FenceNorth).Path;
-        TestContext.Out.WriteLine($"AgOpenGPS without the bulge: {Length(plain):F0} m, with it: {Length(withBulge):F0} m, top {withBulge.Max(p => p.Northing):F1}; ours {ours!.Max(p => p.Northing):F1}");
+        Assert.That(turn.Path, Is.Not.Null, "a turn, not 'No U-turn fits inside the boundary at this end'");
+        TestContext.Out.WriteLine($"{Length(turn.Path!):F0} m, top {turn.Path!.Max(p => p.Northing):F1}, ends ({turn.Path![^1].Easting:F1},{turn.Path![^1].Northing:F1})");
         Assert.Multiple(() =>
         {
-            Assert.That(withBulge, Has.Count.GreaterThan(10), "AgOpenGPS built a turn");
-            Assert.That(Length(withBulge), Is.EqualTo(Length(plain)).Within(0.5), "the same turn as without the bulge");
-            Assert.That(withBulge.Min(p => p.Northing), Is.GreaterThan(30), "at the end of the passes");
-            Assert.That(ours.Max(p => p.Northing), Is.EqualTo(withBulge.Max(p => p.Northing)).Within(0.5), "ours reaches as far as theirs");
+            // Walked round the notch's corners, the wide turn is now refused as it is built, as bending
+            // tighter than the radius; before, once built, as no U-turn's shape. The omega either way.
+            Assert.That(log.Lines.Any(l => l.Contains("Wide turn malformed") || l.Contains("the walk along the turn line from the arcs bends")),
+                Is.True, "the scenario: the wide turn was tried first, and was no U-turn");
+            Assert.That(turn.Path!.Max(p => p.Northing), Is.LessThan(60), "abreast, below the notch");
+            Assert.That(turn.Path![^1].Easting, Is.EqualTo(-12).Within(0.5), "it lands on the next pass");
+            Assert.That(Length(turn.Path!), Is.LessThan(120), "one U-turn, not a drive along the turn line");
         });
     }
 
-    /// <summary>The fence as recorded, a point every 2 m or less (the oracle's turn line is built from it).</summary>
-    private static List<Vec2> EveryTwoMetres(List<Vec2> ring)
+    private sealed class ListLogger : ILogger<YouTurnCreationService>
     {
-        var points = new List<Vec2>();
-        for (int i = 0; i < ring.Count; i++)
-        {
-            var a = ring[i];
-            var b = ring[(i + 1) % ring.Count];
-            int n = (int)Math.Ceiling(Math.Sqrt(GeometryMath.DistanceSquared(a, b)) / 2.0);
-            for (int k = 0; k < n; k++)
-                points.Add(new Vec2(a.Easting + (b.Easting - a.Easting) * k / n, a.Northing + (b.Northing - a.Northing) * k / n));
-        }
-        return points;
+        public readonly List<string> Lines = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => Lines.Add(formatter(state, exception));
     }
 }

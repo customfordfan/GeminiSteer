@@ -11,16 +11,18 @@ namespace AgOpenWeb.Services.YouTurn;
 
 /// <summary>
 /// A U-turn seated back along its pass: the turn area cut off at a line square to the pass (the
-/// wall), so the turn is made there as at the end of a field, every fence beside the pass where it
-/// is.
+/// wall), so the turn is made there as at the end of a field, every fence and obstacle beside the
+/// pass where it is. Fork only.
 /// <para>
-/// A turn whose implement does not clear a hard fence at the end of its pass is tried again further
-/// back. That is done by moving every turn line in (<see cref="YouTurnCreationService.CreateTurnPath"/>'s
-/// setback), which also moves in the fences beside the pass. On a pass nearer a side fence than the
-/// setback, the tractor's or the one the turn lands on, the line moved in took the whole pass, and
-/// no turn was built: "No U-turn fits inside the boundary at this end", with room for a turn further
-/// back (a tester's field, 28 Nov 2026). When a try with the lines moved in builds no turn, the same
-/// setback is tried with the wall, and the tries after it too.
+/// A turn that does not fit at the end of its pass (the implement over a hard fence, a landing on
+/// a bend, an obstacle in its legs or exit) is tried again further back. That is done by moving
+/// every turn line in (<see cref="YouTurnCreationService.CreateTurnPath"/>'s setback), which also
+/// moves in the fences beside the pass. On a pass nearer a side fence than the setback the line
+/// moved in took the whole pass: no end of the pass was left to turn at, and the operator read
+/// "Too late for a U-turn at this end" 40 m before the end (a tester's fields, the farm job harness,
+/// 28 Nov 2026). The same happened to the pass the turn lands on when that one runs beside a side
+/// fence: "No U-turn fits inside the boundary at this end". When a try with the lines moved in
+/// builds no turn, the same setback is tried with the wall, and the tries after it too.
 /// </para>
 /// </summary>
 internal static class PassSeatWall

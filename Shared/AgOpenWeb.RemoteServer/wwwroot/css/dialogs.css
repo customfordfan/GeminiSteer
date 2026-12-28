@@ -9,7 +9,7 @@
 #dialoghost.open { display: flex; }
 #dialoghost .dlg-backdrop { position: absolute; inset: 0; background: transparent; }
 .dlg-msg { color: var(--text-2); font: 500 14px system-ui, sans-serif; line-height: 1.5;
-  text-align: center; margin-bottom: 4px; }
+  text-align: center; margin-bottom: 4px; white-space: pre-line; }
 .dlg-card { position: relative; margin-top: 60px; min-width: 320px; max-width: 380px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 18px;
   box-shadow: 0 10px 40px rgba(0,0,0,0.6); display: none; flex-direction: column; }
@@ -66,6 +66,14 @@
 #linklost.show { display: block; }
 #linklost .gl-title { font: 800 26px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 10px; }
 #linklost .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
+/* Same box as GPS lost, in its place: the position stopped because of this. */
+#twolinks { position: fixed; top: 50%; left: calc(50% + var(--map-dx)); transform: translate(-50%, -50%); z-index: 9;
+  width: min(420px, calc(100 * var(--vw) - var(--map-l) - var(--map-r) - 32px)); padding: 26px 24px; border-radius: 14px; display: none;
+  background: rgba(190,24,24,0.94); border: 2px solid #ff8a8a; color: #fff; text-align: center;
+  pointer-events: none; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
+#twolinks.show { display: block; }
+#twolinks .gl-title { font: 800 26px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 10px; }
+#twolinks .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
 #gpslost .gl-title { font: 800 28px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 10px; }
 #gpslost .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
 #hwmsg { position: fixed; top: calc(var(--bar-bottom) + 50px); left: calc(50% + var(--map-dx)); transform: translateX(-50%);
@@ -108,6 +116,8 @@
 .qab-heading .cfg-num { width: 80px; }
 .qab-side { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 4px; color: var(--text-muted); font: 600 12px system-ui, sans-serif; }
+.qab-point { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 8px;
+  color: var(--text-muted); font: 600 13px system-ui, sans-serif; }
 .ln-seg-v { flex-direction: column; }
 .ln-seg-v .ln-segbtn { padding: 6px 14px; }
 .ll-pt { margin-top: 10px; }
@@ -133,6 +143,8 @@
   color: var(--text-muted); font: 600 12px system-ui, sans-serif; background: rgba(var(--ov),0.04);
   border-radius: 6px 6px 0 0; }
 .trk-head span:nth-child(2), .trk-head span:nth-child(3) { text-align: center; }
+/* Record and Guide, on the dialog's dark ground (the browser's own button is white). */
+.trk-apbar .dlg-btn, .trk-apgbar .dlg-btn { background: rgba(var(--ov),0.10); color: var(--text); }
 .trk-list { max-height: 300px; min-height: 120px; overflow-y: auto; border: 1px solid var(--border);
   border-top: 0; border-radius: 0 0 6px 6px; }
 .trk-row { display: grid; grid-template-columns: 28px 1fr 90px 60px; align-items: center;

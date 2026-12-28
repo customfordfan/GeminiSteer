@@ -107,6 +107,17 @@ public partial class MainViewModel
     public List<Vec3> GetHeadlandSegmentEditLine(Models.Headland.HeadlandSegment seg)
         => HeadlandGeometry.BuildOffsetLineWithExtensions(seg);
 
+    /// <summary>The field's files hold another implement's headland, U-turn skip and chosen line now (fork only,
+    /// <c>PerImplementService</c>): read again, the headland built again.</summary>
+    public void ReloadForImplement()
+    {
+        SelectedHeadlandSegment = null;
+        LoadHeadlandFromField(_fieldService.ActiveField);
+        if (_fieldService.ActiveField?.DirectoryPath is not { Length: > 0 } dir) return;
+        if (ConfigStore.ForkExtras.IsOn(Models.ForkExtra.UTurnSkipPerField)) LoadUTurnSkipFromField(dir);
+        RestoreLastUsedTrack(dir);
+    }
+
     private void SaveHeadlandSegments()
     {
         if (!IsFieldOpen || string.IsNullOrEmpty(CurrentFieldName)) return;
@@ -128,7 +139,7 @@ public partial class MainViewModel
     /// The operator redrew, re-recorded, rebuilt or deleted the outer boundary. The headland and
     /// the tram lines were built on the old one and would stay where it was: a headland outside
     /// the new field, tram lines along the old edge, a headland with no boundary at all. A
-    /// whole-boundary headland segment is rebuilt on the new boundary at its distance; a line or
+    /// whole-boundary headland segment (and one along the passes) is rebuilt on the new boundary at its distance; a line or
     /// curve segment named points of the old boundary and is dropped; the tram systems are
     /// rebuilt (a boundary system follows the new boundary, a track system is clipped to it).
     /// Returns what was done, for the status line; empty when there was nothing to do.
@@ -155,7 +166,8 @@ public partial class MainViewModel
             {
                 for (int i = HeadlandSegments.Count - 1; i >= 0; i--)
                 {
-                    if (HeadlandSegments[i].Type == Models.Headland.HeadlandSegmentType.Boundary) continue;
+                    if (HeadlandSegments[i].Type is Models.Headland.HeadlandSegmentType.Boundary
+                        or Models.Headland.HeadlandSegmentType.AlongPasses) continue;
                     if (ReferenceEquals(SelectedHeadlandSegment, HeadlandSegments[i])) SelectedHeadlandSegment = null;
                     droppedNames.Insert(0, HeadlandSegments[i].Name);
                     _sessionData.Headland.RemoveAt(i);

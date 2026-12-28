@@ -2,6 +2,8 @@
 # Made by BusyFieldLifecycleTests (AGOPENWEB_UPDATE_FIELD_LIFECYCLE=1); do not edit by hand.
 left behind: coverage.ActiveSectionCount
 left behind: coverage.IsAnyZoneMapping
+left behind: coverage.TimesCleared
+left behind: coverage.WorkedGeneration
 left behind: sections.SectionStates[0].CoveragePercent
 left behind: sections.SectionStates[0].IsInBoundary
 left behind: sections.SectionStates[0].IsMappingOn
@@ -28,13 +30,17 @@ left behind: vm.RecordedPathTracks[0].IsCurve
 left behind: vm.RecordedPathTracks[0].IsGuidanceTrack
 left behind: vm.RecordedPathTracks[0].IsPivot
 left behind: vm.RecordedPathTracks[0].IsRecordedPath
+left behind: vm.RecordedPathTracks[0].IsRow
 left behind: vm.RecordedPathTracks[0].IsVisible
 left behind: vm.RecordedPathTracks[0].Name
 left behind: vm.RecordedPathTracks[0].NoPassOffset
+left behind: vm.RecordedPathTracks[0].Nudge
 left behind: vm.RecordedPathTracks[0].NudgeDistance
+left behind: vm.RecordedPathTracks[0].PassWidth
 left behind: vm.RecordedPathTracks[0].PointA
 left behind: vm.RecordedPathTracks[0].PointB
 left behind: vm.RecordedPathTracks[0].Points
+left behind: vm.RecordedPathTracks[0].RowMeta
 left behind: vm.RecordedPathTracks[0].Type
 left behind: vm.RecordedPathTracks[0].UnknownProperties
 left behind: vm.RecordedPathTracks[0].WorkedPaths
@@ -55,13 +61,17 @@ left behind: vm.State.Guidance.ActiveTrack.IsCurve
 left behind: vm.State.Guidance.ActiveTrack.IsGuidanceTrack
 left behind: vm.State.Guidance.ActiveTrack.IsPivot
 left behind: vm.State.Guidance.ActiveTrack.IsRecordedPath
+left behind: vm.State.Guidance.ActiveTrack.IsRow
 left behind: vm.State.Guidance.ActiveTrack.IsVisible
 left behind: vm.State.Guidance.ActiveTrack.Name
 left behind: vm.State.Guidance.ActiveTrack.NoPassOffset
+left behind: vm.State.Guidance.ActiveTrack.Nudge
 left behind: vm.State.Guidance.ActiveTrack.NudgeDistance
+left behind: vm.State.Guidance.ActiveTrack.PassWidth
 left behind: vm.State.Guidance.ActiveTrack.PointA
 left behind: vm.State.Guidance.ActiveTrack.PointB
 left behind: vm.State.Guidance.ActiveTrack.Points
+left behind: vm.State.Guidance.ActiveTrack.RowMeta
 left behind: vm.State.Guidance.ActiveTrack.Type
 left behind: vm.State.Guidance.ActiveTrack.UnknownProperties
 left behind: vm.State.Guidance.ActiveTrack.WorkedPaths
@@ -92,6 +102,8 @@ left behind: vm.TramDisplayLabel
 left behind: vm.TripDistanceMeters
 showing through: coverage.ActiveSectionCount
 showing through: coverage.IsAnyZoneMapping
+showing through: coverage.TimesCleared
+showing through: coverage.WorkedGeneration
 showing through: sections.SectionStates[0].CoveragePercent
 showing through: sections.SectionStates[0].IsInBoundary
 showing through: sections.SectionStates[0].IsMappingOn

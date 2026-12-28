@@ -66,6 +66,14 @@ public record GuidanceSnapshot
     public bool HasGuidance { get; init; }
 
     /// <summary>
+    /// True when <see cref="CrossTrackError"/> is the pivot's distance to the pass <see cref="HowManyPathsAway"/>: the
+    /// track's own guidance on the line, or the light bar's with AutoSteer off. False for a U-turn, a way onto a line,
+    /// contour and a recorded route, whose distance is to their own path (fork only: the implement GPS's file writes
+    /// the pass beside the distance only then, Sourcery on fork #477).
+    /// </summary>
+    public bool XteToPass { get; init; }
+
+    /// <summary>
     /// The offset track the tractor is following (i.e., the visible magenta
     /// line on the map): the reference moved to the pass (Track.PassGeometry). Equal to
     /// <see cref="ActiveTrack"/> only when that offset is zero (a boundary-follow track on
@@ -89,8 +97,15 @@ public record GuidanceSnapshot
     public IReadOnlyList<IReadOnlyList<Base.Vec3>>? GuideLines { get; init; }
 
     /// <summary>The centre of the pass shown, where the tool runs (no tool shift); the map draws
-    /// the tool's width along it. The same list until the pass changes; null with no track.</summary>
+    /// the tool's width along it. The same list until the pass changes, or, on a closed track's
+    /// pass that does not fit everywhere, until the tractor is nearer another stretch that fits;
+    /// null with no track.</summary>
     public IReadOnlyList<Base.Vec3>? ToolPass { get; init; }
+
+    /// <summary>The tram passes the map highlights near the pass shown (fork only; Tool › Tram › <i>Highlight tram
+    /// passes</i>, <see cref="Guidance.TramPassRule"/>). The same object until the pass or a setting changes; null with
+    /// the setting off or nothing to highlight.</summary>
+    public Guidance.TramPassLines? TramPasses { get; init; }
 
     // ── Cycle-only U-turn pure-pursuit diagnostics ────────────────────────
     // Produced by the YouTurn guidance branch; surfaced here so the debug

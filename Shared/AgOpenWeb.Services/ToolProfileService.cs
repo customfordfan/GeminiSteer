@@ -109,6 +109,13 @@ public class ToolProfileService : IToolProfileService
         store.Tool.Width = 6.0;
         store.Tool.Overlap = 0.0;
         store.Tool.Offset = 0.0;
+        store.Tool.Picture = Models.Configuration.ToolPicture.None;
+        store.Tool.PictureColor = Models.Configuration.ToolConfig.DefaultPictureColor;
+        store.Tool.ImportedPicture = ""; // the app's own picture (fork only)
+        store.Tool.PaintedArea = Models.Configuration.PaintedAreaLook.WorkTexture;
+        store.Tool.PassesOverLowObstacles = false; // a new implement keeps out of a ditch (fork only)
+        store.Tool.TrailingMaxAngle = 0; // no limit until it is measured (fork only)
+        store.Tool.SteerTrimInWork = 0; // nothing added in work until it is learned (fork only)
         store.Tool.WorkingPointFromHitch = 0.0;
         store.Tool.TrailingHitchLength = 2.5;
         store.Tool.TankTrailingHitchLength = 3.0;
@@ -149,14 +156,26 @@ public class ToolProfileService : IToolProfileService
         store.Guidance.UTurnRadius = dg.UTurnRadius;
         store.Guidance.UTurnExtension = dg.UTurnExtension;
         store.Guidance.UTurnDistanceFromBoundary = dg.UTurnDistanceFromBoundary;
+        store.Guidance.UTurnCrossGap = dg.UTurnCrossGap;
+        store.Guidance.LineEntryMode = dg.LineEntryMode;
+        store.Guidance.LineEntryStraight = dg.LineEntryStraight;
+        store.Guidance.UTurnForFrontTool = dg.UTurnForFrontTool;
+        store.Guidance.SetUTurnForTrailedTool(dg.UTurnForTrailedTool, dg.UTurnTrailedOpen);
+        store.Guidance.DeadEndWay = dg.DeadEndWay;
+        store.Guidance.UTurnTeardrop = dg.UTurnTeardrop;
+        store.Guidance.UTurnNearCrop = dg.UTurnNearCrop;
         store.Guidance.UTurnStyle = dg.UTurnStyle; // Sagitta (Twol parity; no Dubins loop)
         store.Guidance.UTurnSmoothing = dg.UTurnSmoothing;
+        store.Guidance.GoAroundRadius = dg.GoAroundRadius;
+        store.Guidance.GoAroundMargin = dg.GoAroundMargin;
         store.Guidance.MaxTurnLength = dg.MaxTurnLength;
         store.Tram.TramWidth = new TramConfig().TramWidth;
         store.Guidance.TramPasses = dg.TramPasses;
         store.Guidance.TramDisplay = dg.TramDisplay;
         store.Guidance.TramLine = dg.TramLine;
         store.Tram.IsOuterInverted = false;
+        store.Tram.HighlightPasses = false;
+        store.Tram.HighlightFirstPass = new TramConfig().HighlightFirstPass;
 
         store.ActiveToolProfileName = profileName;
         store.ActiveToolProfilePath = Path.Combine(ToolsDirectory, $"{profileName}.json");

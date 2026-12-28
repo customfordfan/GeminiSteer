@@ -11,6 +11,8 @@ Work being done or agreed, one file per plan. Each starts with a **Status** line
 | [HARNESS_SPEED_PLAN.md](HARNESS_SPEED_PLAN.md) | In progress: short runs, one job nightly, slow harnesses only when changed, Runner tooling, fix-vs-base comparison, port guard; memory threshold and a week's measurement left |
 | [ISOBUS_VT_TRANSPORTS.md](ISOBUS_VT_TRANSPORTS.md) | In progress: how the VT reaches the implement bus |
 | [JOB_FINISH_LOCK_IMPLEMENT_PLAN.md](JOB_FINISH_LOCK_IMPLEMENT_PLAN.md) | Agreed, not started: implement on the job, Finish locks it |
+| [OBSTACLE_GO_AROUND_PLAN.md](OBSTACLE_GO_AROUND_PLAN.md) | Implemented, for review upstream: going around obstacles with one pass for steering and U-turns |
+| [PASSIVE_IMPLEMENT_STEERING_PLAN.md](PASSIVE_IMPLEMENT_STEERING_PLAN.md) | In progress (fork only): phases 1 to 3 of 10 built; the estimator next |
 | [RTCM_FORWARDING_PLAN.md](RTCM_FORWARDING_PLAN.md) | Built; open bench checks |
 | [SPRINTS_AFTER_R1_PLAN.md](SPRINTS_AFTER_R1_PLAN.md) | Proposed: the enhancements after Release 1 in six sprints, a release about every six weeks; on the project board |
 | [UTURN_PLANNER_BUILD_PLAN.md](UTURN_PLANNER_BUILD_PLAN.md) | In progress (Phase 1, steps 1.1 to 1.9 built): the search planner built for production as a component of its own (Phase 1), then wired into the app in place of the present method (Phase 2) |

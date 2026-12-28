@@ -49,8 +49,16 @@ public class MainViewModelBuilder
     /// <summary>Wires the map's 30 Hz render pull (none without one, as before).</summary>
     public IAudioService AudioService { get; } = Substitute.For<IAudioService>();
     public IPositionEstimator? PositionEstimator { get; set; }
+    /// <summary>The view model's thread; inline (the caller's) when not set.</summary>
+    public IUiDispatcher? Dispatcher { get; set; }
     /// <summary>Every timer the view model makes; none fires until a test calls <c>Fire</c>.</summary>
     public List<AgOpenWeb.Services.Threading.ManualUiTimer> Timers { get; } = new();
+    /// <summary>The implement's GPS (fork only), the real service, made by <see cref="Build"/>: its port stays closed
+    /// until a test turns its setting on and calls its <c>StatusTick</c>.</summary>
+    public AgOpenWeb.Services.Implement.ImplementGpsService ImplementGps { get; private set; } = null!;
+    /// <summary>The ground left to paint and the job's pace (fork only), the real service, made by <see cref="Build"/>
+    /// over this builder's coverage map and job service: it counts and times only once a field is open.</summary>
+    public AgOpenWeb.Services.Fields.FieldProgressService FieldProgress { get; private set; } = null!;
 
     public MainViewModelBuilder()
     {
@@ -68,13 +76,18 @@ public class MainViewModelBuilder
     public MainViewModel Build()
     {
         var battery = new NullBatteryService();
-        var dispatcher = new AgOpenWeb.Services.Threading.InlineUiDispatcher();
+        var dispatcher = Dispatcher ?? new AgOpenWeb.Services.Threading.InlineUiDispatcher();
         var timers = new RecordingTimerFactory(Timers);
         var appState = new ApplicationState();
         // Made before the view model, so its timer is the first 30 Hz timer in Timers, as the
         // view model's own was.
         var renderPose = new AgOpenWeb.ViewModels.RenderPose(ToolPositionService, MapService, appState,
             ConfigurationStore.Instance, dispatcher, timers, PositionEstimator);
+        ImplementGps = new AgOpenWeb.Services.Implement.ImplementGpsService(ConfigurationStore.Instance,
+            dispatcher, timers, NullLogger<AgOpenWeb.Services.Implement.ImplementGpsService>.Instance);
+        FieldProgress = new AgOpenWeb.Services.Fields.FieldProgressService(CoverageMapService, JobService, SectionControlService,
+            ConfigurationStore.Instance, appState.Field, appState.Vehicle, appState.FieldTools,
+            dispatcher, timers, NullLogger<AgOpenWeb.Services.Fields.FieldProgressService>.Instance);
         var vm = new MainViewModel(
             udpService: UdpService,
             gpsService: GpsService,
@@ -108,7 +121,6 @@ public class MainViewModelBuilder
             sectionControlService: SectionControlService,
             ntripProfileService: NtripProfileService,
             audioService: AudioService,
-            elevationLogService: Substitute.For<IElevationLogService>(),
             jobService: JobService,
             tramLineService: TramLineService,
             gpsPipelineService: GpsPipelineService,
@@ -119,7 +131,9 @@ public class MainViewModelBuilder
             persistentStateService: Substitute.For<IPersistentStateService>(),
             batteryService: battery,
             uiDispatcher: dispatcher,
-            uiTimerFactory: timers);
+            uiTimerFactory: timers,
+            implementGps: ImplementGps,
+            fieldProgress: FieldProgress);
 
         // The starts, as WebBackend.StartServices makes them after building the view model (no
         // control loop here).
@@ -127,6 +141,7 @@ public class MainViewModelBuilder
         AutoSteerService.Start();
         GpsPipelineService.Start();
         renderPose.Start();
+        ImplementGps.Start();
         vm.Start(UdpService.StartAsync());
         return vm;
     }

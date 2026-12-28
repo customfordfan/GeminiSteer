@@ -87,6 +87,78 @@ public class ConnectionConfig : SettingsObject
         set => SetProperty(ref _rtcmBroadcast, value);
     }
 
+    // A GPS on a trailed implement (Network IO, fork only; Models/GPS/ImplementGps.cs): listen on UDP 9990 for an AiO
+    // board in its "Implement" role, draw where the implement really is and write it to a file. Off by default.
+    private bool _implementGpsEnabled;
+    public bool ImplementGpsEnabled
+    {
+        get => _implementGpsEnabled;
+        set => SetProperty(ref _implementGpsEnabled, value);
+    }
+
+    // ... its position antenna's height over the ground (m), for the roll
+    private double _implementGpsAntennaHeight = 2.0;
+    public double ImplementGpsAntennaHeight
+    {
+        get => _implementGpsAntennaHeight;
+        set => Set(ref _implementGpsAntennaHeight, value);
+    }
+
+    // ... how far right of the implement's centre line that antenna is (m, - = left): a dual's first antenna is on the right
+    private double _implementGpsAntennaRight;
+    public double ImplementGpsAntennaRight
+    {
+        get => _implementGpsAntennaRight;
+        set => Set(ref _implementGpsAntennaRight, value);
+    }
+
+    // ... a tow-between tool only: how far behind the tool's hitch on the cart that antenna is, along the tool's centre
+    // line (m); 0 = not measured, no pose
+    private double _implementGpsAntennaBehindHitch;
+    public double ImplementGpsAntennaBehindHitch
+    {
+        get => _implementGpsAntennaBehindHitch;
+        set => Set(ref _implementGpsAntennaBehindHitch, value);
+    }
+
+    // ... its roll the other way round (the board turned in its box), and the roll it reads on level ground (degrees)
+    private bool _implementGpsRollInvert;
+    public bool ImplementGpsRollInvert
+    {
+        get => _implementGpsRollInvert;
+        set => SetProperty(ref _implementGpsRollInvert, value);
+    }
+
+    private double _implementGpsRollZero;
+    public double ImplementGpsRollZero
+    {
+        get => _implementGpsRollZero;
+        set => Set(ref _implementGpsRollZero, value);
+    }
+
+    // ... its board's WORK input (a sensor: the implement in work or lifted) takes the place of the tractor module's work
+    // switch for Tool > Switches > Work switch, so the sections go on and off with it. Off by default.
+    private bool _implementGpsWorkSwitch;
+    public bool ImplementGpsWorkSwitch
+    {
+        get => _implementGpsWorkSwitch;
+        set => SetProperty(ref _implementGpsWorkSwitch, value);
+    }
+
+    // ... steer the tractor so the implement stays on the line (passive implement steering, phase 8; fork only): the
+    // implement's measured place drives the steering on AB lines and curves. Off by default; refused without the
+    // tractor's roll, RTK on both, or with Stanley (ImplementSteerService says why).
+    private bool _implementSteerEnabled;
+    public bool ImplementSteerEnabled
+    {
+        get => _implementSteerEnabled;
+        set => SetProperty(ref _implementSteerEnabled, value);
+    }
+
+    // ... and the sections are switched and the coverage painted where its GPS puts the implement, turned about the pin
+    // from the model's (Models.GPS.ImplementSectionPlacement), back to the model's when its GPS can't be trusted. Always, with
+    // Implement GPS on (no setting of its own since 17 Dec 2026).
+
     // PGN 100, corrected position (Network IO, #337): sent on every fix to the module subnet
     // and to AgIO's loopback port, for seed monitors, rate controllers and GPS_Out. With it,
     // PGN 214 (speed, heading, fix quality) to AgIO's GPS loopback port for GPS_Out (#364).
@@ -232,6 +304,18 @@ public class ConnectionConfig : SettingsObject
     {
         get => _rtkLostAction;
         set => Set(ref _rtkLostAction, value);
+    }
+
+    private bool _rtkHold = true;
+    /// <summary>
+    /// Hold the line when RTK is lost (fork only): the step the receiver's position makes when it
+    /// leaves RTK fixed is taken out for up to 3 minutes, and goes out gently when RTK fixed is
+    /// back (<c>RtkLossHold</c>). Off: the new position is followed at once, as AgOpenGPS.
+    /// </summary>
+    public bool RtkHold
+    {
+        get => _rtkHold;
+        set => SetProperty(ref _rtkHold, value);
     }
 
     private double _maxDifferentialAge = 5.0;

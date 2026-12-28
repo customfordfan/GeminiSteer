@@ -44,4 +44,22 @@ public static class WasCalibration
         newOffset = ZeroedOffset(currentOffset, reportedAngleDeg, countsPerDegree);
         return Math.Abs(newOffset) <= MaxOffset;
     }
+
+    /// <summary>
+    /// A WAS zero for the vehicle's calibration history (fork only): the angle the sensor read, the offset before and
+    /// the one set (none when refused), and where it was pressed (<paramref name="from"/>: the Steer Wizard, the
+    /// AutoSteer page).
+    /// </summary>
+    public static Calibration.CalibrationRecord ZeroRecord(string outcome, string from, string summary,
+        double reportedAngleDeg, int offsetBefore, int? offset, double countsPerDegree)
+    {
+        var record = new Calibration.CalibrationRecord(Calibration.CalibrationKinds.WasZero, outcome, summary)
+            .Value("angleReadDeg", reportedAngleDeg)
+            .Value("wasOffsetBefore", offsetBefore)
+            .Value("countsPerDegree", countsPerDegree)
+            .Note("From the " + from + ".");
+        if (offset is { } set)
+            record.Value("wasOffset", set);
+        return record;
+    }
 }

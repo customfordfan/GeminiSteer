@@ -18,6 +18,11 @@ namespace AgOpenWeb.Android.Services;
 /// once per process and never changed afterward, so a mid-life move that would strand
 /// already-loaded data can't happen.
 ///
+/// Just after the tablet is switched on or unlocked its storage may not be there yet, and Android
+/// gives no folder. <c>BackendService</c> then asks again before it builds the host, and never
+/// builds it on the app's own internal folder: that one is empty, so the app came up with no
+/// fields and with the default steer settings, for as long as the process lived.
+///
 /// On first run after upgrading from the old MyDocuments-based layout, an existing
 /// MyDocuments/AgOpenWeb folder is copied (never moved — a failure part-way through can't
 /// lose the source) into the new root, then a marker file stops it running again. The copy
@@ -27,13 +32,18 @@ namespace AgOpenWeb.Android.Services;
 internal static class AndroidDataRoot
 {
     private const string MarkerFileName = ".migrated_external_files_v1";
+    private static readonly object Gate = new();
     private static bool _initialized;
 
-    public static void Initialize(global::Android.Content.Context context)
+    /// <summary>Points the data root at the app's folder on the tablet's storage. False while that storage
+    /// is not there: nothing is changed, and it can be asked again.</summary>
+    public static bool Initialize(global::Android.Content.Context context)
     {
-        if (_initialized) return; // idempotent per process
-        _initialized = true;
+        lock (Gate) return _initialized || (_initialized = TryInitialize(context));
+    }
 
+    private static bool TryInitialize(global::Android.Content.Context context)
+    {
         try
         {
             // Capture where AppDataRoot resolves to BEFORE the env var is set, i.e. exactly
@@ -43,16 +53,18 @@ internal static class AndroidDataRoot
 
             var external = context.GetExternalFilesDir(null)?.AbsolutePath;
             if (string.IsNullOrEmpty(external))
-                return; // leave AppDataRoot's own fallback chain in charge
+                return false;
 
             Environment.SetEnvironmentVariable(AppDataRoot.EnvVar, external);
 
             var newAgOpenWeb = Path.Combine(external, "AgOpenWeb");
             TryMigrateFromLegacyLocation(legacyAgOpenWeb, newAgOpenWeb, Path.Combine(external, MarkerFileName));
+            return true;
         }
         catch (Exception ex)
         {
-            System.Diagnostics.Debug.WriteLine($"[AndroidDataRoot] Initialize failed: {ex.Message}");
+            Console.WriteLine($"[AndroidDataRoot] Initialize failed: {ex.Message}");
+            return false;
         }
     }
 

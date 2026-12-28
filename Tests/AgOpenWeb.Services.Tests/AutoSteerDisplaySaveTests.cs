@@ -91,6 +91,24 @@ public class AutoSteerDisplaySaveTests
         Assert.That(saved.NudgeDistance, Is.EqualTo(30));
     }
 
+    // Fork: the XTE display filter's settings (the light bar's number only) are saved at once with the bar's own.
+    [Test]
+    public void DisplaySave_WritesTheXteFilter_AndLeavesUnsentSteeringAlone()
+    {
+        _store.AutoSteer.ProportionalGain = 10;
+        _configService.SaveProfiles("Tractor", "Tool");
+
+        _store.AutoSteer.ProportionalGain = 42;   // changed, not sent
+        _store.AutoSteer.XteFilterMinCm = 2.5;
+        _store.AutoSteer.XteFilterSeconds = 0.8;
+        _configService.SaveAutoSteerDisplaySettings();
+
+        var saved = ReadFile();
+        Assert.That(saved.XteFilterMinCm, Is.EqualTo(2.5));
+        Assert.That(saved.XteFilterSeconds, Is.EqualTo(0.8));
+        Assert.That(saved.ProportionalGain, Is.EqualTo(10));
+    }
+
     private sealed class TestVehicleProfileService : VehicleProfileService
     {
         public TestVehicleProfileService(string dir)

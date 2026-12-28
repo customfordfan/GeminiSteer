@@ -1,0 +1,67 @@
+name: Slide Simulator Hardening
+
+# Phase 5b's gates for passive implement steering (Tests/AgOpenWeb.SlideSimulator.Tests,
+# HardeningGateTests, category Hardening): the planner against tractor-only guidance on the second
+# simulated world, with the machine's physics off what the planner assumes, the steering's speed
+# measured wrong, late fixes and old ruts; and phase 6's (MapPreviewGateTests, category MapPreview):
+# the map preview against phase 5 and tractor-only with right and wrong maps; and phase 7's (LearningGateTests,
+# category Learning): learning on the job on a field of passes; and phase 11's (StrongerLearningGateTests, category
+# StrongerLearning): the stronger learning against phase 7 and tractor-only over 30 passes of each course. About three hours and
+# one hour of simulated passes, side by side, so the PR CI leaves them out (build-and-release.yml)
+# and they run here.
+#
+#   - nightly (dispatched with nightly=true): only when there is a commit from the last day;
+#   - manual dispatch: always, on the branch picked.
+
+on:
+  workflow_dispatch:
+    inputs:
+      nightly:
+        description: 'Nightly run: skip when there is no commit from the last 25 hours'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_VERSION: '10.0.404'   # as build-and-release.yml
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+concurrency:
+  group: slide-hardening-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    strategy:
+      fail-fast: false
+      matrix:
+        category: [Hardening, MapPreview, Learning, StrongerLearning]
+    name: ${{ matrix.category }} gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Anything new since the last night?
+        id: fresh
+        run: |
+          if [ "${{ inputs.nightly }}" != "true" ] || [ "${{ vars.NIGHTLY_ALWAYS }}" = "true" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          last=$(git log -1 --format=%ct HEAD)
+          age=$(( $(date +%s) - last ))
+          if [ "$age" -lt 90000 ]; then echo "run=true" >> "$GITHUB_OUTPUT"; else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No commit in the last 25 hours; nothing to run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Setup .NET
+        if: steps.fresh.outputs.run == 'true'
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+
+      - name: Run the ${{ matrix.category }} gates
+        if: steps.fresh.outputs.run == 'true'
+        run: dotnet test Tests/AgOpenWeb.SlideSimulator.Tests/ -c Release --verbosity normal --filter "TestCategory=${{ matrix.category }}" --logger "console;verbosity=detailed"

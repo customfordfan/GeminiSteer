@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
+using AgOpenWeb.Services.Pipeline;
 
 namespace AgOpenWeb.Services.YouTurn;
 
@@ -53,12 +54,13 @@ public readonly record struct RigReach(double Left, double Right)
 /// <para>
 /// Beside a hard fence the stretch is driven with the whole rig, not with a line: where the
 /// implement or the tractor's wheels would be across the fence (<see cref="RigFits"/>, each side of
-/// the pass as far as the rig reaches on that side: <see cref="RigSides"/>), the pass
-/// ends, as where it leaves the fence itself. On a tester's field (a 3 m drill, 27 Nov 2026) a
-/// pass runs 0.7 m from the tip of a bay of the fence, 60 m from one end of the pass and 500 m
-/// from the other: the line stays inside, so it was driven through, with the drill's end 0.8 m
-/// over the fence at the tip. AgOpenGPS ends a pass at the turn line (CYouTurn) and drives no
-/// stretch outside it; the stretch driven through and this test of it are ours.
+/// the pass as far as the rig reaches on that side: <see cref="RigSides"/>), the pass ends, as
+/// where it leaves the fence itself. On a tester's field (Tapada da Casa, a 3 m drill,
+/// 27 Nov 2026) a pass runs 0.7 m from the tip of a bay of the fence, 60 m from one end of the
+/// pass and 500 m from the other:
+/// the line stays inside, so it was driven through, and the hard fence guard took AutoSteer off
+/// with the drill's end 0.8 m over the fence ahead; every job with the drill ended on that pass.
+/// Fork only.
 /// </para>
 /// </summary>
 public static class PassEnds
@@ -188,23 +190,24 @@ public static class PassEnds
 
     /// <summary>
     /// How far the rig reaches either side of a pass's line, looking the way the line is walked:
-    /// the implement (half its width either side of its own line) and the tractor's wheels (half
-    /// the track either side of the tractor's line), with the implement's offset (+ = right of the
-    /// tractor) between the two lines.
+    /// the implement (half its width less what the hard fence guard lets an end go over a fence,
+    /// <see cref="HardFenceGuard.Margin"/>, either side of its own line) and the tractor's wheels
+    /// (half the track either side of the tractor's line), with the implement's offset (+ = right
+    /// of the tractor) between the two lines.
     /// <para>
     /// <paramref name="onToolLine"/>: the line walked is the implement's own, where the state
     /// machine watches the end of the pass (the tractor runs the offset beside it); otherwise it is
     /// the tractor's, where the turn builder plans the turn (the implement runs the offset beside
     /// it). Either way the line is walked the way the tractor drives it; walked the other way (the
     /// next pass of a turn), the sides are <see cref="RigReach.Mirrored"/>. A 6 m implement offset
-    /// 3 m to the right with a 1.9 m track reaches 6 m right and 0.95 m left of the tractor's line,
-    /// 3 m right and 3.95 m left of its own. A measure that is no number counts as 0; never negative.
+    /// 3 m to the right with a 1.9 m track reaches 5.5 m right and 0.95 m left of the tractor's line,
+    /// 2.5 m right and 3.95 m left of its own (half the implement is 3 m, less the guard's 0.5 m). A measure that is no number counts as 0; never negative.
     /// </para>
     /// </summary>
     public static RigReach RigSides(ConfigurationStore config, bool onToolLine)
     {
         static double Length(double value) => double.IsFinite(value) ? value : 0;
-        double tool = Math.Max(0, Length(config.ActualToolWidth) / 2);
+        double tool = Math.Max(0, Length(config.ActualToolWidth) / 2 - HardFenceGuard.Margin);
         double wheels = Math.Max(0, Length(config.Vehicle.TrackWidth) / 2);
         double offset = Length(config.Tool.Offset);
         // Where the implement's and the tractor's lines are, + = right, from the line walked.

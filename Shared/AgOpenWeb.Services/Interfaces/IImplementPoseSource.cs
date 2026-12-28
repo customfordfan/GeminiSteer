@@ -14,10 +14,9 @@ public readonly record struct ImplementPose(
     bool IsReady);
 
 /// <summary>
-/// Decoupled read-only source of the current implement pose for AutoPath source-pass recording.
-/// Defaults to <see cref="IToolPositionService"/> (Torriem trailing kinematics); when passive
-/// toolsteer or a dedicated implement GPS receiver is available, swap or back this seam with
-/// zero changes to <see cref="IAutoPathRecorderService"/>.
+/// Decoupled read-only source of the current implement pose for SureTrack source-pass recording.
+/// Defaults to <see cref="IToolPositionService"/> (Torriem trailing kinematics), turned to where the implement's own GPS
+/// receiver puts it while that is followed.
 /// </summary>
 public interface IImplementPoseSource
 {

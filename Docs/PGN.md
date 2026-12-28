@@ -356,11 +356,11 @@ tip (the right edge of the last section), in tenths of a metre a second, as AgOp
 `farRightSpeed`): a rate controller or a planter drive reads them for turn compensation, as the outer tip goes faster
 than the tractor in a bend and the inner one slower. Each is the tip's way over 0.1 s on the control tick, at most 1.62
 times the tractor's speed, a tip standing, going backwards or slower than 0.1 m/s sent as 1 (0.1 m/s), and averaged
-with 0.3 of each new sample (`ToolTipSpeeds`); a tip moved across the implement (the section widths or the tool
-offset changed) or a gap over 1 s starts again from there, the first sample after it taken whole, and before the first
+with 0.3 of each new sample (`ToolTipSpeeds`); a tip moved across the implement (a plough changing side, the section
+widths changed) or a gap over 1 s starts again from there, the first sample after it taken whole, and before the first
 sample (or with no pose or no sections) both are 0. Example: a 12 m boom round a 10 m bend at 8 km/h sends 35 (3.56 m/s) on
-the outside and 8 (0.89 m/s) on the inside, 22 and 22 on a straight line. Before #1094 both were the tractor's speed
-in km/h × 10.
+the outside and 8 (0.89 m/s) on the inside, 22 and 22 on a straight line. Fork only: official AgOpenWeb sends the
+tractor's speed in km/h × 10 in both.
 
 
 <br>
@@ -1086,18 +1086,27 @@ Port = 5122<br>
 Spoken with [AOG-TaskController](https://github.com/AgOpenGPS-Official/AOG-TaskController)
 (standalone, or built into the AOW HAT daemon); its `docs/PROTOCOL.md` is the reference.
 The sections themselves reach it in PGN 229 (64 sections), which AgOpenWeb sends with every PGN 239
-whatever the section count; it does not read them from PGN 254 or 239.
+whatever the section count, only while a field is open, as AgOpenGPS with a job started; it does not
+read them from PGN 254 or 239. The task controller takes the first 229 for a field opened and switches
+section control on, so none goes with no field, and one with every section off goes when the field
+closes (#1164).
 
 | PGN Name | Src | PGN | Dec | Len | Byte 5 | Byte 6 | Byte 7.. | Last |
 |---|---|---|---|---|---|---|---|---|
 | Section heartbeat, from the task controller every 100 ms | 80 | F0 | 240 | 2 + ceil(n / 8) | bit 0: section control enabled; bits 1-3: implements connected | n = the implement's section count (0 = alive, no implement) | the implement's reported section states, section 1 in bit 0 of byte 7 | CRC |
 | Section control mode, to the task controller | 7F | F1 | 241 | 1 | 1 = automatic, 0 = manual | | | CRC |
 | Process data, to the task controller | 7F | F2 | 242 | 6 | DDI, low byte | DDI, high byte | the value, int32 little-endian (bytes 7-10) | CRC |
+| Field name, to the task controller | 7F | F3 | 243 | n (0-248) | the open field's name, UTF-8, n bytes; none when no field is open | | | CRC |
 
 AgOpenWeb shows the ISOBUS button while a heartbeat arrived in the last second. Tapping it
 sends PGN 241 with the opposite of the reported mode, repeated every 0.5 s until the
 heartbeat shows it (3 s at most), and once more when a restarted task controller comes
 back with the other setting.
+
+PGN 243 goes when a field opens (its name) and closes (empty), and when a task controller is heard
+after a second without a heartbeat (started after AgOpenWeb, or restarted), as AgOpenGPS
+(`CISOBUS.SendFieldName`); the task controller keeps its totals per field by it. A name over
+248 bytes is cut there, between two characters.
 
 PGN 242 carries what AgOpenGPS sends (`CISOBUS.cs`), one value a datagram, to the task
 controller's own address while it is heard:
@@ -1117,6 +1126,59 @@ line; AgOpenWeb sends none.
 <br>
 <br>
 
+## Sprayer readout
+
+From a sprayer's machine module once a second, to port 9999 (the module subnet broadcast).
+AgOpenWeb shows it in a strip above the section buttons. The module checks the sprayer with
+the settings on its own web page (target rate, nozzles, pressure limits, flow tolerance) and
+sends its rate, target and alarms in PGN 161 below; AgOpenWeb has no sprayer settings of its
+own, as with the rate controllers above. Little-endian.
+
+| PGN Name | Src | PGN | Dec | Len | Bytes 5-6 | Bytes 7-8 | Bytes 9-12 | Byte 13 | Byte 14 | Last |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Sprayer data, from the machine module | 7B | A0 | 160 | 10 | pressure, bar × 100 | flow, L/min × 100 | total since start, L × 10 | master switch, 1 = on | sections open, section 1 in bit 0 | CRC |
+
+With PGN 160 alone (an older module program) the strip shows the pressure, the flow, the
+litres and the sections, without a rate or alarms. No message for 3 s shows "No data from the
+sprayer" and sounds the alarm once.
+
+### Process data: the module's rate, target and alarms
+
+Right after each PGN 160, the module (renatorgr Sprayer_ESP32 0.10 and newer, its settings on
+its web page) sends PGN 161 (0xA1): ISOBUS process data, as the Process Data Message of ISO 11783-10 that
+the AgOpenGPS ISOBUS group proposes for modules. Each value is 8 bytes, little-endian:
+
+| Byte 0 | Byte 1 | Bytes 2-3 | Bytes 4-7 |
+|---|---|---|---|
+| command in bits 0-3 (3 = value) + element number bits 0-3 in bits 4-7 | element number bits 4-11 | DDI | value, int32 |
+
+Header 80 81 7B A1, length = 8 × the number of values, then the CRC. Element 0 = the sprayer,
+1 = its boom; other elements are ignored. A value the module doesn't know (sensor not
+fitted, tractor stopped, no target) is left out of that message.
+
+| DDI | What | Unit (value =) | Element |
+|---|---|---|---|
+| 194 | actual pressure | 0.1 Pa (bar × 1 000 000) | 1 |
+| 37 | actual flow | mm³/s (L/min × 16 667) | 1 |
+| 351 | total volume | ml | 0 |
+| 141 | actual work state (master switch) | 1 on, 0 off | 1 |
+| 161 | actual condensed work state, sections 1-16 | 2 bits per section: 01 open, 00 closed, 11 not there | 1 |
+| 2 | actual rate | 0.01 mm³/m² (L/ha × 10 000) | 1 |
+| 1 | target rate | 0.01 mm³/m² (L/ha × 10 000) | 1 |
+| 193 | the pressure that gives the target at this speed | 0.1 Pa | 1 |
+| 195, 196 | minimum, maximum pressure | 0.1 Pa | 1 |
+| 57344 | sprayer alarms (proprietary DDI): 1 low pressure, 2 high pressure, 4 flow too low, 8 flow too high, 16 flow with the sections off | bits | 1 |
+
+While PGN 161 with DDI 57344 arrives (within 3 s), the strip shows the module's rate,
+target and alarms, and sounds the alarms (when one comes on and every 10 s while on); the
+hint is "set p bar" from DDI 193, or, when that is above the maximum (below the minimum),
+the speed that gives the target at that limit, speed × √(limit ÷ p). A PGN 161 without
+DDI 57344 changes nothing. The module computes the rate from the speed in PGN 239 and the
+section widths in PGN 235.
+
+<br>
+<br>
+
 ## Corrected position
 
 For seed monitors, rate controllers and GPS_Out. Off by default: tick "Send corrected
@@ -1124,7 +1186,9 @@ position" on the Network IO card. Then it is sent on every fix to the module sub
 broadcast (port 8888) and to AgIO's loopback port, 127.255.255.255:17777 (127.0.0.1 on
 macOS and iOS, which don't deliver a loopback broadcast), the same as AgOpenGPS with AgIO.
 The position is the antenna with antenna offset, roll and drift applied, not moved back
-to the pivot (AgOpenGPS `pn.fix`); the heading is the fused vehicle heading.
+to the pivot (AgOpenGPS `pn.fix`); the heading is the fused vehicle heading, turned 180°
+while reversing (fork only), so it is the way the position moves: GPS_Out sends it as the
+track angle of `$GPRMC` and `$GPVTG`, and a display reading NMEA has no reverse signal.
 
 | PGN Name | Src | PGN | Dec | Len | Bytes 5-12 | Bytes 13-20 | Bytes 21-28 | Byte 29 |
 |---|---|---|---|---|---|---|---|---|

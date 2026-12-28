@@ -105,6 +105,64 @@ public class SnakeSkipRowsTests
         Assert.That(lanePasses, Is.EqualTo(35), "[" + string.Join(", ", order) + "]");
     }
 
+    [Test]
+    public void AWayAskedFor_StartsTheTractorsLaneThatWay()
+    {
+        // From -2 in -13..12, five passes from one to the next: the order's own choice goes down
+        // (back to -7, the pass the arrow had just turned away from on a tester's field); asked for
+        // the way the arrow's turn went, it goes up. Every pass still once.
+        Assert.Multiple(() =>
+        {
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, -2, 5).Take(3), Is.EqualTo(new[] { -2, -7, -12 }));
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, -2, 5, way: +1).Take(3), Is.EqualTo(new[] { -2, 3, 8 }));
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, -2, 5, way: -1).Take(3), Is.EqualTo(new[] { -2, -7, -12 }));
+            for (int step = 2; step <= 6; step++)
+                for (int current = -13; current <= 12; current++)
+                    foreach (int way in new[] { -1, 1 })
+                        Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, current, step, way).OrderBy(p => p),
+                            Is.EqualTo(Enumerable.Range(-13, 26)), $"step {step}, from {current}, way {way}");
+        });
+    }
+
+    [Test]
+    public void AWayAskedFor_IsTakenAgainstTheOrdersOwnChoiceEitherWay()
+    {
+        // Every start with a pass a step away both ways: the first move is the way asked for, also
+        // where the order's own choice goes the other way (Sourcery on fork #474: a way of -1 was
+        // checked only where the order went down anyway).
+        int againstUp = 0, againstDown = 0;
+        for (int step = 2; step <= 6; step++)
+            for (int current = -13 + step; current <= 12 - step; current++)
+            {
+                int own = Math.Sign(SwathOrderingService.SkipAndFillFrom(-13, 12, current, step)[1] - current);
+                foreach (int way in new[] { -1, 1 })
+                {
+                    var order = SwathOrderingService.SkipAndFillFrom(-13, 12, current, step, way);
+                    Assert.That(order[1], Is.EqualTo(current + way * step), $"step {step}, from {current}, way {way}");
+                    if (own != way) { if (way < 0) againstUp++; else againstDown++; }
+                }
+            }
+        Assert.That(againstUp, Is.GreaterThan(0), "the scenario: a way of -1 where the order goes up");
+        Assert.That(againstDown, Is.GreaterThan(0), "the scenario: a way of +1 where the order goes down");
+    }
+
+    [Test]
+    public void AWayAskedFor_FromAPassPastTheEnd_GoesOnFromTheEndBesideIt()
+    {
+        // A turn the arrow sent past the highest pass of the range: on from that end, into the field,
+        // not from the lowest pass across the whole field (Sourcery on fork #474). Without a way, as before.
+        Assert.Multiple(() =>
+        {
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, 14, 5, way: +1).Take(3), Is.EqualTo(new[] { 14, 12, 7 }));
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, -15, 5, way: -1).Take(3), Is.EqualTo(new[] { -15, -13, -8 }));
+            Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, 14, 5).Take(2), Is.EqualTo(new[] { 14, -13 }));
+            foreach (int current in new[] { -15, 14 })
+                foreach (int way in new[] { -1, 1 })
+                    Assert.That(SwathOrderingService.SkipAndFillFrom(-13, 12, current, 5, way).Skip(1).OrderBy(p => p),
+                        Is.EqualTo(Enumerable.Range(-13, 26)), $"from {current}, way {way}");
+        });
+    }
+
     // ── The U-turn ───────────────────────────────────────────────────────
 
     [Test]

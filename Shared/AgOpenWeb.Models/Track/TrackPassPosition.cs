@@ -9,14 +9,12 @@ namespace AgOpenWeb.Models.Track;
 /// <see cref="Track.NudgeDistance"/>: the pass times the pass width (the implement's width less its overlap) plus the
 /// nudge. Read with another width than it was counted in, the remainder is not the nudge: a track left on pass -16
 /// with an 8 m boom (-128 m), opened with a 3 m drill, read as pass -43 and a nudge of +1 m that nobody made, and every
-/// pass of the day ran 1 m right of the line (a tester's field, 3 Dec 2026). So the width is kept beside it
-/// (<see cref="Track.PassWidth"/>) and the number is read in that width: with another implement the nudge stays what it
-/// was, and the pass is the one of the new width nearest where the old one ran (guidance then takes the pass nearest
-/// the tractor, as before). The nudge is kept beside the number too (<see cref="Track.Nudge"/>): one number cannot hold a
-/// nudge of half a pass or more (<see cref="Split"/>). A track with no width kept (a file from before it, an AgOpenGPS
-/// or ISOXML import) is read in the width in use, as before. AgOpenGPS keeps only the nudge on a track (<c>CTrk.nudgeDistance</c>, added to by
-/// <c>CTrack.NudgeTrack</c>) and finds the pass from where the tractor is (<c>CABLine.BuildCurrentABLineList</c>), so its
-/// nudge never depends on the width; keeping the pass worked in the same number is AgOpenWeb's.
+/// pass of the day ran 1 m right of the line (a tester's field, 3 Dec 2026; the official app reads it the same way).
+/// So the width is kept beside it (<see cref="Track.PassWidth"/>) and the number is read in that width: with another
+/// implement the nudge stays what it was, and the pass is the one of the new width nearest where the old one ran
+/// (guidance then takes the pass nearest the tractor, as before). A track with no width kept (a file from before it,
+/// an AgOpenGPS or ISOXML import) is given one as the field's tracks load (<c>TrackFile.Load</c>, from
+/// <see cref="CountedWidth"/>); with none found it is read in the width in use, as before. Fork only.
 /// </summary>
 public static class TrackPassPosition
 {
@@ -46,16 +44,13 @@ public static class TrackPassPosition
         return (PassGeometry.Nearest(track, ran, widthMinusOverlap), nudge);
     }
 
-    /// <summary>How near a whole number of passes the number must be, less the nudge kept, to be read with it (m).</summary>
-    public const double WholePassesWithin = 0.001;
-
     /// <summary>
     /// The pass and the nudge the track's number holds, in passes of <paramref name="counted"/>. With the nudge kept
     /// beside it (<see cref="Track.Nudge"/>), that nudge: one number cannot tell a nudge of half a pass or more from
     /// the nudge the other way on the next pass (pass 1 and +4 m with an 8 m boom is 12 m, as is pass 2 and -4 m), the
-    /// same lines with that implement and lines 1 m apart with a 3 m drill. The nudge window's half a tool and snap to
-    /// pivot, and a few snap-distance nudges, make such nudges. Only while the number is a whole number of passes from
-    /// it: a number written without it (a program that does not know the key) is read as before.
+    /// same lines with that implement and lines 1 m apart with a 3 m drill (Sourcery on fork #478: the half-pass nudge
+    /// buttons and the snap to the tractor make such nudges). Only while the number is a whole number of passes from
+    /// it: a number written without it (a reset, a program that does not know the field) is read as before.
     /// </summary>
     private static (int Pass, double Nudge) Split(Track track, double counted)
     {
@@ -70,7 +65,8 @@ public static class TrackPassPosition
 
     /// <summary>What a track keeps of where it was left: its number (<see cref="Track.NudgeDistance"/>), the width
     /// it was counted in (<see cref="Track.PassWidth"/>) and the nudge (<see cref="Track.Nudge"/>), to be set on it
-    /// together. The functions below only work them out: a model holds no behaviour but pure helpers.</summary>
+    /// together. The functions below only work them out: a model holds no behaviour but pure helpers (Sourcery on
+    /// fork #615).</summary>
     public readonly record struct Kept(double NudgeDistance, double PassWidth, double? Nudge);
 
     /// <summary>A track left on <paramref name="pass"/> with <paramref name="nudge"/>, in passes of
@@ -97,7 +93,7 @@ public static class TrackPassPosition
     /// of <paramref name="widthMinusOverlap"/> (the width the track was counted in, else the one in use). With no
     /// width (no implement set up, none kept) the number is mirrored as a distance, with no pass to step over (a width
     /// under <see cref="MinWidth"/> or one not kept, <see cref="IsKeptWidth"/>, counts as none), and no nudge is kept: it is not
-    /// split by a width that is none.
+    /// split by a width that is none (Sourcery on fork #615 and #619).
     /// </summary>
     public static Kept Mirror(Track track, int mirror, double widthMinusOverlap)
     {
@@ -105,5 +101,37 @@ public static class TrackPassPosition
             return new(0.0 - track.NudgeDistance, 0, null); // 0 - x: no "-0" in the file
         var (pass, nudge) = Split(track, widthMinusOverlap);
         return Keep(mirror - pass, 0.0 - nudge, widthMinusOverlap); // 0 - x: no "-0" in the file
+    }
+
+    /// <summary>How near a whole number of passes the number must be to be taken as one (m).</summary>
+    public const double WholePassesWithin = 0.001;
+
+    /// <summary>
+    /// The width a track saved with no width kept was counted in, told from its number: the width in use when the number
+    /// is a whole number of its passes (one or more), else the widest of the other implements' pass widths
+    /// (<paramref name="implementWidths"/>, each tool profile's width less its overlap) it is a whole number of; 0 when
+    /// none (a nudge made, or nothing to tell). The track's own width when it has one. A tester's lines saved with an
+    /// 8 m sprayer before the width was kept (Couto da Ribeira: 224, 96 and -104 m, 28, 12 and -13 passes) opened with a
+    /// 2.956 m drill nudged -0.656, +1.408 and -0.540 m, nudges nobody made (5 Dec 2026). A number that is whole passes of
+    /// two widths has no nudge in either: the width in use is taken first, else the widest of the others, so the answer
+    /// is one. Read in another of them the pass can be the next one over (a pass's centre is half a pass from its
+    /// edge: 96 m is pass 12 of 8 m, centred 100 m out, or pass 32 of 3 m, centred 97.5 m out), never a nudge, and
+    /// guidance takes the pass nearest the tractor in any case. Fork only.
+    /// </summary>
+    public static double CountedWidth(Track track, double widthInUse, IEnumerable<double> implementWidths)
+    {
+        if (IsKeptWidth(track.PassWidth)) return track.PassWidth;
+        if (IsKeptWidth(widthInUse) && WholePasses(track.NudgeDistance, widthInUse)) return widthInUse;
+        double found = 0;
+        foreach (double width in implementWidths)
+            if (width > found && IsKeptWidth(width) && WholePasses(track.NudgeDistance, width)) found = width;
+        return found;
+    }
+
+    private static bool WholePasses(double nudgeDistance, double width)
+    {
+        if (!(width > MinWidth)) return false;
+        double passes = Math.Round(nudgeDistance / width);
+        return passes != 0 && Math.Abs(nudgeDistance - passes * width) < WholePassesWithin;
     }
 }

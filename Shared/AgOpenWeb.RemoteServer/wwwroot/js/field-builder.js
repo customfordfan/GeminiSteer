@@ -123,7 +123,9 @@ function renderFbHeadland() {
     row.className = 'fb-hlrow' + (s.effective ? '' : ' noeffect') + (i === fbHlSel ? ' sel' : '');
     row.innerHTML = '<span class="fb-dot"></span><span class="fb-hlname"></span><span class="fb-hlmeta"></span>';
     row.querySelector('.fb-hlname').textContent = s.name;
-    row.querySelector('.fb-hlmeta').textContent = s.type + ' · ' + fmtUnit(+s.offset, 'm', 1);
+    row.querySelector('.fb-hlmeta').textContent = s.type === 'AlongPasses'
+      ? tr('Ends {ends} · Sides {sides}', { ends: fmtUnit(+s.offset, 'm', 1), sides: fmtUnit(+s.sides, 'm', 1) })
+      : s.type + ' · ' + fmtUnit(+s.offset, 'm', 1);
     row.addEventListener('pointerdown', ev => { ev.stopPropagation(); fbHlSel = i; renderFbHeadland(); });
     list.appendChild(row);
   });
@@ -132,8 +134,21 @@ function renderFbHeadland() {
     offrow.hidden = false;
     const off = document.getElementById('fb-hl-off');
     if (document.activeElement !== off) writeUnitInput(off, +hs[fbHlSel].offset);
+    // Along the passes: the offset is the ends' width, and the sides' has a box of its own.
+    const along = hs[fbHlSel].type === 'AlongPasses';
+    document.getElementById('fb-hl-offlbl').hidden = along;
+    document.getElementById('fb-hl-endslbl').hidden = !along;
+    for (const el of offrow.querySelectorAll('.fb-hl-sidesedit')) el.hidden = !along;
+    const sides = document.getElementById('fb-hl-sidesoff');
+    if (along && document.activeElement !== sides) writeUnitInput(sides, +hs[fbHlSel].sides);
   } else offrow.hidden = true;
 }
+document.getElementById('fb-hl-sidesoff').addEventListener('change', e => {
+  e.stopPropagation();
+  const hs = scene && scene.headlandSegs; if (fbHlSel < 0 || !hs || !hs[fbHlSel]) return;
+  const v = readUnitInput(e.target);
+  if (Number.isFinite(v) && v > 0) transport.send('headland.setSides|' + hs[fbHlSel].index + ',' + v);
+});
 document.getElementById('fb-hl-off').addEventListener('change', e => {
   e.stopPropagation();
   const hs = scene && scene.headlandSegs; if (fbHlSel < 0 || !hs || !hs[fbHlSel]) return;
@@ -159,14 +174,34 @@ function fbApplyTw() {
 }
 fbTwSel.addEventListener('change', e => { e.stopPropagation(); fbApplyTw(); });
 fbNewOff.addEventListener('input', e => { e.stopPropagation(); fbTwSel.value = '0'; });
+// Along the passes (fork only): the ends 3 tool widths (room for a U-turn), the sides 1.
+function fbApplyAlongPasses() {
+  const tw = toolWidthM();
+  const ends = document.getElementById('fb-hl-ends'), sides = document.getElementById('fb-hl-sides');
+  if (tw > 0) { writeUnitInput(ends, 3 * tw); writeUnitInput(sides, tw); }
+  else { ends.value = ''; sides.value = ''; }
+}
+for (const id of ['fb-hl-ends', 'fb-hl-sides'])
+  document.getElementById(id).addEventListener('input', e => e.stopPropagation());
+document.getElementById('fb-hl-alongpasses').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  const ends = readUnitInput(document.getElementById('fb-hl-ends'));
+  const sides = readUnitInput(document.getElementById('fb-hl-sides'));
+  if (!(Number.isFinite(ends) && ends > 0 && Number.isFinite(sides) && sides > 0)) {
+    showToast(tr('Enter the headland width at the ends and at the sides')); return;
+  }
+  showFbTab('headland');
+  transport.send('headland.alongPasses|' + ends + ',' + sides);
+});
 document.getElementById('fb-hl-add').addEventListener('pointerdown', e => {
   e.stopPropagation();
   fbTwSel.value = '2'; fbApplyTw();   // default 2 tool widths
+  fbApplyAlongPasses();
   for (const p of document.querySelectorAll('#fieldbuilder .fb-pane[data-fbpane]')) p.hidden = true;
   document.getElementById('fb-addhl').hidden = false;
 });
 document.getElementById('fb-hl-addback').addEventListener('pointerdown', e => { e.stopPropagation(); showFbTab('headland'); });
-for (const b of document.querySelectorAll('#fb-addhl .fb-addbtn'))
+for (const b of document.querySelectorAll('#fb-addhl .fb-addbtn[data-fbhl]'))
   b.addEventListener('pointerdown', e => {
     e.stopPropagation();
     const off = readUnitInput(document.getElementById('fb-hl-newoff'));
@@ -276,7 +311,7 @@ function populateTramEdit() {
   const ref = document.getElementById('fb-tram-ref');
   const opts = [tr('(Boundary)')];
   for (const t of (scene.trackList || [])) if (t.type !== 'Path' && t.type !== 'Contour') opts.push(t.name);
-  ref.innerHTML = opts.map(o => { const e = document.createElement('option'); e.textContent = o; return e.outerHTML; }).join('');
+  ref.replaceChildren(...opts.map(o => { const e = document.createElement('option'); e.textContent = o; return e; }));
   ref.value = s.refLabel;
   const wEl = document.getElementById('fb-tram-w'); if (document.activeElement !== wEl) writeUnitInput(wEl, s.width);
   const offEl = document.getElementById('fb-tram-off'); if (document.activeElement !== offEl) writeUnitInput(offEl, s.offset);
@@ -300,6 +335,8 @@ for (const b of document.querySelectorAll('#fb-tramedit [data-tmode]')) b.addEve
 for (const b of document.querySelectorAll('#fb-tramedit [data-tdir]')) b.addEventListener('pointerdown', e => { e.stopPropagation(); tramSet('dir', b.dataset.tdir); });
 document.getElementById('bm-delete').addEventListener('pointerdown', e => {
   e.stopPropagation();
+  // Obstacles ticked in the list: those, all together (one confirmation), not the selected row.
+  if (bmTickedRows().size) { deleteTickedObstacles(); return; }
   if (!boundary || boundary.selectedIndex < 0) return;
   const it = boundary.items.find(i => i.index === boundary.selectedIndex);
   showConfirm(tr('Delete Boundary'), tr('Delete the {type} boundary? This cannot be undone.', { type: it ? it.boundaryType : tr('selected', {}) }),
@@ -319,7 +356,7 @@ function askReplaceOuter(go) {
   const hasOuter = !!(boundary && boundary.items.some(it => it.boundaryType === 'Outer'));
   if (!hasOuter) { go(); return; }
   showConfirm(tr('Replace the outer boundary?'),
-    tr('This field already has an outer boundary, and the new one takes its place. For an obstacle inside the field use the button with the +.'),
+    tr('This field already has an outer boundary, and the new one takes its place. For an obstacle inside the field use the button with the +, + Circles or + Polygon.'),
     go);
 }
 document.getElementById('bm-buildtracks').addEventListener('pointerdown', e => {
@@ -384,6 +421,14 @@ document.getElementById('bm-driveinner').addEventListener('pointerdown', e => {
   const hasOuter = !!(boundary && boundary.items.some(it => it.boundaryType === 'Outer'));
   if (hasOuter) { bpOpening = 'obstacle'; lnOpen('boundaryplayer', 'ln-fieldtools', renderBoundaryPlayer); }
 });
+// An obstacle drawn on the imagery, as AgOpenGPS's draw-on-map adds every shape after the first
+// (#1082). It goes inside the field's boundary, so with none yet it is refused before the drawing.
+document.getElementById('bm-drawinner').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  const hasOuter = !!(boundary && boundary.items.some(it => it.boundaryType === 'Outer'));
+  if (hasOuter) startSatBoundary(true);
+  else showToast(tr('Make the field boundary first: an obstacle goes inside it'));
+});
 document.getElementById('bm-accept').addEventListener('pointerdown', e => { e.stopPropagation(); lnCloseAll(); }); // edits are already saved
 // Boundary player.
 document.getElementById('bp-back').addEventListener('pointerdown', e => { e.stopPropagation(); transport.send('boundary.refresh'); lnOpen('boundarymenu', 'ln-fieldtools', renderBoundaryMenu); });
@@ -407,6 +452,32 @@ function sendOffsetSet() {
 }
 for (const id of ['of-ns-in', 'of-ew-in'])
   document.getElementById(id).addEventListener('change', e => { e.stopPropagation(); sendOffsetSet(); });
+// Move the field instead (fork only): for a field drawn on a photo that is off the ground the GPS
+// sees. The operator lines the tractor up with the drawing with the offset, then keeps it in the
+// field: the drawing moves by the opposite of the offset and the offset goes back to 0, so the
+// map looks the same and the field is saved where it really is.
+let ofMoveTracks = true; // tracks drawn with the field move with it; ones driven with RTK may not
+document.getElementById('of-mv-tracks').addEventListener('pointerdown', e => {
+  e.stopPropagation(); ofMoveTracks = !ofMoveTracks; renderOffsetFix();
+});
+function moveInWords(de, dn) {
+  const p = [];
+  if (Math.abs(de) >= 0.005) p.push(de > 0 ? tr('{d} east', { d: fmtUnit(Math.abs(de), 'm', 2) }) : tr('{d} west', { d: fmtUnit(Math.abs(de), 'm', 2) }));
+  if (Math.abs(dn) >= 0.005) p.push(dn > 0 ? tr('{d} north', { d: fmtUnit(Math.abs(dn), 'm', 2) }) : tr('{d} south', { d: fmtUnit(Math.abs(dn), 'm', 2) }));
+  return p.join(', ');
+}
+document.getElementById('of-mv').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  if (!requireField()) return;
+  const de = -((statusBar && statusBar.driftEasting) || 0), dn = -((statusBar && statusBar.driftNorthing) || 0);
+  if (Math.hypot(de, dn) < 0.005) { showToast(tr('Line the tractor up with the drawing with the offset first')); return; }
+  const move = moveInWords(de, dn);
+  showConfirm(tr('Move the field'),
+    ofMoveTracks
+      ? tr('Move the boundary, obstacles, headland, tracks and photo of this field {move} and put the offset back to 0? The tractor stays where it is on the map. Flags, recorded paths and the worked area stay where the GPS put them.', { move })
+      : tr('Move the boundary, obstacles, headland and photo of this field {move} and put the offset back to 0? The tracks stay where they are, and so do flags, recorded paths and the worked area.', { move }),
+    () => transport.send('field.move|' + de.toFixed(3) + ',' + dn.toFixed(3) + ',' + (ofMoveTracks ? 1 : 0)));
+});
 for (const b of document.querySelectorAll('.ln-back'))
   b.addEventListener('pointerdown', e => { e.stopPropagation(); lnOpen('vehtoolhub', 'ln-vehicle', refreshHub); });
 // Standard header close (X) → close the chain to the map. Tagged .ln-closex so the

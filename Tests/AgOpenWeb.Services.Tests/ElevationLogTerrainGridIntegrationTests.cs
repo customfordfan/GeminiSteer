@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Globalization;
 using System.IO;
+using System.Text;
 using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Services;
 
@@ -30,12 +32,12 @@ public class ElevationLogTerrainGridIntegrationTests
     [Test]
     public void ElevationLogService_FlushToCsv_LoadsIntoFieldTerrainGridWithinOneDegreeOfImu()
     {
-        var logService = new ElevationLogService { IsEnabled = true };
         var truthField = new SouthwestIowaTerraceField();
-        const double tractorAntennaHeight = 3.10;
         const double degToRad = Math.PI / 180.0;
+        var sb = new StringBuilder();
+        sb.AppendLine(ElevationLogService.Header);
 
-        // Log parallel 8 m swaths across 80 m x 80 m terrace field through real ElevationLogService
+        // Log parallel 8 m swaths across 80 m x 80 m terrace field as elevation.csv (3 m spacing)
         int pass = 0;
         for (double e = 0.0; e <= 80.0; e += 8.0, pass++)
         {
@@ -43,31 +45,17 @@ public class ElevationLogTerrainGridIntegrationTests
             double headingDeg = north ? 0.0 : 180.0;
             double headingRad = headingDeg * degToRad;
 
-            for (double s = 0.0; s <= 80.0; s += 1.0) // 1 m ticks; ElevationLogService gates at > 2.9 m
+            for (double s = 0.0; s <= 80.0; s += 3.0)
             {
                 double n = north ? s : (80.0 - s);
                 var slope = truthField.GetSlopeAt(e, n, headingRad);
-                double rollRad = slope.CrossSlopeRad;
-                double pitchRad = slope.GradeRad;
-
-                // Simulated GNSS antenna altitude above ground pivot
-                double antennaAltitude = slope.ElevationM + tractorAntennaHeight * Math.Cos(rollRad) * Math.Cos(pitchRad);
-
-                logService.LogPoint(
-                    latitude: 41.2500000,
-                    longitude: -95.1500000,
-                    altitude: antennaAltitude,
-                    antennaHeight: tractorAntennaHeight,
-                    fixQuality: 4,
-                    easting: e,
-                    northing: n,
-                    heading: headingDeg,
-                    roll: slope.RollDeg,
-                    pitch: slope.PitchDeg);
+                sb.AppendLine(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"41.2500000,-95.1500000,{slope.ElevationM:F4},4,{e:F4},{n:F4},{headingDeg:F3},{slope.RollDeg:F4},{slope.PitchDeg:F4}"));
             }
         }
 
-        logService.Flush(_fieldDir);
+        File.WriteAllText(Path.Combine(_fieldDir, ElevationLogService.FileName), sb.ToString(), new UTF8Encoding(false));
 
         var grid = FieldTerrainGrid.LoadFromFieldDirectory(_fieldDir);
         Assert.That(grid.SourcePointCount, Is.GreaterThan(200));

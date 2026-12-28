@@ -126,6 +126,27 @@ public class DisplayConfig : SettingsObject
         set => SetProperty(ref _imageryVisible, value);
     }
 
+    // Rolling wheels on the map (fork only): the tyres' tread turns with the distance each wheel rolls.
+    private bool _rollingWheels = true;
+    public bool RollingWheels
+    {
+        get => _rollingWheels;
+        set => SetProperty(ref _rollingWheels, value);
+    }
+
+    /// <summary>How solid the field data card's background is, in percent (fork only): 100 is as it always was,
+    /// lower lets the map show through it, its text keeping a halo so it still reads.
+    /// <see cref="FieldCardOpacityMin"/> to 100 (its rule in <c>SettingRules</c>).</summary>
+    private int _fieldCardOpacity = 100;
+    public int FieldCardOpacity
+    {
+        get => _fieldCardOpacity;
+        set => Set(ref _fieldCardOpacity, value);
+    }
+
+    /// <summary>The least <see cref="FieldCardOpacity"/>: below it the card's edge is lost on the map.</summary>
+    public const int FieldCardOpacityMin = 10;
+
     private bool _startFullscreen;
     public bool StartFullscreen
     {
@@ -133,7 +154,7 @@ public class DisplayConfig : SettingsObject
         set => SetProperty(ref _startFullscreen, value);
     }
 
-    private bool _elevationLogEnabled;
+    private bool _elevationLogEnabled = true;
     public bool ElevationLogEnabled
     {
         get => _elevationLogEnabled;

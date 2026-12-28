@@ -117,6 +117,14 @@ public class ConnectionState : ObservableObject
         set => SetProperty(ref _ntripMountpoints, value);
     }
 
+    // The web cards' last "Search the network" (empty until then).
+    private WebPageScan _webPageScan = WebPageScan.None;
+    public WebPageScan WebPageScan
+    {
+        get => _webPageScan;
+        set => SetProperty(ref _webPageScan, value);
+    }
+
     // The corrections come from the fallback service, the main service answers again while it is
     // in use (the operator decides about going back), and the last switch notice (empty = none).
     private bool _ntripUsingFallback;
@@ -260,6 +268,24 @@ public class ConnectionState : ObservableObject
         set => SetProperty(ref _scanReplySubnet, value);
     }
 
+    // Modules found on two network links (cable and Wi-Fi to the same router), for Network IO
+    // and the warning. Empty when there is none.
+    private IReadOnlyList<SecondLink> _secondLinks = Array.Empty<SecondLink>();
+    public IReadOnlyList<SecondLink> SecondLinks
+    {
+        get => _secondLinks;
+        set => SetProperty(ref _secondLinks, value);
+    }
+
+    // A module is on two network links now: nothing from it is used, AutoSteer, Free Drive and
+    // the sections are held off, and the client shows why until one link is disconnected.
+    private bool _isOnTwoLinks;
+    public bool IsOnTwoLinks
+    {
+        get => _isOnTwoLinks;
+        set => SetProperty(ref _isOnTwoLinks, value);
+    }
+
     // Overall status
     public bool IsFullyConnected =>
         IsGpsConnected && IsAutoSteerConnected && IsMachineConnected;
@@ -289,9 +315,37 @@ public class ConnectionState : ObservableObject
         NtripNotice = "";
         NtripProfileName = NtripMainText = NtripFallbackText = "";
         NtripMountpoints = AgOpenWeb.Models.Ntrip.NtripMountpointList.None;
+        WebPageScan = WebPageScan.None;
         IsAutoSteerConnected = IsAutoSteerDataOk = IsAutoSteerEngaged = false;
         IsMachineConnected = IsMachineDataOk = false;
         IsImuConnected = IsImuDataOk = false;
         AutoSteerIpAddress = MachineIpAddress = ImuIpAddress = null;
     }
+}
+
+/// <summary>How a network link reaches the modules, as the operator would say it.</summary>
+public enum LinkKind : byte { Unknown = 0, Cable = 1, WiFi = 2 }
+
+/// <summary>
+/// A module found on two network links (an installation fault: a tablet on cable and Wi-Fi to the
+/// same router): its address, both links (the system's name and whether it is a cable or Wi-Fi),
+/// how many of its datagrams were not used, how many times it was found, and whether it is on both
+/// now (<paramref name="Now"/>: nothing from it is used).
+/// </summary>
+public sealed record SecondLink(string Module, string LinkA, LinkKind KindA, string LinkB, LinkKind KindB,
+    long NotUsed, long Times, bool Now)
+{
+    /// <summary>
+    /// Cable and Wi-Fi: the operator is told to turn the Wi-Fi off and keep the cable, never to unplug it.
+    /// Module data needs the cable (on the Wi-Fi it comes late and in bursts), and with one link left there
+    /// is nothing to detect. The page reads the same from the kinds (<c>twoLinksCableAndWiFi</c>, alerts.js).
+    /// </summary>
+    public bool CableAndWiFi => IsCableAndWiFi(KindA, KindB);
+
+    public static bool IsCableAndWiFi(LinkKind a, LinkKind b) =>
+        (a == LinkKind.Cable && b == LinkKind.WiFi) || (a == LinkKind.WiFi && b == LinkKind.Cable);
+
+    /// <summary>One line for the bug report's <c>system_info.txt</c>.</summary>
+    public override string ToString() => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+        $"{Module} on {LinkA} ({KindA}) and {LinkB} ({KindB}){(Now ? ", now" : "")}: found {Times} times, {NotUsed} datagrams not used");
 }

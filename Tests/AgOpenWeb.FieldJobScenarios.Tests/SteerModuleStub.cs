@@ -13,6 +13,8 @@ namespace AgOpenWeb.FieldJobScenarios.Tests;
 /// sends its settings (251/252/238/236/247) when a steer module first talks or comes back after
 /// 2 s of silence, and the machine module hears those too, so a tractor with and without a
 /// steer module behave differently for the machine module.
+/// <para>With a wheel angle sensor (<see cref="Report"/>) it sends where the wheels really are, once for each fix of
+/// the job, and nothing by itself: a job runs faster than the clock.</para>
 /// </summary>
 public sealed class SteerModuleStub : IDisposable
 {
@@ -28,10 +30,24 @@ public sealed class SteerModuleStub : IDisposable
 
     private void Send()
     {
-        if (!On) return;
-        // 0x7E = the steer module; angle 0, heading 9999 (none), roll 8888 (none), switches
+        if (On && !_reported) Send(0);
+    }
+
+    private volatile bool _reported;
+
+    /// <summary>The wheels' real angle now, degrees, + right.</summary>
+    public void Report(double wheelDeg)
+    {
+        _reported = true;
+        if (On) Send(wheelDeg);
+    }
+
+    private void Send(double wheelDeg)
+    {
+        short angle = (short)Math.Round(wheelDeg * 100);
+        // 0x7E = the steer module; the angle, heading 9999 (none), roll 8888 (none), switches
         // 0x01 (work switch input high = off, steer switch off), PWM 0.
-        var m = new byte[] { 0x80, 0x81, 0x7E, 253, 8, 0, 0, 0x0F, 0x27, 0xB8, 0x22, 0x01, 0, 0 };
+        var m = new byte[] { 0x80, 0x81, 0x7E, 253, 8, (byte)angle, (byte)(angle >> 8), 0x0F, 0x27, 0xB8, 0x22, 0x01, 0, 0 };
         int sum = 0;
         for (int i = 2; i < m.Length - 1; i++) sum += m[i];
         m[^1] = (byte)sum;

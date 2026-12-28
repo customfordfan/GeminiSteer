@@ -8,13 +8,23 @@
     <LangVersion>14</LangVersion>
     <ApplicationId>com.agopenweb.android</ApplicationId>
     <ApplicationVersion>1</ApplicationVersion>
-    <ApplicationDisplayVersion>26.7.8</ApplicationDisplayVersion>
+    <ApplicationDisplayVersion>26.8.1</ApplicationDisplayVersion>
     <ApplicationTitle>AgOpenWeb</ApplicationTitle>
     <OutputType>Exe</OutputType>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidCreatePackagePerAbi>false</AndroidCreatePackagePerAbi>
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
     <RuntimeIdentifiers>android-arm;android-arm64;android-x64</RuntimeIdentifiers>
+    <!-- The small download (build-deploy-bundles.yml): 64-bit ARM only. A property of this project, as
+         RuntimeIdentifiers on the command line would reach the shared projects too and break their build. -->
+    <RuntimeIdentifiers Condition="'$(SmallApk)' == 'true'">android-arm64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <!-- The app's assembly carries the app's version, as the desktop head's does: About reads it from there (with the
+       commit the build adds), and without it the assembly was 1.0.0. In a group of its own, apart from the version a
+       release bumps. Tests: AppBuildTests. -->
+  <PropertyGroup>
+    <Version>$(ApplicationDisplayVersion)</Version>
   </PropertyGroup>
 
   <ItemGroup>

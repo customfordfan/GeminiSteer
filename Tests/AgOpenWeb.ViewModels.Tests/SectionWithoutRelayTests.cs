@@ -28,6 +28,7 @@ public class SectionWithoutRelayTests
         store.NumSections = sections;
         for (int i = 0; i < sections; i++) store.Tool.SetSectionWidth(i, 100);
         _vm = new MainViewModelBuilder().Build();
+        _vm.IsFieldOpen = true; // the section buttons need a field (fork: SectionButtonsNeedAFieldTests)
         _said.Clear();
         _vm.FailureReported += m => _said.Add(m);
         _vm.State.Connections.IsMachineDataOk = moduleHeard;

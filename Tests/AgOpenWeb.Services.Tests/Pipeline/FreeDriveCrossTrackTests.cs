@@ -141,4 +141,24 @@ public class FreeDriveCrossTrackTests
             Assert.That(freeDrive, Is.EqualTo(engaged).Within(0.01), "free-drive must match engaged, sign included");
         });
     }
+
+    // Sourcery on fork #477: the implement GPS's file writes the pass beside the distance only when the distance is to
+    // that pass, which the cycle says (GuidanceSnapshot.XteToPass): on the line and in free drive, not with no line.
+    [Test]
+    public void The_cycle_says_when_its_cross_track_is_to_the_pass()
+    {
+        _pipeline.SetAutoSteerEngaged(false);
+        SetNorthLine(easting: 1.0);
+        _gpsService.UpdateGpsData(FixAtOrigin(heading: 0));
+        Assert.That(Last.Guidance!.XteToPass, Is.True, "free drive: the light bar's distance to the pass shown");
+
+        _pipeline.SetAutoSteerEngaged(true);
+        _gpsService.UpdateGpsData(FixAtOrigin(heading: 0));
+        Assert.That(Last.Guidance!.XteToPass, Is.True, "on the line");
+
+        _pipeline.SetAutoSteerEngaged(false);
+        _pipeline.SetActiveTrack(null, passNumber: 0, nudgeOffset: 0);
+        _gpsService.UpdateGpsData(FixAtOrigin(heading: 0));
+        Assert.That(Last.Guidance!.XteToPass, Is.False, "no line");
+    }
 }

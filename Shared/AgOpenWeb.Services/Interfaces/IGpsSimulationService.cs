@@ -68,12 +68,6 @@ namespace AgOpenWeb.Services.Interfaces
         bool IsAcceleratingBackward { get; set; }
 
         /// <summary>
-        /// Optional vehicle wheelbase in meters. When set (&gt; 0.2 m), uses exact bicycle-model
-        /// turn rate and dt-independent steering actuator smoothing instead of the legacy 2.0 m model.
-        /// </summary>
-        double? WheelbaseMeters { get; set; }
-
-        /// <summary>
         /// Initialize simulation with starting position
         /// </summary>
         void Initialize(Wgs84 startPosition);
@@ -86,6 +80,12 @@ namespace AgOpenWeb.Services.Interfaces
         void Tick(double steerAngleDegrees);
 
         /// <summary>
+        /// Advance the simulation by <paramref name="dtSeconds"/> of driving at the speed set,
+        /// whatever the real time between calls: the time-lapse's steps (fork only).
+        /// </summary>
+        void Tick(double steerAngleDegrees, double dtSeconds);
+
+        /// <summary>
         /// Reset simulation to initial state
         /// </summary>
         void Reset();
@@ -95,5 +95,19 @@ namespace AgOpenWeb.Services.Interfaces
         /// </summary>
         /// <param name="headingRadians">New heading in radians</param>
         void SetHeading(double headingRadians);
+
+        /// <summary>
+        /// The sim bar's "Add realistic roll, pitch and side draft" (phase 7b; fork only): the tractor and its implement
+        /// driven by phase 5b's physics on an ordinary field (average side hills, small bumps, tyre slip, the implement
+        /// pulled to one side). Not saved: off at every start. Off, the simulator is as it always was.
+        /// </summary>
+        bool IsRealistic { get; set; }
+
+        /// <summary>
+        /// The simulated implement's receiver, with <see cref="IsRealistic"/> on and a trailed implement: its board's
+        /// <c>$PANDA</c>, at 10 Hz of the simulated time, for the implement GPS to take as it takes a board's on UDP 9990.
+        /// Raised on the simulator's thread, after the tractor's fix of the same step.
+        /// </summary>
+        event Action<string>? ImplementSentence;
     }
 }

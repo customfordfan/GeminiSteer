@@ -109,10 +109,10 @@ public sealed class RecordedRouteGuide
         _current = _onRoute ? new RecordedPathFollower(route, routeStartIndex, approach: false) : new RecordedPathFollower(approach!, 0, approach: true);
     }
 
-    public IReadOnlyList<Vec3>? Approach => _approach;
-    public IReadOnlyList<Vec3> Route => _route;
-    public int RouteStartIndex => _routeStart;
-    public bool HasApproach => _approach is { Count: >= 2 };
+    /// <summary>The path followed now: the approach, then the route.</summary>
+    public IReadOnlyList<Vec3> CurrentPath => _current.Path;
+    /// <summary>On the Dubins approach (a path planned for the tractor), not yet on the route.</summary>
+    public bool OnApproach => !_onRoute;
     internal int FollowCallCount { get; private set; }
 
     /// <summary>

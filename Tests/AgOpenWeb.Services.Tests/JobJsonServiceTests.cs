@@ -64,6 +64,109 @@ public class JobJsonServiceTests
     }
 
     [Test]
+    public void JobJson_TheWorkTimeAndTheTimeWithASectionOn_RoundTrip()
+    {
+        // The field card's Work time and Sections on (fork only): kept in job.json, so a job opened again goes on.
+        var job = new Job { FieldName = "north40", TaskName = "2026-12-05_spraying",
+            WorkSeconds = 5432.5, WorkPaintedSqM = 81000, SectionsOnSeconds = 4100.25 };
+
+        JobJsonService.Save(job, _tempDir);
+        var json = File.ReadAllText(JobJsonService.JobFilePath(_tempDir, job.TaskName));
+        var loaded = JobJsonService.Load(_tempDir, job.TaskName)!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(json, Does.Contain("\"sectionsOnSeconds\": 4100.25"));
+            Assert.That(loaded.WorkSeconds, Is.EqualTo(5432.5));
+            Assert.That(loaded.SectionsOnSeconds, Is.EqualTo(4100.25));
+        });
+    }
+
+    [Test]
+    public void JobJson_SavedWhileThePaceIsSampled_KeepsThreeNumbersOfOneSample()
+    {
+        // The coverage autosave saves the job from a worker thread while the host loop writes its work totals at
+        // every sample. Each sample here has the painted ground twice its work time and the section time three
+        // times: a save that read the three one by one kept numbers of two samples (Sourcery on fork #568).
+        var job = new Job { FieldName = "north40", TaskName = "2026-12-05_spraying" };
+        using var stop = new CancellationTokenSource();
+        var sampling = Task.Run(() =>
+        {
+            for (double k = 1; !stop.IsCancellationRequested; k++)
+                job.Work = new JobWorkTotals(k, 2 * k, 3 * k);
+        });
+
+        try
+        {
+            for (int i = 0; i < 300; i++)
+            {
+                JobJsonService.Save(job, _tempDir);
+                var saved = JobJsonService.Load(_tempDir, job.TaskName)!;
+                Assert.That((saved.WorkPaintedSqM, saved.SectionsOnSeconds),
+                    Is.EqualTo((2 * saved.WorkSeconds, 3 * saved.WorkSeconds)), $"save {i}: numbers of two samples");
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            sampling.Wait();
+        }
+    }
+
+    [Test]
+    public void JobJson_SavedFromTwoThreadsWhileRead_IsAlwaysOneWholeFile()
+    {
+        // The coverage autosave saves the job from its worker (fork) while the host loop can save it (a job ended or
+        // suspended) or read it (the jobs list): two writes, or a write and a read, at once left the end of one file
+        // after the other, or read half of one (Sourcery on fork #326).
+        var big = new Job { FieldName = "north40", TaskName = "Spray", Notes = new string('a', 400_000) };
+        var small = new Job { FieldName = "north40", TaskName = "Spray", Notes = "b" };
+        JobJsonService.Save(small, _tempDir);
+        int bad = 0;
+        using var stop = new CancellationTokenSource();
+        var reading = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try
+                {
+                    var job = JobJsonService.Load(_tempDir, "Spray");
+                    if (job == null || (job.Notes != "b" && job.Notes.Length != 400_000)) Interlocked.Increment(ref bad);
+                }
+                catch (Exception) { Interlocked.Increment(ref bad); }
+            }
+        });
+        try
+        {
+            Parallel.For(0, 80, new ParallelOptions { MaxDegreeOfParallelism = 2 },
+                i => JobJsonService.Save(i % 2 == 0 ? big : small, _tempDir));
+        }
+        finally
+        {
+            stop.Cancel();
+            reading.Wait();
+        }
+        Assert.That(bad, Is.Zero, "reads of half a file, or of two");
+        var last = JobJsonService.Load(_tempDir, "Spray")!;
+        Assert.That(last.Notes == "b" || last.Notes.Length == 400_000, "the file left is one whole save");
+    }
+
+    [Test]
+    public void JobJson_TheWorkTotalsObjectIsNotAMemberOfTheFile()
+    {
+        var job = new Job { FieldName = "north40", TaskName = "2026-12-05_spraying", WorkSeconds = 60 };
+
+        JobJsonService.Save(job, _tempDir);
+        var json = File.ReadAllText(JobJsonService.JobFilePath(_tempDir, job.TaskName));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(json, Does.Contain("\"workSeconds\": 60"));
+            Assert.That(json, Does.Not.Contain("\"work\":"), "job.json keeps its three numbers, as before");
+        });
+    }
+
+    [Test]
     public void JobJson_StatusSerializesAsString()
     {
         var job = new Job

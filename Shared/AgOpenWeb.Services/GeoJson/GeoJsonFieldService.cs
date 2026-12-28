@@ -12,6 +12,7 @@ using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.GeoJson;
 using AgOpenWeb.Models.Guidance;
 using AgOpenWeb.Models.Track;
+using AgOpenWeb.Services.Storage;
 
 namespace AgOpenWeb.Services.GeoJson;
 
@@ -35,6 +36,9 @@ public partial class GeoJsonFieldService
     /// </summary>
     public const int CurrentFormatVersion = 1;
 
+    /// <summary>The most rows an implement can have: more in a file is not a row count.</summary>
+    private const int MostRowsInPass = Models.Configuration.ToolConfig.MaxSections * Models.Configuration.ToolConfig.MaxRowsPerSection;
+
     // The properties each role's reader reads (and its builder writes). Every other property of
     // a feature is kept in the part's UnknownProperties and written back.
     private static readonly HashSet<string> MetadataKeys = new()
@@ -46,11 +50,13 @@ public partial class GeoJsonFieldService
     private static readonly HashSet<string> BoundaryKeys = new()
     {
         FieldPropertyKeys.Role, FieldPropertyKeys.IsDriveThrough, FieldPropertyKeys.IsHard, FieldPropertyKeys.AreaHectares,
+        FieldPropertyKeys.IsLow, // written for every inner boundary, so never kept as unknown (a stale true written back)
     };
     private static readonly HashSet<string> TrackKeys = new()
     {
         FieldPropertyKeys.Role, FieldPropertyKeys.Name, FieldPropertyKeys.TrackType, FieldPropertyKeys.IsClosed,
-        FieldPropertyKeys.NoPassOffset, FieldPropertyKeys.NudgeDistance, FieldPropertyKeys.PassWidth, FieldPropertyKeys.Nudge, FieldPropertyKeys.IsVisible,
+        FieldPropertyKeys.NoPassOffset, FieldPropertyKeys.NudgeDistance, FieldPropertyKeys.IsVisible,
+        FieldPropertyKeys.PassWidth, FieldPropertyKeys.Nudge,
         FieldPropertyKeys.RowSetId, FieldPropertyKeys.RowSetName, FieldPropertyKeys.RowSpacing,
         FieldPropertyKeys.SourcePassIndex, FieldPropertyKeys.RowIndexInPass,
     };
@@ -289,7 +295,7 @@ public partial class GeoJsonFieldService
     {
         var json = JsonSerializer.Serialize(fc, SerializerOptions);
         File.WriteAllText(path + ".tmp", json);
-        File.Move(path + ".tmp", path, overwrite: true);
+        AtomicJsonFile.MoveIntoPlace(path + ".tmp", path);
     }
 
     /// <summary>
@@ -350,8 +356,16 @@ public partial class GeoJsonFieldService
                     var inner = ReadBoundaryPolygon(geo, feature);
                     if (inner != null)
                     {
-                        inner.IsDriveThrough = GetBoolProp(feature, FieldPropertyKeys.IsDriveThrough);
+                        // The choice, or for a file written before it the drive-through flag; an
+                        // obstacle that then gets a U-turn is counted, and the operator told.
+                        var choice = ObstacleActionNames.Parse(GetStringProp(feature, FieldPropertyKeys.AtObstacle));
+                        inner.AtObstacle = choice
+                            ?? (GetBoolProp(feature, FieldPropertyKeys.IsDriveThrough) ? ObstacleAction.DriveThrough : ObstacleAction.Turn);
+                        if (choice == null && inner.AtObstacle == ObstacleAction.Turn) boundary.ObstaclesNowUTurn++;
                         inner.IsHard = GetBoolProp(feature, FieldPropertyKeys.IsHard);
+                        // Low only when hard: a file another program made soft keeps its old isLow (fork only).
+                        inner.IsLow = GetBoolProp(feature, FieldPropertyKeys.IsLow);
+                        inner.Circle = ReadCircle(geo, feature, inner);
                         boundary.InnerBoundaries.Add(inner);
                     }
                     break;
@@ -446,7 +460,7 @@ public partial class GeoJsonFieldService
     private static GeoJsonFeature BuildBoundaryFeature(Projection geo, BoundaryPolygon polygon, string role)
     {
         var ring = BoundaryToGeoJsonRing(geo, polygon);
-        return new GeoJsonFeature
+        var feature = new GeoJsonFeature
         {
             Geometry = new GeoJsonGeometry
             {
@@ -461,6 +475,33 @@ public partial class GeoJsonFieldService
                 [FieldPropertyKeys.AreaHectares] = polygon.AreaHectares,
             }, polygon.UnknownProperties)
         };
+        if (role == FeatureRoles.InnerBoundary)
+        {
+            feature.Properties[FieldPropertyKeys.AtObstacle] = polygon.AtObstacle.ToName();
+            feature.Properties[FieldPropertyKeys.IsLow] = polygon.IsLow; // fork only; a reader without it sees isHard
+            if (polygon.Circle is { } circle && circle.Matches(polygon.Points))
+            {
+                var (lat, lon) = geo.ToWgs84(new Vec2(circle.CenterEasting, circle.CenterNorthing));
+                feature.Properties[FieldPropertyKeys.CircleCenter] = new[] { lon, lat };
+                feature.Properties[FieldPropertyKeys.CircleDiameter] = circle.Diameter;
+            }
+        }
+        return feature;
+    }
+
+    // A round obstacle's circle, kept only while the polygon is still that circle's: a polygon
+    // edited in another program keeps its shape and loses the circle.
+    private static ObstacleCircle? ReadCircle(Projection geo, GeoJsonFeature feature, BoundaryPolygon polygon)
+    {
+        if (!feature.Properties.TryGetValue(FieldPropertyKeys.CircleCenter, out var val)
+            || val is not JsonElement je || je.ValueKind != JsonValueKind.Array || je.GetArrayLength() < 2)
+            return null;
+        if (je[0].ValueKind != JsonValueKind.Number || je[1].ValueKind != JsonValueKind.Number) return null;
+        double diameter = GetDoubleProp(feature, FieldPropertyKeys.CircleDiameter);
+        if (!ObstacleCircle.IsValidDiameter(diameter)) return null;
+        var centre = geo.ToLocal(je[1].GetDouble(), je[0].GetDouble());
+        var circle = new ObstacleCircle(centre.Easting, centre.Northing, diameter);
+        return circle.Matches(polygon.Points) ? circle : null;
     }
 
     private static GeoJsonFeature BuildTrackFeature(Projection geo, Models.Track.Track track)
@@ -476,12 +517,11 @@ public partial class GeoJsonFieldService
             [FieldPropertyKeys.NudgeDistance] = track.IsRow ? 0.0 : track.NudgeDistance,
             [FieldPropertyKeys.IsVisible] = track.IsVisible,
         };
-        if (!track.IsRow && TrackPassPosition.IsKeptWidth(track.PassWidth))
-        {
-            props[FieldPropertyKeys.PassWidth] = track.PassWidth;
-            if (track.Nudge is double keptNudge && TrackPassPosition.IsKeptNudge(keptNudge))
-                props[FieldPropertyKeys.Nudge] = keptNudge;
-        }
+        // the width nudgeDistance was counted in, when known (fork only: TrackPassPosition)
+        if (!track.IsRow && TrackPassPosition.IsKeptWidth(track.PassWidth)) props[FieldPropertyKeys.PassWidth] = track.PassWidth;
+        // and the nudge in it (TrackPassPosition: one number cannot hold a nudge of half a pass or more)
+        if (!track.IsRow && TrackPassPosition.IsKeptWidth(track.PassWidth) && track.Nudge is double nudge && TrackPassPosition.IsKeptNudge(nudge))
+            props[FieldPropertyKeys.Nudge] = nudge;
         if (track.RowMeta is { } rm)
         {
             props[FieldPropertyKeys.RowSetId] = rm.RowSetId;
@@ -489,6 +529,7 @@ public partial class GeoJsonFieldService
             props[FieldPropertyKeys.RowSpacing] = rm.RowSpacingMeters;
             props[FieldPropertyKeys.SourcePassIndex] = rm.SourcePassIndex;
             props[FieldPropertyKeys.RowIndexInPass] = rm.RowIndexInPass;
+            if (rm.RowsInPass > 0) props[FieldPropertyKeys.RowsInPass] = rm.RowsInPass;
         }
         return new GeoJsonFeature
         {
@@ -647,6 +688,13 @@ public partial class GeoJsonFieldService
         if (trackType == TrackType.ABLine && points.Count == 2)
             points = Models.Track.Track.LengthenShortABLine(points, storedHeading);
 
+        // The width the number was counted in, and the nudge beside it only with that width (they are written together):
+        // a nudge with no width, kept, would be put to a width worked out later. Each is read as it is written
+        // (TrackPassPosition.IsKeptWidth, IsKeptNudge: 1e9999 reads as infinity and is not kept).
+        double passWidth = GetDoubleProp(feature, FieldPropertyKeys.PassWidth) is double pw && TrackPassPosition.IsKeptWidth(pw) ? pw : 0;
+        double? nudge = passWidth > 0 && HasProp(feature, FieldPropertyKeys.Nudge)
+            && GetDoubleProp(feature, FieldPropertyKeys.Nudge) is double nd && TrackPassPosition.IsKeptNudge(nd) ? nd : null;
+
         bool isRow = trackType == TrackType.Row;
         RowMetadata? rowMeta = null;
         if (isRow && GetStringProp(feature, FieldPropertyKeys.RowSetId) is { Length: > 0 } rowSetId)
@@ -656,23 +704,8 @@ public partial class GeoJsonFieldService
                 GetStringProp(feature, FieldPropertyKeys.RowSetName) ?? rowSetId,
                 GetDoubleProp(feature, FieldPropertyKeys.RowSpacing),
                 GetIntProp(feature, FieldPropertyKeys.SourcePassIndex),
-                GetIntProp(feature, FieldPropertyKeys.RowIndexInPass));
-        }
-        double passWidth = 0.0;
-        double? keptNudge = null;
-        if (!isRow)
-        {
-            double rawPassWidth = GetDoubleProp(feature, FieldPropertyKeys.PassWidth);
-            if (TrackPassPosition.IsKeptWidth(rawPassWidth))
-            {
-                passWidth = rawPassWidth;
-                if (HasProp(feature, FieldPropertyKeys.Nudge))
-                {
-                    double rawNudge = GetDoubleProp(feature, FieldPropertyKeys.Nudge);
-                    if (TrackPassPosition.IsKeptNudge(rawNudge))
-                        keptNudge = rawNudge;
-                }
-            }
+                GetIntProp(feature, FieldPropertyKeys.RowIndexInPass),
+                GetIntProp(feature, FieldPropertyKeys.RowsInPass) is > 0 and <= MostRowsInPass and var n ? n : 0);
         }
         return new Models.Track.Track
         {
@@ -682,8 +715,8 @@ public partial class GeoJsonFieldService
             IsClosed = !isRow && GetBoolProp(feature, FieldPropertyKeys.IsClosed),
             NoPassOffset = isRow || GetBoolProp(feature, FieldPropertyKeys.NoPassOffset),
             NudgeDistance = isRow ? 0.0 : GetDoubleProp(feature, FieldPropertyKeys.NudgeDistance),
-            PassWidth = passWidth,
-            Nudge = keptNudge,
+            PassWidth = isRow ? 0 : passWidth,
+            Nudge = isRow ? null : nudge,
             IsVisible = GetBoolPropDefault(feature, FieldPropertyKeys.IsVisible, true),
             RowMeta = rowMeta,
             UnknownProperties = Unknown(feature, TrackKeys),

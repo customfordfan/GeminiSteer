@@ -223,6 +223,8 @@ public static class SettingRules
         R<TramConfig>(nameof(TramConfig.Alpha), null, "Tram transparency", 0, 1),
         R<TramConfig>(nameof(TramConfig.CurrentPass), null, "Current tram pass", 0, 100000, whole: true),
         R<TramConfig>(nameof(TramConfig.StartPass), null, "Tram start pass", 0, 999, whole: true),
+        // Fork: the tram passes highlighted are counted from this pass (1 = 1R).
+        R<TramConfig>(nameof(TramConfig.HighlightFirstPass), "tram.highlightFirst", "First highlighted tram pass", 1, 999, whole: true),
 
         // ── Display ──
         R<DisplayConfig>(nameof(DisplayConfig.DayStartHour), null, "Day starts", 0, 23, SettingUnit.Hour, whole: true),
@@ -235,23 +237,55 @@ public static class SettingRules
         // ── Simulator ── its heading as it drives: any direction.
         R<SimulatorConfig>(nameof(SimulatorConfig.Heading), null, "Simulator heading", -Inf, Inf),
 
-        // ── GeminiSteer: AutoPath & Passive Implement Steering ──
-        R<ToolConfig>(nameof(ToolConfig.AutoPathRowCount), null, "AutoPath row count", 1, 96, whole: true),
-        R<ToolConfig>(nameof(ToolConfig.AutoPathRowSpacing), null, "AutoPath row spacing", 0.1, 5.0, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.AutoPathRowLateralOffset), null, "AutoPath row lateral offset", -5, 5, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.AutoPathRowLongitudinalOffset), null, "AutoPath row longitudinal offset", -10, 10, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.AutoPathAlignmentMode), null, "AutoPath alignment mode", 0, 2, whole: true),
-        R<ToolConfig>(nameof(ToolConfig.AutoPathRowPhaseShift), null, "AutoPath row phase shift", 0, 95, whole: true),
-        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaHeight), null, "Implement antenna height", 0, 10, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaBehindAxle), null, "Implement antenna behind axle", -15, 15, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaOffset), null, "Implement antenna offset", -15, 15, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.TankRearHitchLength), null, "Tank rear hitch length", 0, 15, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.MaxWorkingPointErrorM), null, "Max working point error", 0.1, 20, SettingUnit.Metre),
-        R<ToolConfig>(nameof(ToolConfig.MaxArticulationAngleDeg), null, "Max articulation angle", 15, 85, SettingUnit.Degree),
-        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverSource), null, "Implement receiver source", 0, 3, whole: true),
-        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverPort), null, "Implement receiver port", 1, 65535, whole: true),
+        // ── SureTrack (rows recorded while planting, from GeminiSteer) ──
+        R<ToolConfig>(nameof(ToolConfig.RowsPerSection), "tool.rowsPerSection", "Rows per section", 1, ToolConfig.MaxRowsPerSection, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.SureTrackRowLateralOffset), null, "SureTrack row lateral offset", -5, 5, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.SureTrackRowLongitudinalOffset), null, "SureTrack row longitudinal offset", -10, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.SureTrackAlignmentMode), null, "SureTrack alignment mode", 0, 2, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.SureTrackRowPhaseShift), null, "SureTrack row phase shift", 0, 95, whole: true),
         R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureDistance), null, "Row capture distance", 0.25, 25, SettingUnit.Metre),
         R<GuidanceConfig>(nameof(GuidanceConfig.RowCaptureHeadingDegrees), null, "Row capture heading", 5, 85, SettingUnit.Degree),
+
+        // ── Fork only ── the fork's own settings, each with its rule as official's (#1099). Kept in one block, so a
+        // sync with the official app meets them in one place.
+        // The vehicle and the implement on the map (drawing only). A colour is sent as hex, so its rule has no key.
+        R<VehicleConfig>(nameof(VehicleConfig.Color), null, "Vehicle colour", 0, 0xFFFFFF, whole: true),
+        R<VehicleConfig>(nameof(VehicleConfig.DualWheels), "vehicle.dualWheels", "Wheels", 0, 2, whole: true),
+        R<VehicleConfig>(nameof(VehicleConfig.CabWidth), "vehicle.cabWidth", "Cab roof width", 0, VehicleConfig.MaxCabSize, SettingUnit.Metre),
+        R<VehicleConfig>(nameof(VehicleConfig.CabLength), "vehicle.cabLength", "Cab roof length", 0, VehicleConfig.MaxCabSize, SettingUnit.Metre),
+        R<VehicleConfig>(nameof(VehicleConfig.CabBack), "vehicle.cabBack", "Cab roof back edge", -VehicleConfig.MaxCabBack, VehicleConfig.MaxCabBack, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.Picture), "tool.picture", "Picture on the map", choices: typeof(ToolPicture)),
+        R<ToolConfig>(nameof(ToolConfig.PictureColor), null, "Colour on the map", 0, 0xFFFFFF, whole: true),
+        R<ToolConfig>(nameof(ToolConfig.PaintedArea), "tool.paintedArea", "Painted area", choices: typeof(PaintedAreaLook)),
+        // 0 is no limit; an edit above 0 and under ToolConfig.MinTrailingMaxAngle is refused by VehicleToolLimits.
+        R<ToolConfig>(nameof(ToolConfig.TrailingMaxAngle), "tool.trailingMaxAngle", "Largest angle to the tractor", 0, ToolConfig.MaxTrailingMaxAngle, SettingUnit.Degree),
+        R<ToolConfig>(nameof(ToolConfig.SteerTrimInWork), "tool.steerTrimInWork", "Steer angle in work", -ToolConfig.MaxSteerTrimInWork, ToolConfig.MaxSteerTrimInWork, SettingUnit.Degree),
+        // The U-turn tab's extras and Go around (saved with the tool profile).
+        R<GuidanceConfig>(nameof(GuidanceConfig.GoAroundRadius), "uturn.goAroundRadius", "Go around curve radius", GuidanceConfig.MinGoAroundRadius, GuidanceConfig.MaxGoAroundRadius, SettingUnit.Metre),
+        R<GuidanceConfig>(nameof(GuidanceConfig.GoAroundMargin), "uturn.goAroundMargin", "Go around safety margin", GuidanceConfig.MinGoAroundMargin, GuidanceConfig.MaxGoAroundMargin, SettingUnit.Metre),
+        R<GuidanceConfig>(nameof(GuidanceConfig.UTurnCrossGap), "uturn.crossGap", "Headland gap to drive across", 0, GuidanceConfig.MaxUTurnCrossGap, SettingUnit.Metre),
+        R<GuidanceConfig>(nameof(GuidanceConfig.LineEntryMode), "uturn.entryMode", "Joining a new line", choices: typeof(LineEntryMode)),
+        R<GuidanceConfig>(nameof(GuidanceConfig.LineEntryStraight), "uturn.entryStraight", "Straight before the headland line", 0, GuidanceConfig.MaxLineEntryStraight, SettingUnit.Metre),
+        R<GuidanceConfig>(nameof(GuidanceConfig.DeadEndWay), "uturn.deadEndWay", "Dead end", choices: typeof(DeadEndWayMode)),
+        // The field card's background.
+        R<DisplayConfig>(nameof(DisplayConfig.FieldCardOpacity), "display.fieldCardOpacity", "Field card background", DisplayConfig.FieldCardOpacityMin, 100, SettingUnit.Percent, whole: true),
+        // A GPS on a trailed implement (Network IO).
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsAntennaHeight), "conn.implementGpsAntennaHeight", "Implement antenna height", 0, 6, SettingUnit.Metre),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsAntennaBehindHitch), "conn.implementGpsAntennaBehindHitch", "Implement antenna behind the hitch", 0, 30, SettingUnit.Metre),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsAntennaRight), "conn.implementGpsAntennaRight", "Implement antenna right of centre", -10, 10, SettingUnit.Metre),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsRollZero), "conn.implementGpsRollZero", "Implement roll zero", -20, 20, SettingUnit.Degree),
+        // The left / right values (PGN 251 bytes 10 and 11) and the wheel speed the U-turn speed warning drives with.
+        // Each side's Minimum To Move is checked by VehicleToolLimits (autosteer.minPwmRight / minPwmLeft).
+        R<AutoSteerConfig>(nameof(AutoSteerConfig.SideBalance), "autosteer.sideBalance", "Left / right balance", -AutoSteerConfig.SideLimit, AutoSteerConfig.SideLimit, whole: true),
+        R<AutoSteerConfig>(nameof(AutoSteerConfig.SideMinExtra), null, "Minimum To Move of one side above the other", -AutoSteerConfig.SideLimit, AutoSteerConfig.SideLimit, whole: true),
+        R<AutoSteerConfig>(nameof(AutoSteerConfig.WheelSpeedDegS), "autosteer.wheelSpeed", "Wheel speed", 0, AutoSteerConfig.MaxWheelSpeedDegS, SettingUnit.DegreePerSecond),
+        // The XTE display filter (the light bar's number only; Fork Extras › XTE display filter). 0 = no filtering.
+        R<AutoSteerConfig>(nameof(AutoSteerConfig.XteFilterMinCm), "autosteer.xteFilterMinCm", "XTE filter minimum deviation", 0, AutoSteerConfig.MaxXteFilterMinCm, SettingUnit.Centimetre),
+        R<AutoSteerConfig>(nameof(AutoSteerConfig.XteFilterSeconds), "autosteer.xteFilterSeconds", "XTE filter deviation duration", 0, AutoSteerConfig.MaxXteFilterSeconds, SettingUnit.Second),
+        // Fork Extras: bit sets, each held to the bits this build has.
+        R<ForkExtrasConfig>(nameof(ForkExtrasConfig.Off), null, "Fork extras switched off", 0, Bits<ForkExtra>(), whole: true),
+        R<ForkExtrasConfig>(nameof(ForkExtrasConfig.HiddenButtons), null, "Bar buttons hidden", 0, Bits<BarButton>(), whole: true),
+        R<ForkExtrasConfig>(nameof(ForkExtrasConfig.QuickButtons), null, "Quick buttons on the bottom bar", 0, Bits<QuickButton>(), whole: true),
     };
 
     private static readonly Dictionary<(Type, string), SettingRule> ByProperty = All.ToDictionary(r => (r.Owner, r.Property));
@@ -351,6 +385,10 @@ public static class SettingRules
         SettingUnit.Hertz => "Hz",
         _ => "",
     };
+
+    // Every bit of a flag enum (fork only): a bit set's largest value.
+    private static double Bits<T>() where T : struct, Enum =>
+        Enum.GetValues<T>().Aggregate(0UL, (all, v) => all | Convert.ToUInt64(v, CultureInfo.InvariantCulture));
 
     private static SettingRule R<T>(string property, string? key, string name, double min, double max,
         SettingUnit unit = SettingUnit.None, bool whole = false) =>

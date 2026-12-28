@@ -382,6 +382,30 @@ public class FileIOTests
         Assert.That(service2.Settings.GpsUpdateRate, Is.EqualTo(20));
     }
 
+    [Test]
+    public void A_settings_file_from_when_the_elevation_log_was_off_by_default_opens_with_it_on()
+    {
+        var dir = MakeIsolatedSettingsDir();
+        var service = new SettingsService(dir);
+        service.Save();
+        string file = Directory.GetFiles(dir, "*.json", SearchOption.AllDirectories).Single();
+        string json = File.ReadAllText(file);
+        Assert.That(json, Does.Contain("GroundLogEnabled").IgnoreCase);
+        // the old build's file: its own key, off, and none of the new one
+        File.WriteAllText(file, System.Text.RegularExpressions.Regex.Replace(json, "\"GroundLogEnabled\": *true",
+            "\"ElevationLogEnabled\": false", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+        var again = new SettingsService(dir);
+        Assert.That(again.Load(), Is.True);
+        Assert.That(again.Settings.GroundLogEnabled, Is.True);
+
+        again.Settings.GroundLogEnabled = false;
+        again.Save();
+        var after = new SettingsService(dir);
+        after.Load();
+        Assert.That(after.Settings.GroundLogEnabled, Is.False, "switched off by the operator, it stays off");
+    }
+
     #endregion
 
     #region Helpers

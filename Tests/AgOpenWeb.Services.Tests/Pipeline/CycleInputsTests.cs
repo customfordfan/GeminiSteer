@@ -182,4 +182,44 @@ public class CycleInputsTests
             Assert.That(after.HowManyPathsAway, Is.EqualTo(3));
         });
     }
+
+    // Sourcery on fork #654: the implement's GPS service leaves out a cycle whose result names another plane than the one
+    // it was pushed (or none), and its own tests hand it results with their plane filled in; this is where the real cycle
+    // is held to naming the plane its metres are in, a plane pushed while it runs too.
+    [Test]
+    public void A_cycles_result_names_the_plane_its_metres_are_in_a_plane_pushed_while_it_runs_too()
+    {
+        var first = new LocalPlane(new Wgs84(43.7128, -74.006), new SharedFieldProperties());
+        var second = new LocalPlane(new Wgs84(43.7110, -74.004), new SharedFieldProperties());
+        var third = new LocalPlane(new Wgs84(43.7140, -74.009), new SharedFieldProperties());
+        var at = new Wgs84(43.7128, -74.006);
+
+        _pipeline.SetLocalPlane(first);
+        Fix();
+        var inFirst = Last;
+        _pipeline.SetLocalPlane(second);
+        Fix();
+        var inSecond = Last;
+        _midCycle = () => _pipeline.SetLocalPlane(third);
+        Fix();   // the third plane pushed while this cycle runs, after its pose
+        var during = Last;
+        Fix();
+        var inThird = Last;
+
+        void InPlane(GpsCycleResult r, LocalPlane plane, string what)
+        {
+            var expected = plane.ConvertWgs84ToGeoCoord(at);
+            Assert.That(r.Plane, Is.SameAs(plane), what + ": the plane it names");
+            Assert.That(r.Easting, Is.EqualTo(expected.Easting).Within(1e-6), what + ": its easting is that plane's");
+            Assert.That(r.Northing, Is.EqualTo(expected.Northing).Within(1e-6), what + ": its northing is that plane's");
+        }
+
+        Assert.Multiple(() =>
+        {
+            InPlane(inFirst, first, "the first plane");
+            InPlane(inSecond, second, "another plane pushed between two cycles");
+            InPlane(during, second, "a plane pushed while a cycle runs: that cycle's metres and plane are still the last");
+            InPlane(inThird, third, "the next cycle");
+        });
+    }
 }

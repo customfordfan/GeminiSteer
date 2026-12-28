@@ -31,7 +31,9 @@ public static class VehicleProfileJsonService
     public static bool Exists(string vehiclesDirectory, string profileName)
         => File.Exists(GetJsonPath(vehiclesDirectory, profileName));
 
-    public static void Save(string vehiclesDirectory, string profileName, ConfigurationStore store)
+    /// <summary>Writes the profile; false when its file was left as it is (a newer build's format, which this build would
+    /// cut down to what it reads; fork: told so the caller does not say "saved", Sourcery on fork #674).</summary>
+    public static bool Save(string vehiclesDirectory, string profileName, ConfigurationStore store)
     {
         if (!Directory.Exists(vehiclesDirectory))
             Directory.CreateDirectory(vehiclesDirectory);
@@ -40,8 +42,9 @@ public static class VehicleProfileJsonService
         // mid-write can never leave a truncated profile that loads as defaults.
         var path = GetJsonPath(vehiclesDirectory, profileName);
         // A profile from a newer build is left as it is: this build would drop what it doesn't read.
-        if (HitchMigration.IsNewerFormat(path)) return;
+        if (HitchMigration.IsNewerFormat(path)) return false;
         AtomicJsonFile.WriteJson(path, ToDto(store), Options);
+        return true;
     }
 
     public static bool Load(string vehiclesDirectory, string profileName, ConfigurationStore store)
@@ -121,6 +124,14 @@ public static class VehicleProfileJsonService
             ThreePointHitchLength = store.Vehicle.ThreePointHitchLength,
             FrontHitchLength = store.Vehicle.FrontHitchLength,
             HitchType = store.Vehicle.HitchType,
+            Color = store.Vehicle.Color,
+            DualWheels = store.Vehicle.DualWheels,
+            FrontTyre = store.Vehicle.FrontTyre,
+            RearTyre = store.Vehicle.RearTyre,
+            CabWidth = store.Vehicle.CabWidth,
+            CabLength = store.Vehicle.CabLength,
+            CabBack = store.Vehicle.CabBack,
+            ImportedPicture = store.Vehicle.ImportedPicture,
         },
         Guidance = new GuidanceDto
         {
@@ -152,6 +163,7 @@ public static class VehicleProfileJsonService
             ReverseDetection = store.Connections.ReverseDetection,
             RtkLostAlarm = store.Connections.RtkLostAlarm,
             RtkLostAction = store.Connections.RtkLostAction,
+            RtkHold = store.Connections.RtkHold,
         },
         Ahrs = new AhrsDto
         {
@@ -197,6 +209,14 @@ public static class VehicleProfileJsonService
             store.Vehicle.ThreePointHitchLength = dto.Vehicle?.ThreePointHitchLength ?? store.Vehicle.HitchLength;
         store.Vehicle.FrontHitchLength = dto.Vehicle?.FrontHitchLength ?? 0.0;
         store.Vehicle.HitchType = dto.Vehicle?.HitchType ?? 0;
+        store.Vehicle.Color = dto.Vehicle?.Color ?? VehicleConfig.DefaultColor;
+        store.Vehicle.DualWheels = dto.Vehicle?.DualWheels ?? 0; // missing or not a choice = single
+        store.Vehicle.FrontTyre = dto.Vehicle?.FrontTyre ?? ""; // missing or not a size = the picture's tyres
+        store.Vehicle.RearTyre = dto.Vehicle?.RearTyre ?? "";
+        store.Vehicle.CabWidth = dto.Vehicle?.CabWidth ?? 0; // missing = the picture's roof
+        store.Vehicle.CabLength = dto.Vehicle?.CabLength ?? 0;
+        store.Vehicle.CabBack = dto.Vehicle?.CabBack ?? 0;
+        store.Vehicle.ImportedPicture = dto.Vehicle?.ImportedPicture ?? ""; // a pack the user imported, drawn in place of the app's own (fork only)
 
         // Guidance
         store.Guidance.IsPurePursuit = dto.Guidance?.IsPurePursuit ?? true;
@@ -210,7 +230,8 @@ public static class VehicleProfileJsonService
         store.Guidance.UTurnCompensation = dto.Guidance?.UTurnCompensation ?? 1.0;
         store.Guidance.MinLookAheadDistance = dto.Guidance?.MinLookAheadDistance ?? 2.0;
         store.Guidance.StanleyIntegralDistanceAwayTriggerAB = dto.Guidance?.StanleyIntegralDistanceAwayTriggerAB ?? 0.3;
-        store.Guidance.IsAutoSelectRowEnabled = dto.Guidance?.IsAutoSelectRowEnabled ?? false;
+        // SureTrack rows: picked by the tractor's place, and how near it must be (missing = off and the defaults).
+        store.Guidance.IsAutoSelectRowEnabled = dto.Guidance?.IsAutoSelectRowEnabled ?? true;
         store.Guidance.RowCaptureDistance = dto.Guidance?.RowCaptureDistance ?? GuidanceConfig.DefaultRowCaptureDistance;
         store.Guidance.RowCaptureHeadingDegrees = dto.Guidance?.RowCaptureHeadingDegrees ?? GuidanceConfig.DefaultRowCaptureHeadingDegrees;
 
@@ -229,6 +250,7 @@ public static class VehicleProfileJsonService
         store.Connections.ReverseDetection = gps?.ReverseDetection ?? dc.ReverseDetection;
         store.Connections.RtkLostAlarm = gps?.RtkLostAlarm ?? dc.RtkLostAlarm;
         store.Connections.RtkLostAction = gps?.RtkLostAction ?? dc.RtkLostAction;
+        store.Connections.RtkHold = gps?.RtkHold ?? dc.RtkHold;
 
         // AHRS / Roll calibration (persisted with vehicle profile)
         var ahrs = dto.Ahrs;
@@ -283,6 +305,22 @@ public static class VehicleProfileJsonService
         /// <summary>Format 3: the front 3-point hitch ahead of the axle; 0 = none.</summary>
         public double? FrontHitchLength { get; set; }
         public int HitchType { get; set; }
+        /// <summary>The vehicle's colour on the map, 0xRRGGBB; missing = white (the picture as drawn).</summary>
+        public uint? Color { get; set; }
+        /// <summary>Dual wheels on the map: 0 single, 1 on the drive axle, 2 on both; missing = single (fork only).</summary>
+        public int? DualWheels { get; set; }
+        /// <summary>
+        /// The vehicle's front and rear tyres as written on them ("540/65R38"): a tractor's front and rear, a combine's
+        /// drive (front) and steering (rear) wheels, an articulated tractor's front and rear half; missing = the
+        /// picture's (fork only).
+        /// </summary>
+        public string? FrontTyre { get; set; }
+        public string? RearTyre { get; set; }
+        /// <summary>The tractor's cab roof on the map: width, length, back edge ahead of the rear axle (m); missing = the picture's (fork only).</summary>
+        public double? CabWidth { get; set; }
+        public double? CabLength { get; set; }
+        public double? CabBack { get; set; }
+        public string? ImportedPicture { get; set; }
     }
 
     internal class GuidanceDto
@@ -316,6 +354,7 @@ public static class VehicleProfileJsonService
         public bool? ReverseDetection { get; set; }
         public bool? RtkLostAlarm { get; set; }
         public int? RtkLostAction { get; set; }
+        public bool? RtkHold { get; set; } // fork only
     }
 
     internal class AhrsDto

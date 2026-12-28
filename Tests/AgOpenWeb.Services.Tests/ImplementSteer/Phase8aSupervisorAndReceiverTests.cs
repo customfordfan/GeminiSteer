@@ -778,7 +778,7 @@ public class Phase8aSupervisorAndReceiverTests
             store, cfgService, fieldService, implRx, autoSteer, NullLogger<PassiveImplementSteerService>.Instance);
 
         var posEstimator = new PositionEstimator();
-        var controlTick = new ControlTick(toolPosition, sectionControl, autoSteer, posEstimator, store, supervisor);
+        var controlTick = new ControlTick(toolPosition, sectionControl, autoSteer, posEstimator, configStore: store, passiveImplementSteerService: supervisor);
         var pipeline = new GpsPipelineService(
             gpsService,
             toolPosition,
@@ -1013,10 +1013,7 @@ public class Phase8aSupervisorAndReceiverTests
             Points = new List<Vec3> { new(0, -50, 0), new(0, 500, 0) }
         };
 
-        var sim = new GpsSimulationService
-        {
-            WheelbaseMeters = 3.0
-        };
+        var sim = new GpsSimulationService(store);
         var startWgs = plane.ConvertGeoCoordToWgs84(new GeoCoord(0.0, 3.0));
         sim.Initialize(startWgs);
         sim.SetHeading(0.0);

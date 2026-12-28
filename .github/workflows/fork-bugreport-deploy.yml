@@ -1,0 +1,104 @@
+name: Fork bug report service
+
+# renatorgr fork only. Deploys Renato's version's bug report service (Tools/bugreport-worker,
+# wrangler.fork.toml, src/fork-reports.js) to Renato's Cloudflare account, and gives it the
+# fork's GitHub App (its ID and private key) to open issues and keep the dumps. Run it by hand
+# once the secrets below are set (README of the worker, "Renato's version"); after that it runs
+# again by itself when the service's code changes on implements-extras. Without the secrets it
+# says so and stops, green: the fork works without the service (Save the Report).
+#
+# Repository secrets: CLOUDFLARE_API_TOKEN (template "Edit Cloudflare Workers"),
+# CLOUDFLARE_ACCOUNT_ID, FORK_REPORTS_APP_ID, FORK_REPORTS_APP_KEY (the App's .pem, whole).
+on:
+  workflow_dispatch:
+  push:
+    branches: [implements-extras]
+    paths:
+      - 'Tools/bugreport-worker/src/**'
+      - 'Tools/bugreport-worker/wrangler.fork.toml'
+      - 'Tools/bugreport-worker/package.json'
+      - '.github/workflows/fork-bugreport-deploy.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-bugreport-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'renatorgr/AgOpenWeb'
+    runs-on: ubuntu-26.04
+    defaults:
+      run:
+        # bash, not the default sh: -o pipefail, so a wrangler that fails behind a pipe fails the step.
+        shell: bash
+        working-directory: Tools/bugreport-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      APP_ID: ${{ secrets.FORK_REPORTS_APP_ID }}
+      APP_KEY: ${{ secrets.FORK_REPORTS_APP_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the secrets are set
+        id: ready
+        run: |
+          missing=""
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || missing="$missing CLOUDFLARE_API_TOKEN"
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || missing="$missing CLOUDFLARE_ACCOUNT_ID"
+          [ -n "$APP_ID" ] || missing="$missing FORK_REPORTS_APP_ID"
+          [ -n "$APP_KEY" ] || missing="$missing FORK_REPORTS_APP_KEY"
+          if [ -n "$missing" ]; then
+            echo "::notice::Not set up yet, nothing deployed. Missing secrets:$missing"
+            echo "go=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "go=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Test the service
+        if: steps.ready.outputs.go == 'true'
+        run: node --test test/*.test.js
+
+      - name: Install wrangler
+        if: steps.ready.outputs.go == 'true'
+        run: npm install --no-audit --no-fund
+
+      # The fork is public, so is this log: wrangler names the token's owner by email (and an
+      # account is named after it), so every wrangler line goes through this filter.
+      - name: What the token reaches
+        if: steps.ready.outputs.go == 'true'
+        run: |
+          npx wrangler whoami 2>&1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g'
+
+      - name: Deploy
+        id: deploy
+        if: steps.ready.outputs.go == 'true'
+        run: |
+          npx wrangler deploy -c wrangler.fork.toml 2>&1 \
+            | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g' | tee "$RUNNER_TEMP/deploy.log"
+          url=$(grep -o 'https://[A-Za-z0-9.-]*\.workers\.dev' "$RUNNER_TEMP/deploy.log" | head -1)
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      # Through a file, never on the command line; GitHub hides the values in the log.
+      - name: Give the service the GitHub App
+        if: steps.ready.outputs.go == 'true'
+        run: |
+          umask 077
+          jq -n --arg id "$APP_ID" --arg key "$APP_KEY" '{GITHUB_APP_ID: $id, GITHUB_APP_KEY: $key}' > "$RUNNER_TEMP/secrets.json"
+          trap 'rm -f "$RUNNER_TEMP/secrets.json"' EXIT
+          npx wrangler secret bulk "$RUNNER_TEMP/secrets.json" -c wrangler.fork.toml 2>&1 \
+            | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g'
+
+      - name: Check it answers
+        if: steps.ready.outputs.go == 'true'
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          echo "::notice title=Service::The app sends to $URL/v1/reports"
+          echo "The app sends to: $URL/v1/reports" | tee -a "$GITHUB_STEP_SUMMARY"
+          sleep 5
+          curl -fsS --retry 3 --retry-delay 5 "$URL/v1/health" | tee -a "$GITHUB_STEP_SUMMARY"
+

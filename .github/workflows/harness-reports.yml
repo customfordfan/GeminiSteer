@@ -1,0 +1,38 @@
+name: Harness reports to the log
+
+# Prints the reports of harness-part.yml's runs into this run's log, packed (tar, gzip, base64), for a session that can
+# read logs but not download artifacts. Reads only. A push of .github/harness-reports.json starts it:
+#   { "runs": [<run id>, ...], "pattern": "*-scenarios-report*", "files": "*.md" }
+
+on:
+  push:
+    branches: [claude/project-thread-8jnvsk]
+    paths: [.github/harness-reports.json]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  reports:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pack the reports into the log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=.github/harness-reports.json
+          pattern=$(jq -r '.pattern // "*-scenarios-report*"' "$f")
+          files=$(jq -r '.files // "*.md"' "$f")
+          for r in $(jq -r '.runs[]' "$f"); do
+            [[ "$r" =~ ^[0-9]+$ ]] || { echo "::error::not a run id"; exit 1; }
+            gh run download "$r" -R "$GITHUB_REPOSITORY" -p "$pattern" -D "$RUNNER_TEMP/a/$r"
+          done
+          cd "$RUNNER_TEMP/a"
+          find . -type f | sort | head -500
+          find . -type f -name "$files" -print0 | sort -z | tar --null -czf ../r.tgz -T -
+          ls -l ../r.tgz
+          echo "=====BEGIN"
+          base64 -w 2000 ../r.tgz
+          echo "=====END"

@@ -80,7 +80,8 @@ public class DataQualityTests
         Run(60);
 
         Assert.That(_told, Is.Empty);
-        Assert.That(_vm.DataQuality.Select(q => q.Finding), Is.EqualTo(new[] { DataFinding.Even, DataFinding.InOrder, DataFinding.AtRate, DataFinding.Whole, DataFinding.Even }));
+        Assert.That(_vm.DataQuality.Take(5).Select(q => q.Finding), Is.EqualTo(new[] { DataFinding.Even, DataFinding.InOrder, DataFinding.AtRate, DataFinding.Whole, DataFinding.Even }));
+        Assert.That(_vm.DataQuality.Skip(5).Select(q => q.Finding), Is.All.EqualTo(DataFinding.NoData), "no implement board heard: nothing to judge");
     }
 
     [Test]

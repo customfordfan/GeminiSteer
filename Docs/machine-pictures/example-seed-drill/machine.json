@@ -1,0 +1,12 @@
+{
+  "format": "agopenweb-machine-picture",
+  "version": 1,
+  "name": "Example trailed seed drill 3 m",
+  "author": "AgOpenWeb fork example",
+  "licence": "CC BY 4.0",
+  "kind": "trailed",
+  "pixelsPerMetre": 150,
+  "hitch": [310, 22],
+  "workLine": 517,
+  "workWidth": 3
+}

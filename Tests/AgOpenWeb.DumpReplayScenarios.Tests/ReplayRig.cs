@@ -282,6 +282,8 @@ public sealed class ReplayRig : IAsyncDisposable
         services.AddSingleton<YouTurnGuidanceService>();
         services.AddSingleton<YouTurnPathingService>();
         services.AddSingleton<YouTurnStateMachine>();
+        // As BackendServices: the search planner makes the U-turns unless the old method is turned on.
+        if (AgOpenWeb.Models.FeatureSwitches.UTurnPlanner) services.AddSingleton<AgOpenWeb.Services.YouTurn.TurnPlannerService>();
         services.AddSingleton<IToolPositionService, ToolPositionService>();
         services.AddSingleton<IWorkedAreaService, WorkedAreaService>();
         services.AddSingleton<ICoverageMapService, CoverageMapService>();
@@ -293,7 +295,6 @@ public sealed class ReplayRig : IAsyncDisposable
         services.AddSingleton<INtripProfileService, NtripProfileService>();
         services.AddSingleton<IConfigurationService, ConfigurationService>();
         services.AddSingleton<AgOpenWeb.Services.SettingRefusalReporter>(); // what the store refuses (#1098)
-        services.AddSingleton<IElevationLogService, ElevationLogService>();
         services.AddSingleton<AgOpenWeb.Models.Pipeline.IPipelineIntents, PipelineIntents>();
         services.AddSingleton<IGpsHeadingFusionService, GpsHeadingFusionService>();
         services.AddSingleton<IPositionEstimator, PositionEstimator>();
@@ -304,6 +305,8 @@ public sealed class ReplayRig : IAsyncDisposable
         services.AddSingleton<ISteerMachineLoopService>(sp => sp.GetRequiredService<ManualSteerMachineLoop>());
         services.AddSingleton<AgOpenWeb.Services.Pipeline.ControlTick>();
         services.AddSingleton<AgOpenWeb.ViewModels.RenderPose>();
+        services.AddSingleton(sp => AgOpenWeb.RemoteWiring.BackendServices.FieldProgress(sp)); // the ground left to paint, the job's pace (fork only)
+        services.AddSingleton<AgOpenWeb.Services.Implement.ImplementGpsService>(); // the implement's GPS (fork only): its port opens only with its setting on
         services.AddSingleton<IGpsPipelineService, GpsPipelineService>();
         services.AddSingleton<IMapService, NullMapService>();
     }
@@ -475,6 +478,7 @@ public sealed class ReplayRig : IAsyncDisposable
     private sealed class NoNetworkInterfaces : ILocalNetworkInfoProvider
     {
         public IReadOnlyList<LocalNetworkAddress> GetIPv4Addresses() => Array.Empty<LocalNetworkAddress>();
+        public bool LoopbackOnly => true; // a real module on the LAN is not heard either
     }
 
     /// <summary>Imagery capture needs the internet; the harness has none (the host then

@@ -40,6 +40,11 @@ internal sealed class HeadlandStep
     private readonly HeadlandDetectionService _headlandDetector = new();
     private readonly PolygonIndexCache _headlandIndex = new(); // the hydraulic lift's test
 
+    /// <summary>The point is inside the headland line, in the crop: the lift's index, also read by
+    /// the end-of-pass stop at a hard boundary (fork only).</summary>
+    public bool IsInCrop(List<Vec3> headlandLine, double easting, double northing)
+        => _headlandIndex.Contains(headlandLine, easting, northing);
+
     private double? _lastHeadlandDistance;
     private bool _lastHeadlandWarning;
 

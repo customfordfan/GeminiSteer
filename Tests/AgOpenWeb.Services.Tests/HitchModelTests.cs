@@ -239,6 +239,70 @@ public class HitchModelTests
         Assert.That(File.ReadAllText(path), Is.EqualTo(newer));
     }
 
+    // fork: the save says whether it left the vehicle's file as it was, so a caller that tells the operator "saved"
+    // can tell the truth (Sourcery on fork #674, the tractor's roll zero card)
+    [Test]
+    public void SaveProfiles_says_when_it_left_a_newer_builds_vehicle_profile_as_it_was()
+    {
+        var path = Path.Combine(_vehiclesDir, "Tractor.json");
+        const string newer = "{ \"formatVersion\": 4, \"vehicle\": { \"wheelbase\": 2.7, \"somethingNew\": 1 } }";
+        File.WriteAllText(path, newer);
+        ConfigurationStore.Instance.MarkChanged();
+        var outcome = new ProfilesSaveOutcome();
+        _configService.SaveProfiles("Tractor", "Rig", outcome);
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcome.VehicleProfileNotSaved, Is.True);
+            Assert.That(outcome.ProfilesWritten, Is.True, "the tool profile and the AutoSteer settings still saved");
+            Assert.That(File.ReadAllText(path), Is.EqualTo(newer));
+            // what was changed is still not saved (Sourcery on fork #674: the flag was cleared)
+            Assert.That(ConfigurationStore.Instance.HasUnsavedChanges, Is.True);
+        });
+
+        var other = new ProfilesSaveOutcome();
+        _configService.SaveProfiles("Other", "Rig", other);
+        Assert.Multiple(() =>
+        {
+            Assert.That(other.VehicleProfileNotSaved, Is.False);
+            Assert.That(outcome.VehicleProfileNotSaved, Is.True, "each save its own answer (Sourcery on fork #674)");
+            Assert.That(File.Exists(Path.Combine(_vehiclesDir, "Other.json")), Is.True);
+            Assert.That(ConfigurationStore.Instance.HasUnsavedChanges, Is.False);
+        });
+    }
+
+    // fork: an exception from a subscriber of the save's notice comes after every file was written, and the save says so
+    // (Sourcery on fork #674: the roll zero card told it as the tool profile or the AutoSteer settings not saved)
+    [Test]
+    public void SaveProfiles_says_it_got_through_its_saves_when_a_subscriber_of_its_notice_throws()
+    {
+        EventHandler<string> throws = (_, _) => throw new InvalidOperationException("a listener failed");
+        _configService.ProfileSaved += throws;
+        try
+        {
+            var outcome = new ProfilesSaveOutcome();
+            Assert.Throws<InvalidOperationException>(() => _configService.SaveProfiles("Tractor", "Rig", outcome));
+            Assert.Multiple(() =>
+            {
+                Assert.That(outcome.ProfilesWritten, Is.True);
+                Assert.That(outcome.VehicleProfileNotSaved, Is.False);
+                Assert.That(File.Exists(Path.Combine(_vehiclesDir, "Tractor.json")), Is.True);
+                Assert.That(File.Exists(Path.Combine(_toolsDir, "Rig.json")), Is.True);
+            });
+        }
+        finally { _configService.ProfileSaved -= throws; }
+
+        // a save that throws before its saves are done is not one that got through them
+        var blocked = Path.Combine(_toolsDir, "Blocked.json");
+        Directory.CreateDirectory(blocked);   // a folder where the tool profile's file goes: its save throws
+        var blockedOutcome = new ProfilesSaveOutcome();
+        Assert.Catch(() => _configService.SaveProfiles("Tractor", "Blocked", blockedOutcome));
+        Assert.Multiple(() =>
+        {
+            Assert.That(blockedOutcome.ProfilesWritten, Is.False);
+            Assert.That(blockedOutcome.VehicleProfileNotSaved, Is.False, "the vehicle profile was written first");
+        });
+    }
+
     // AgOpenGPS: one hitch length, the fixed tool's working point at it (CTool). The vehicle's hitches
     // take it and the tool's distance is 0: the tool where AgOpenGPS has it.
     [TestCase(false, -2.0)]

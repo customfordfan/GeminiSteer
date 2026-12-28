@@ -29,9 +29,25 @@ public static class VehicleToolLimits
     /// </summary>
     public static string? Check(string key, string value, ConfigurationStore store)
     {
+        // A tyre size is a text: refused when it is not one, so the setting keeps what it had (fork only).
+        if (key is "vehicle.frontTyre" or "vehicle.rearTyre")
+            return TyreSize.Normalise(value) is null
+                ? $"Not a tyre size: {value.Trim()}. Type it as it is written on the tyre, for example 540/65R38"
+                : null;
         if (key == "tool.type")
             return ToolTypes.Contains(value.ToLowerInvariant()) ? null
                 : "Implement type must be front, rear, trailing or TBT";
+        // Each side's Minimum To Move (fork only) sets Min PWM and the extra of one side together: it must stay
+        // within what the other side leaves it (AutoSteerConfig.SideMinPwmRange), as the Gain tab's slider does.
+        if (key is "autosteer.minPwmRight" or "autosteer.minPwmLeft")
+        {
+            if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double side)) return null;
+            bool right = key == "autosteer.minPwmRight";
+            var (lo, hi) = AutoSteerConfig.SideMinPwmRange(right ? store.AutoSteer.MinPwmLeft : store.AutoSteer.MinPwmRight);
+            side = Math.Round(side, MidpointRounding.AwayFromZero);
+            return side >= lo && side <= hi ? null
+                : $"Minimum To Move {(right ? "Right" : "Left")} must be {lo} to {hi} (not {side.ToString(CultureInfo.InvariantCulture)})";
+        }
         if (SettingRules.ByKey(key) is not { } r) return null;
 
         string number = value;
@@ -52,6 +68,10 @@ public static class VehicleToolLimits
         if (r.Whole && !WholeOnly.Contains(key)) v = Math.Round(v, MidpointRounding.AwayFromZero);
         if (SettingRules.Why(r, v, metric, SettingRules.RoundingSlack(r.Unit, metric)) is { } why)
             return why;
+
+        // Under 10° is no trailed implement's, and not "no limit" either: a slip (fork only).
+        if (key == "tool.trailingMaxAngle" && v > 0 && v < ToolConfig.MinTrailingMaxAngle)
+            return $"{r.Name} must be 0 (no limit) or {Show(ToolConfig.MinTrailingMaxAngle, r.Unit, metric)} to {Show(r.Max, r.Unit, metric)}°";
 
         // The passes are the implement width less the overlap apart: they must stay apart.
         if (key == "tool.overlap" && v >= store.ActualToolWidth - 0.01)

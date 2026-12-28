@@ -366,7 +366,7 @@ public class Phase9aLeadInIntegrationTests
         {
             turnArcPts.Add(new Vec3(turnStartE, turnStartN - 10.0 + s, 0.0));
         }
-        var sArc = SagittaTurnGeometry.BuildFenceSafeSTurn(
+        var sArc = SagittaTurnGeometry.BuildKeyhole(
             new Vec3(turnStartE, turnStartN, 0.0),
             theta: 0.0,
             isTurningRight: true,

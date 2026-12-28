@@ -58,6 +58,16 @@ public static class AgOpenGpsSettings
         // Vehicle config
         store.Vehicle.Name = profileName;
         store.Vehicle.Type = (VehicleType)GetInt(settings, "setVehicle_vehicleType", 0);
+        // AgOpenGPS has no dual wheels, tyre sizes or cab roof, and its body colour is not read (fork only): the
+        // picture as drawn, single wheels and the picture's tyres and roof, not the ones of the vehicle open before.
+        store.Vehicle.Color = VehicleConfig.DefaultColor;
+        store.Vehicle.DualWheels = 0;
+        store.Vehicle.FrontTyre = "";
+        store.Vehicle.RearTyre = "";
+        store.Vehicle.CabWidth = 0;
+        store.Vehicle.CabLength = 0;
+        store.Vehicle.CabBack = 0;
+        store.Vehicle.ImportedPicture = ""; // the app's own picture (fork only)
         store.Vehicle.AntennaHeight = GetDouble(settings, "setVehicle_antennaHeight", 3.0);
         store.Vehicle.AntennaPivot = GetDouble(settings, "setVehicle_antennaPivot", 0.0);
         // AgOpenGPS measures the antenna offset to the left (ConfigVehicle: "Left" is checked when
@@ -89,10 +99,25 @@ public static class AgOpenGpsSettings
         store.Guidance.UTurnDistanceFromBoundary = GetDouble(settings, "set_youTurnDistanceFromBoundary", 2.0);
         store.Guidance.UTurnStyle = GetInt(settings, "set_uTurnStyle", (int)Models.YouTurn.YouTurnType.SagittaStyle);
         store.Guidance.UTurnSmoothing = GetRounded(settings, "setAS_uTurnSmoothing", 14); // a double in AgOpenGPS
+        // AgOpenGPS plans every U-turn for the tractor (fork only): not the choice of the implement open before.
+        store.Guidance.UTurnForFrontTool = false;
+        store.Guidance.SetUTurnForTrailedTool(false, false);
+        store.Guidance.UTurnTeardrop = false; // AgOpenGPS has no teardrop (fork only)
+        store.Guidance.UTurnNearCrop = false; // AgOpenGPS turns at the turn line (fork only)
+        // AgOpenGPS has no way through the headland at a dead end: the setting's own default, not the
+        // choice of the implement open before (fork only; Sourcery on fork #412).
+        store.Guidance.DeadEndWay = GuidanceConfig.DefaultDeadEndWay;
+        // AgOpenGPS has no low obstacles: an implement read in keeps out of them (fork only).
+        store.Tool.PassesOverLowObstacles = false;
+        store.Tool.TrailingMaxAngle = 0; // AgOpenGPS springs a jackknifed implement back instead (fork only)
+        store.Tool.SteerTrimInWork = 0; // AgOpenGPS has one WAS zero for every implement (fork only)
+        store.Tool.ImportedPicture = ""; // the app's own picture (fork only)
+        store.Tool.RowsPerSection = 1; // AgOpenGPS has no rows: one in each section
 
         // Tool config
         store.Tool.Width = GetDouble(settings, "setVehicle_toolWidth", 6.0);
         store.Tool.Overlap = GetDouble(settings, "setVehicle_toolOverlap", 0.0);
+        // Held to the settings page's range; a value that is no number is 0 (fork only).
         store.Tool.Offset = GetDouble(settings, "setVehicle_toolOffset", 0.0);
         // AgOpenGPS's one setVehicle_hitchLength, kept per implement: a trailed implement's is the
         // tractor's drawbar pin, a fixed implement's is its working point from the rear axle (CTool:
@@ -191,6 +216,9 @@ public static class AgOpenGpsSettings
         store.Guidance.TramPasses = GetInt(settings, "setTram_passes", new GuidanceConfig().TramPasses);
         // AgOpenGPS ConfigModule's "Override" of the tram control side (CTram: isOuter = !isOuter).
         store.Tram.IsOuterInverted = GetBool(settings, "setTool_isTramOuterInverted", new TramConfig().IsOuterInverted);
+        // AgOpenGPS highlights no tram passes (fork only).
+        store.Tram.HighlightPasses = false;
+        store.Tram.HighlightFirstPass = new TramConfig().HighlightFirstPass;
 
         ApplyMachine(settings, store.Machine);
         ApplyAutoSteer(settings, store.AutoSteer);

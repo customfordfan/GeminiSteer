@@ -10,7 +10,9 @@ using System.Threading;
 using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
+using AgOpenWeb.Models.Timing;
 using AgOpenWeb.Services.Interfaces;
+using Microsoft.Extensions.Logging;
 
 // Aliases to disambiguate from colliding namespaces.
 using TrackModel = AgOpenWeb.Models.Track.Track;
@@ -27,6 +29,9 @@ public class AutoSteerService : IAutoSteerService
 {
     // Core state - single instance, updated in place
     private VehicleState _state;
+    // The receiver's time of day (1/100 s) on the position sentence of the fix being published;
+    // -1 = none (GpsData.FixTimeCentiseconds). Set for every fix. Under _gpsIngestLock.
+    private int _fixTimeCentiseconds = -1;
 
     // Dependencies
     private readonly ITrackGuidanceService _guidanceService;
@@ -125,6 +130,22 @@ public class AutoSteerService : IAutoSteerService
     /// <summary>Test seam: the clock the silence above is measured on.</summary>
     internal Func<long> TickClock { get; set; } = () => Environment.TickCount64;
 
+    /// <summary>Test seam (fork): the clock a roll's age is measured on, the IMU's and the last fix's, and the IMU
+    /// heading's (<see cref="ImuRollStaleMs"/>), so a test moves it on instead of sleeping (Sourcery on fork #674).</summary>
+    internal Func<long> RollClock { get; set; } = () => Environment.TickCount64;
+
+    /// <summary>Test seam (fork): called as each snapshot has its number, in the step that numbers it and reads the
+    /// state (<see cref="NotifyStateUpdated"/>), so a test can hold one there while another thread makes its own.</summary>
+    internal Action? SnapshotNumbered { get; set; }
+
+    /// <summary>Test seam (fork): called as a thread comes to make a snapshot, just before the step that numbers it and
+    /// reads the state, so a test knows that thread has got there before it says it waits (Sourcery's twentieth review).</summary>
+    internal Action? SnapshotWanted { get; set; }
+
+    /// <summary>Test seam (fork): called on the receive thread with a sentence parsed into the state and its fix not yet
+    /// published, so a test can make a snapshot then (Sourcery's nineteenth review).</summary>
+    internal Action? FixParsed { get; set; }
+
     /// <summary>
     /// Test seam: lets tests shorten the debounce so they don't have
     /// to sleep the wall clock to observe coalescing behaviour.
@@ -155,12 +176,14 @@ public class AutoSteerService : IAutoSteerService
         ITrackGuidanceService guidanceService,
         IUdpCommunicationService udpService,
         IGpsService gpsService,
-        ConfigurationStore configStore)
+        ConfigurationStore configStore,
+        ILogger<AutoSteerService>? logger = null)
     {
         _guidanceService = guidanceService;
         _udpService = udpService;
         _gpsService = gpsService;
         _configStore = configStore;
+        _logger = logger;
         GpsSentences = new AgOpenWeb.Services.Gps.GpsSentenceMonitor(() => _configStore.Connections.GpsUpdateRate);
 
         // Initialize state
@@ -346,44 +369,121 @@ public class AutoSteerService : IAutoSteerService
     private SensorModuleData _lastSensorData;
     private double _sensorPercent;
 
+    // The last PGN 253 and when it came are written together on the receive threads (a listener each)
+    // and read together (LastSteerReading): read one after the other, a PGN 253 coming between the two
+    // paired one reading's PWM with the next one's time (Sourcery on fork #652). The data is a struct of
+    // several fields, so it is read under the lock too. Two receive threads can also hand over their
+    // PGN 253 in the other order than they came off the sockets: one that came before the one kept is
+    // dropped whole (_lastSteerDataTicks, when it came off its socket: not kept, not written into the
+    // vehicle state, not judged by the runaway detector), and the time kept is when it came, not when it
+    // was handled, so an older reading never looks newer (Sourcery on fork #652).
+    private readonly object _steerDataLock = new();
+    private long _lastSteerDataTicks = long.MinValue;
+
     /// <summary>Latest steer data from module (PGN 253).</summary>
-    public SteerModuleData LastSteerData => _lastSteerData;
+    public SteerModuleData LastSteerData { get { lock (_steerDataLock) return _lastSteerData; } }
 
     private DateTime _lastSteerDataUtc = DateTime.MinValue;
     /// <inheritdoc/>
-    public DateTime LastSteerDataUtc => _lastSteerDataUtc;
+    public DateTime LastSteerDataUtc { get { lock (_steerDataLock) return _lastSteerDataUtc; } }
 
-    // Roll from the steer module's IMU (PGN 253) or an external IMU (PGN 211), calibrated
-    // (invert, zero), for fixes whose GPS sentence carries no roll: AgOpenGPS ahrs.imuRoll
-    // (#353). Written on the UDP receive thread, read where a fix is published.
+    /// <inheritdoc/>
+    public (SteerModuleData Data, DateTime Utc, long ReceivedTicks) LastSteerReading
+    {
+        get { lock (_steerDataLock) return (_lastSteerData, _lastSteerDataUtc, _lastSteerDataTicks); }
+    }
+
+    /// <summary>What the last PGN 253 kept wrote into the vehicle state, read under its lock (the tests).</summary>
+    internal (double ActualSteerAngle, bool SteerSwitchActive, bool WorkSwitchActive) StateFromModule
+    {
+        get { lock (_steerDataLock) return (_state.ActualSteerAngle, _state.SteerSwitchActive, _state.WorkSwitchActive); }
+    }
+
+    // Roll from the steer module's IMU (PGN 253) or an external IMU (PGN 211), for fixes whose
+    // GPS sentence carries no roll: AgOpenGPS ahrs.imuRoll (#353). Written on the UDP receive
+    // thread, read where a fix is published and by a snapshot, the roll and its time under
+    // _rollGate (fork). Kept as sent and calibrated (invert, zero) as each
+    // fix is published, with the settings in use then (fork, Sourcery on fork #656): calibrated
+    // as it came, a fix within a second of Invert roll or Roll zero changed carried the roll of
+    // the settings before, and the roll zero by turning round took it back with the new ones.
     private double _imuRoll;
     private const long NoImuRoll = long.MinValue / 2; // "never", without overflow below (roll and heading)
     private long _imuRollAtMs = NoImuRoll;
     /// <summary>IMU roll or heading older than this is dropped (the module stopped sending it).</summary>
     internal const long ImuRollStaleMs = 1000;
 
-    /// <summary>The roll a fix carries: the sentence's own, else a fresh IMU roll, else 0.</summary>
-    private double FixRoll(out bool rollValid)
+    // The roll the last fix was published with and when (fork): the state kept its sentence's roll until the next fix, so a
+    // snapshot made with the GPS silent (a PGN 253 switch change) read it as the tractor's now; older than ImuRollStaleMs it
+    // is none (Sourcery on fork #674). Put down by the receive thread as it publishes a fix, from its own parse, and read by
+    // a snapshot from any thread, under _rollGate with the IMU's roll and its time: a snapshot read the roll from the state
+    // the parser was writing, and could take one sentence's roll with the last one's roll as sent or another fix's time
+    // (Sourcery's nineteenth review). Each fix's sentence sets or clears its own roll (PANDA, PAOGI, KSXT, an epoch of GGA,
+    // INSPVAX: NmeaParserServiceFast, NmeaEpochAssembler), so the time is that of the fix that carried it, and a fix that
+    // carried none leaves none. _rollGate is a leaf: nothing else is taken under it.
+    private readonly object _rollGate = new();
+    private bool _fixRollValid;
+    private double _fixRoll;
+    private double _fixRollSent = double.NaN;
+    private long _fixPublishedAtMs = NoImuRoll;
+
+    /// <summary>The roll a fix carries at <paramref name="nowMs"/>: the sentence's own (its fix published within
+    /// <see cref="ImuRollStaleMs"/>), else a fresh IMU roll, else 0 (<paramref name="read"/> false: none was read);
+    /// <paramref name="sent"/> is that roll as it was sent, before Invert roll and Roll zero (NaN when none was read;
+    /// fork, <see cref="GpsData.RollSent"/>), and <paramref name="sentAgeMs"/> how old it is (0 for the sentence's own as
+    /// its fix is published; fork, <see cref="GpsData.RollSentAgeMs"/>).</summary>
+    private double FixRoll(long nowMs, out bool read, out double sent, out long sentAgeMs)
     {
-        if (_state.RollValid)
+        double roll;
+        long age;
+        lock (_rollGate)
         {
-            rollValid = true;
-            return _state.Roll;
+            age = nowMs - _fixPublishedAtMs;
+            if (_fixRollValid && age <= ImuRollStaleMs)
+            {
+                read = true;
+                sentAgeMs = Math.Max(0, age);
+                sent = _fixRollSent;
+                return _fixRoll;
+            }
+            age = nowMs - _imuRollAtMs;
+            roll = _imuRoll;
         }
-        if (Environment.TickCount64 - Volatile.Read(ref _imuRollAtMs) <= ImuRollStaleMs)
+        read = age <= ImuRollStaleMs;
+        sent = double.NaN;
+        sentAgeMs = 0;
+        if (!read) return 0;
+        sentAgeMs = Math.Max(0, age);
+        sent = roll;
+        NmeaParserServiceFast.ApplyAhrsRollCalibration(ref roll, _configStore);
+        return roll;
+    }
+
+    // The roll the fix being published carries, from the parse this thread has just made (receive thread, under
+    // _gpsIngestLock), put down whole with its time (fork, Sourcery's nineteenth review).
+    private void PutFixRoll(long publishedMs)
+    {
+        lock (_rollGate)
         {
-            rollValid = true;
-            return Volatile.Read(ref _imuRoll);
+            _fixRollValid = _state.RollValid;
+            _fixRoll = _state.RollValid ? _state.Roll : 0;
+            _fixRollSent = _state.RollValid ? _state.RollSent : double.NaN;
+            _fixPublishedAtMs = publishedMs;
         }
-        rollValid = false;
-        return 0;
     }
 
     private void SetImuRoll(double rawRoll)
     {
-        NmeaParserServiceFast.ApplyAhrsRollCalibration(ref rawRoll, _configStore);
-        Volatile.Write(ref _imuRoll, rawRoll);
-        Volatile.Write(ref _imuRollAtMs, Environment.TickCount64);
+        long at = RollClock();
+        lock (_rollGate)
+        {
+            _imuRoll = rawRoll;
+            _imuRollAtMs = at;
+        }
+    }
+
+    private void ForgetImuRoll()
+    {
+        lock (_rollGate) _imuRollAtMs = NoImuRoll;
     }
 
     // Heading from the same IMUs, for fixes whose sentence has no IMU heading: the heading
@@ -395,13 +495,13 @@ public class AutoSteerService : IAutoSteerService
     private bool TryFreshImuHeading(out double headingDegrees)
     {
         headingDegrees = Volatile.Read(ref _imuHeading);
-        return Environment.TickCount64 - Volatile.Read(ref _imuHeadingAtMs) <= ImuRollStaleMs;
+        return RollClock() - Volatile.Read(ref _imuHeadingAtMs) <= ImuRollStaleMs;
     }
 
     private void SetImuHeading(double headingDegrees)
     {
         Volatile.Write(ref _imuHeading, headingDegrees);
-        Volatile.Write(ref _imuHeadingAtMs, Environment.TickCount64);
+        Volatile.Write(ref _imuHeadingAtMs, RollClock());
     }
 
     /// <summary>Latest sensor data from module (PGN 250).</summary>
@@ -422,10 +522,14 @@ public class AutoSteerService : IAutoSteerService
         switch (e.PGN)
         {
             case PgnNumbers.AUTOSTEER_DATA: // 253 - Steer Data from module
+                // A reading older than the one kept (handed over late by another receive thread) is not the module
+                // heard now: it neither sends the settings nor puts off sending them after a silence (Sourcery on
+                // fork #652).
+                if (!ProcessSteerData(e.Data, e.ReceivedTicks != 0 ? e.ReceivedTicks : System.Diagnostics.Stopwatch.GetTimestamp()))
+                    break;
                 long now = TickClock();
                 if (now - Interlocked.Exchange(ref _lastSteerDataMs, now) > SteerModuleSilenceMs)
                     EmitSteerConfigPgns(); // the module is new or back: everything, as at start
-                ProcessSteerData(e.Data);
                 break;
 
             case PgnNumbers.HELLO_FROM_MACHINE: // 123 - the machine module answers a hello
@@ -449,7 +553,7 @@ public class AutoSteerService : IAutoSteerService
             case PgnNumbers.IMU_DISCONNECT: // 212 - external IMU gone
                 if (e.Data.Length > 5 && e.Data[5] == 1)
                 {
-                    Volatile.Write(ref _imuRollAtMs, NoImuRoll);
+                    ForgetImuRoll();
                     Volatile.Write(ref _imuHeadingAtMs, NoImuRoll);
                 }
                 break;
@@ -491,10 +595,13 @@ public class AutoSteerService : IAutoSteerService
     /// Process PGN 253 - Steer Data from module.
     /// Contains actual steer angle, switch states, PWM feedback.
     /// </summary>
-    private void ProcessSteerData(byte[] data)
+    /// <param name="receivedTicks">When it came off its socket (<see cref="System.Diagnostics.Stopwatch.GetTimestamp"/>).</param>
+    /// <returns>False only for a reading that came off its socket before the one kept (dropped whole); a PGN 253 that
+    /// does not read is still the module heard.</returns>
+    private bool ProcessSteerData(byte[] data, long receivedTicks)
     {
         if (!PgnBuilder.TryParseSteerData(data, out var steerData))
-            return;
+            return true;
 
         // Track whether anything UI-relevant changed so we only burn a
         // snapshot allocation + handler dispatch when there's news.
@@ -502,36 +609,88 @@ public class AutoSteerService : IAutoSteerService
         // motivating case: without firing StateUpdated here, the gate
         // would only re-evaluate on the next GPS packet, leaving the
         // operator waiting for several ticks after flipping the switch.
-        bool switchChanged =
-            _lastSteerData.SteerSwitchActive != steerData.SteerSwitchActive ||
-            _lastSteerData.WorkSwitchActive != steerData.WorkSwitchActive ||
-            _lastSteerData.RemoteButtonPressed != steerData.RemoteButtonPressed;
+        bool switchChanged;
+        lock (_steerDataLock)
+        {
+            // A reading that came off its socket before the one kept is dropped whole, before it
+            // does anything: the other receive thread handed over a later one first, and the wheel
+            // angle, the switches and the IMU go by the later one (Sourcery on fork #652).
+            if (receivedTicks < _lastSteerDataTicks)
+                return false;
+            switchChanged =
+                _lastSteerData.SteerSwitchActive != steerData.SteerSwitchActive ||
+                _lastSteerData.WorkSwitchActive != steerData.WorkSwitchActive ||
+                _lastSteerData.RemoteButtonPressed != steerData.RemoteButtonPressed;
+            _lastSteerData = steerData;
+            _lastSteerDataUtc = DateTime.UtcNow - System.Diagnostics.Stopwatch.GetElapsedTime(receivedTicks);
+            _lastSteerDataTicks = receivedTicks;
 
-        _lastSteerData = steerData;
-        _lastSteerDataUtc = DateTime.UtcNow;
+            // Update vehicle state with actual angle from WAS. In the same step as the reading
+            // kept, so a reading that passed the test above is never written over a later one.
+            _state.ActualSteerAngle = steerData.ActualSteerAngle;
+            _state.SteerSwitchActive = steerData.SteerSwitchActive;
+            _state.WorkSwitchActive = steerData.WorkSwitchActive;
+            if (steerData.HasImuRoll) SetImuRoll(steerData.ImuRoll);
+            if (steerData.HasImuHeading) SetImuHeading(steerData.ImuHeading);
 
-        // Update vehicle state with actual angle from WAS
-        _state.ActualSteerAngle = steerData.ActualSteerAngle;
-        _state.SteerSwitchActive = steerData.SteerSwitchActive;
-        _state.WorkSwitchActive = steerData.WorkSwitchActive;
-        if (steerData.HasImuRoll) SetImuRoll(steerData.ImuRoll);
-        if (steerData.HasImuHeading) SetImuHeading(steerData.ImuHeading);
-
-        // Speed and cross-track error are this service's own receive-thread state (set by
-        // ProcessSimulatedPosition and the guidance step), so the gate reads no UI mirror.
-        _smartWas?.AddSample(steerData.ActualSteerAngle, _state.Speed, _state.CrossTrackError);
+            // Speed and cross-track error are this service's own receive-thread state (set by
+            // ProcessSimulatedPosition and the guidance step), so the gate reads no UI mirror.
+            // Under the same lock, so Smart WAS gets the readings in the order they came off their
+            // sockets: its window of the last samples drops the oldest, and a reading handed over
+            // late would have stayed in it in the place of a newer one (Sourcery on fork #652). It
+            // adds to a list and tells its view model, which only posts to the host loop.
+            _smartWas?.AddSample(steerData.ActualSteerAngle, _state.Speed, _state.CrossTrackError);
+        }
 
         // A runaway (the wheels turning away from the set point while the motor drives: motor
         // or WAS the wrong way round) takes AutoSteer off at once and says why. Judged only
         // while the module steers for AutoSteer: engaged, not paused, and its motor driving
         // (PWM above 0; the firmware drives 0 whenever it is not steering).
-        if (_isEngaged && !_state.IsSteerPaused && steerData.PwmDisplay > 0)
+        // The time the wheels followed the set point says the motor and the WAS are the right
+        // way round only for the directions they had then, and only for that vehicle.
+        // PGN 253 can come in on two receive threads at once (a listener each), so they take
+        // turns at the detector. A runaway found takes AutoSteer off there and then, under the
+        // lock: the other thread's next reading finds AutoSteer off and judges nothing, so one
+        // runaway is one kickout, and nothing comes between the finding and the stop (Sourcery
+        // on fork #526). Telling it (the log, the event) runs after, outside the lock.
+        RunawayFound? found = null;
+        lock (_runawayLock)
         {
-            if (_runaway.Add(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency,
-                    steerData.ActualSteerAngle, _state.SteerAngle))
-                RunawayKickout();
+            var steerSetup = _configStore.AutoSteer;
+            string vehicle = _configStore.ActiveVehicleProfileName;
+            if (steerSetup.InvertMotor != _runawayInvertMotor || steerSetup.InvertWas != _runawayInvertWas
+                || !string.Equals(vehicle, _runawayVehicle, StringComparison.Ordinal))
+            {
+                _runaway.ForgetSteering();
+                _runawayInvertMotor = steerSetup.InvertMotor;
+                _runawayInvertWas = steerSetup.InvertWas;
+                _runawayVehicle = vehicle;
+            }
+            // The readings in the order they came off their sockets: one the other receive thread
+            // got here after a later one with is not judged (the detector's times and gaps go one
+            // way; Sourcery on fork #652).
+            if (receivedTicks >= _runawayTicks)
+            {
+                _runawayTicks = receivedTicks;
+                bool steering = _isEngaged && !_state.IsSteerPaused;
+                if (steering && steerData.PwmDisplay > 0)
+                {
+                    if (_runaway.Add(RunawayClockS(),
+                            steerData.ActualSteerAngle, _state.SteerAngle, steerData.PwmDisplay))
+                    {
+                        found = new RunawayFound(_runaway.LastActualDeg, _runaway.LastSetPointDeg,
+                            _runaway.LastTrace, _runaway.HadSteeredWell,
+                            _runaway.HadSteeredWellSeconds, _runaway.HadGapsClosed);
+                        Disengage();
+                    }
+                }
+                // The motor at rest with AutoSteer on: nothing to judge, but the wheels may have
+                // just reached the set point (a gap closed). Off or paused: not the steering's doing.
+                else if (steering) _runaway.AddAtRest(RunawayClockS(), steerData.ActualSteerAngle, _state.SteerAngle);
+                else _runaway.NotSteering();
+            }
         }
-        else _runaway.Reset();
+        if (found is { } runaway) TellRunaway(runaway);
 
         if (switchChanged)
         {
@@ -545,6 +704,7 @@ public class AutoSteerService : IAutoSteerService
             // state without waiting for the next GPS packet.
             NotifyStateUpdated();
         }
+        return true;
     }
 
     /// <summary>
@@ -590,17 +750,46 @@ public class AutoSteerService : IAutoSteerService
                 $"{sensor} sensor {_sensorPercent:F0}% reached the trip point ({tripPoint}%)"));
     }
 
+    // The runaway detector, the directions and the vehicle profile it last saw: the PGN 253
+    // receive threads', one at a time under _runawayLock (Sourcery on fork #487).
+    private readonly object _runawayLock = new();
+    // When the last reading the detector judged came off its socket (Stopwatch ticks).
+    private long _runawayTicks = long.MinValue;
     private readonly SteerRunawayDetector _runaway = new();
+    private bool _runawayInvertMotor, _runawayInvertWas;
+    private string? _runawayVehicle;
 
-    /// <summary>The wheels ran away from the set point: off, and the reason through the same
-    /// event as a sensor kickout (the app takes AutoSteer off and shows it).</summary>
-    private void RunawayKickout()
+    /// <summary>A runaway found, taken from the detector under its lock.</summary>
+    private readonly record struct RunawayFound(double ActualDeg, double SetPointDeg, string Trace,
+        bool HadSteeredWell, double SteeredWellS, int GapsClosed);
+
+    /// <summary>Test seam: the steady clock, in seconds, the runaway detector judges by.</summary>
+    internal Func<double> RunawayClockS { get; set; } =
+        () => Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency;
+    private readonly ILogger<AutoSteerService>? _logger;
+
+    /// <summary>The wheels ran away from the set point and AutoSteer was taken off for it (in
+    /// <see cref="ProcessSteerData"/>, as it was found): the reason through the same
+    /// event as a sensor kickout (the app takes AutoSteer off and shows it). After the wheels
+    /// have followed the set point for a while (<see cref="SteerRunawayDetector.HasSteeredWell"/>)
+    /// the motor and the WAS are the right way round, so the message does not send the operator
+    /// to Invert Motor or Invert WAS, which would make a real runaway of it (fork). The readings
+    /// of the last 0.6 s go to the log.</summary>
+    private void TellRunaway(RunawayFound runaway)
     {
-        bool wasEngaged = _isEngaged;
-        Disengage();
-        if (wasEngaged)
-            SensorKickout?.Invoke(this, FormattableString.Invariant(
-                $"steering runaway: the wheels turned away from the steer angle (at {_runaway.LastActualDeg:F1}°, asked for {_runaway.LastSetPointDeg:F1}°). Check the motor direction and the WAS direction in the steer wizard (Invert Motor, Invert WAS)"));
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        _logger?.LogInformation(
+            "[AutoSteer] Runaway: the last {Seconds} s, seconds before, wheels/asked in degrees, PWM: {Trace}. "
+            + "Before it the wheels were near the set point {WellS} s in all and closed {Gaps} gaps to it "
+            + "(steered well: {Well})",
+            SteerRunawayDetector.LookBackS.ToString("0.0", ci), runaway.Trace,
+            runaway.SteeredWellS.ToString("0.0", ci), runaway.GapsClosed.ToString(ci),
+            runaway.HadSteeredWell ? "yes" : "no");
+        string at = FormattableString.Invariant(
+            $"at {runaway.ActualDeg:F1}°, asked for {runaway.SetPointDeg:F1}°");
+        SensorKickout?.Invoke(this, runaway.HadSteeredWell
+            ? $"steering runaway: the wheels moved away from the steer angle ({at}). AutoSteer had been steering well, so leave Invert Motor and Invert WAS as they are: look for a bump, a hand on the wheel or a loose wheel angle sensor"
+            : $"steering runaway: the wheels turned away from the steer angle ({at}). Check the motor direction and the WAS direction in the steer wizard (Invert Motor, Invert WAS)");
     }
 
     public void Engage()
@@ -653,7 +842,36 @@ public class AutoSteerService : IAutoSteerService
         _state.IsAutoSteerEngaged = false;
     }
 
-    public void SetSteerPaused(bool paused) => _state.IsSteerPaused = paused;
+    /// <inheritdoc/>
+    public void SetSteerPaused(SteerPause why)
+    {
+        _state.IsSteerPaused = why != SteerPause.None;
+        if (why == SteerPause.None) return;
+        // The GPS cycle's thread writes, the host loop reads (RecentSteerPause).
+        Volatile.Write(ref _steerPauseStamp, PauseStamp(why, Clock.Current.GetTimestamp()));
+    }
+
+    // The cause of the last pause and when it was last asked for, in one word: the time two bits
+    // up, the cause in the two below. Two fields were written one after the other and read one
+    // after the other, so a reader between the two writes had one pause's cause with the next
+    // one's time (Sourcery on fork #504). 0: no pause yet.
+    private long _steerPauseStamp;
+
+    internal static long PauseStamp(SteerPause why, long at) => (at << 2) | (long)why;
+
+    /// <summary>The cause in <paramref name="stamp"/> when it was asked for no more than
+    /// <see cref="ModuleSteeringStop.PauseAnswerSeconds"/> before <paramref name="now"/>.</summary>
+    internal static SteerPause PauseIn(long stamp, long now)
+    {
+        var why = (SteerPause)(stamp & 3);
+        if (why == SteerPause.None) return SteerPause.None;
+        return Clock.Current.ElapsedSeconds(stamp >> 2, now) <= ModuleSteeringStop.PauseAnswerSeconds
+            ? why : SteerPause.None;
+    }
+
+    /// <inheritdoc/>
+    public SteerPause RecentSteerPause =>
+        PauseIn(Volatile.Read(ref _steerPauseStamp), Clock.Current.GetTimestamp());
 
     public void SetSimulatorHoldsSteering(bool hold) => _state.SimulatorHoldsSteering = hold;
 
@@ -765,12 +983,12 @@ public class AutoSteerService : IAutoSteerService
 
     public void SetSectionBits(ulong sectionBits) => _state.SectionStates = sectionBits;
 
-    // How fast the implement's tips go, in tenths of m/s as PGN 229 carries them (bytes 13 and 14): the left
+    // How fast the implement's tips go, in tenths of m/s as PGN 229 carries them (bytes 13 and 14; fork only): the left
     // tip (the left edge of section 1) in the low byte, the right tip (the right edge of the last section) in the high
     // byte. Written by the control tick in one write and read once, so a PGN 229 built on another thread (the GPS
     // cycle's loopback copy) never pairs one tick's left tip with another's right. Kept out of _state: a receiver's
     // sentence parsed aside while the simulator is the source copies _state and puts the copy back whole, which put
-    // back the pair from before a tick written in between.
+    // back the pair from before a tick written in between (Sourcery on fork #689).
     private volatile ushort _toolTipSpeedTenths;
 
     /// <inheritdoc/>
@@ -790,6 +1008,18 @@ public class AutoSteerService : IAutoSteerService
     {
         Volatile.Write(ref _lastGuidanceTicks, Stopwatch.GetTimestamp());
         _state.CrossTrackError = crossTrackError;
+
+        // The implement's own steer angle in work (fork only; SteerTrimService): added while AutoSteer steers forward,
+        // the sum held to the tractor's lock. Before the deadzone, which then holds the angle sent with it. Not while the
+        // steering is paused, nor to a result with no line (the cycle switching AutoSteer off; Sourcery on fork #662).
+        double trim = Volatile.Read(ref _steerTrimDeg);
+        if (trim != 0 && _state.IsAutoSteerEngaged && !_state.IsSteerPaused && !_isReverse
+            && Math.Abs(crossTrackError) < PgnBuilder.NoLineDistance)
+        {
+            double max = _configStore.Vehicle.MaxSteerAngle;
+            steerAngle += trim;
+            if (max > 0) steerAngle = Math.Clamp(steerAngle, -max, max);
+        }
 
         // Deadzone (AgOpenGPS Position.designer.cs): while steering forward and the wheel
         // is within Deadzone heading of the set angle for longer than Deadzone delay (s),
@@ -813,6 +1043,11 @@ public class AutoSteerService : IAutoSteerService
 
     private long? _deadZoneSince;
     private bool _isReverse;
+    private double _steerTrimDeg;
+
+    /// <inheritdoc/>
+    public void SetSteerTrim(double degrees) =>
+        Volatile.Write(ref _steerTrimDeg, double.IsFinite(degrees) ? degrees : 0);
 
     /// <summary>True while the deadzone is holding the sent steer angle (#110).</summary>
     public bool IsInDeadZone { get; private set; }
@@ -863,6 +1098,7 @@ public class AutoSteerService : IAutoSteerService
                     // position between the simulator's.
                     bool simulatorIsSource = _simulatorIsSource;
                     var probe = simulatorIsSource ? _state : default;
+                    long epochsBefore = GpsEpochs.EpochsEmitted;
                     bool parsed = simulatorIsSource
                         ? NmeaParserServiceFast.TryParseIntoState(line, ref probe, _configStore, GpsEpochs, out var result)
                         : NmeaParserServiceFast.TryParseIntoState(line, ref _state, _configStore, GpsEpochs, out result);
@@ -877,6 +1113,13 @@ public class AutoSteerService : IAutoSteerService
                         if (probe.FixQuality <= 0) continue;
                         _state = probe;
                     }
+                    // The receiver's own time on this fix's position sentence, set for every fix (none
+                    // is -1, never the time of a sentence before). A fix of several sentences has its
+                    // own epoch's time, not this sentence's: an epoch can be closed by the first
+                    // sentence of the next one, which carries the next time. Fork only.
+                    _fixTimeCentiseconds = GpsEpochs.EpochsEmitted != epochsBefore
+                        ? GpsEpochs.LastFixTimeCentiseconds
+                        : DataQuality.FixTimeSensor.TimeOfDay(line);
 
                     // A real fix parsed from inbound NMEA: mark the live-GPS gate so the
                     // internal simulator stays mutually exclusive with a live source (it stops,
@@ -885,6 +1128,8 @@ public class AutoSteerService : IAutoSteerService
                     // 2026-11-15). The sim feeds via GpsService.UpdateGpsData and never reaches
                     // this path.
                     if (_state.FixQuality > 0) _gpsService.MarkRealGpsParsed();
+
+                    FixParsed?.Invoke();
 
                     // Publish the parsed fix to GpsService. This is the sole event the
                     // cycle worker listens to; everything else runs there.
@@ -911,7 +1156,7 @@ public class AutoSteerService : IAutoSteerService
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void ProcessSimulatedPosition(double latitude, double longitude, double altitude,
         double headingDegrees, double speedMps, int fixQuality, int satellites, double hdop,
-        double easting, double northing)
+        double easting, double northing, bool measuredBy, bool poorFix = false)
     {
         if (!_isEnabled) return;
 
@@ -932,6 +1177,11 @@ public class AutoSteerService : IAutoSteerService
         _state.Northing = northing;
         _state.GpsValid = true;
         _state.MarkParseEnd(); // Mark parse complete (even though we skipped parsing)
+
+        // Smart WAS keeps the pivot's path to judge its samples straight on (fork): the two numbers of one fix,
+        // from this thread, never read back from the state the receive thread would see half written. A place it may
+        // not measure by (turned down by the fix checks, moved by the RTK hold) is a gap in that path.
+        _smartWas?.AddPosition(easting, northing, measuredBy, poorFix);
 
         // Calculate guidance if we have an active track
         if (_currentTrack != null && _currentTrack.Points.Count >= 2)
@@ -993,7 +1243,11 @@ public class AutoSteerService : IAutoSteerService
             imuHeading = moduleHeading;
         }
 
-        double fixRoll = FixRoll(out bool rollValid);
+        long publishedMs = RollClock();
+        PutFixRoll(publishedMs);
+        int utcTodMs = _state.UtcTimeOfDayMs >= 0
+            ? _state.UtcTimeOfDayMs
+            : (_fixTimeCentiseconds >= 0 ? _fixTimeCentiseconds * 10 : -1);
         var gpsData = new GpsData
         {
             CurrentPosition = new Position
@@ -1008,17 +1262,21 @@ public class AutoSteerService : IAutoSteerService
             SatellitesInUse = _state.Satellites,
             Hdop = _state.Hdop,
             DifferentialAge = _state.DifferentialAge,
-            ImuRoll = fixRoll,
+            ImuRoll = FixRoll(publishedMs, out bool rollRead, out double rollSent, out long rollSentAgeMs),
+            RollRead = rollRead,
+            RollValid = rollRead,
+            RollSent = rollSent,
+            RollSentAgeMs = rollSentAgeMs,
             ImuPitch = _state.Pitch,
             ImuYawRate = _state.YawRate,
             ImuHeading = imuHeading,
             ImuValid = imuValid,
             HasDualHeading = _state.HasDualHeading,
-            RollValid = rollValid,
             SentenceType = _state.SentenceType,
-            UtcTimeOfDayMs = _state.UtcTimeOfDayMs,
-            UtcEpochMs = _state.UtcEpochMs,
             Timestamp = DateTime.UtcNow,
+            FixTimeCentiseconds = _fixTimeCentiseconds,
+            UtcTimeOfDayMs = utcTodMs,
+            UtcEpochMs = utcTodMs >= 0 ? NmeaParserServiceFast.ComputeUtcEpochMs(utcTodMs) : 0,
         };
         _gpsService.UpdateGpsData(gpsData);
     }
@@ -1080,14 +1338,29 @@ public class AutoSteerService : IAutoSteerService
         // Sent every GPS cycle so machine module has current section/speed info
         _udpService.SendToModules(BuildMachinePgn());
 
-        // PGN 229 (64-section on/off) goes with every 239, whatever the section count, as
-        // AgOpenGPS sends it on every fix. The ISOBUS task controller (AOG-TaskController)
-        // reads the sections from 229 only, so with 16 sections or fewer it got none and an
-        // ISOBUS implement never followed AgOpenWeb (#696's harness). The AiO machine
-        // firmware doesn't listen for 229; the HAT prefers a fresh 229 over 254.
-        var sections64Pgn = PgnBuilder.BuildSection64Pgn(ref _state, _toolTipSpeedTenths);
-        _udpService.SendToModules(sections64Pgn);
+        // PGN 229 (64-section on/off) goes with every 239 while a field is open, whatever the
+        // section count, as AgOpenGPS sends it on every fix with a job started. The ISOBUS task
+        // controller (AOG-TaskController) reads the sections from 229 only, so with 16 sections or
+        // fewer it got none and an ISOBUS implement never followed AgOpenWeb (#696's harness); it
+        // also takes the first 229 for a field opened and switches section control on, so none
+        // goes with no field (#1164), and one with every section off when the field closes. The
+        // AiO machine firmware doesn't listen for 229; the HAT prefers a fresh 229 over 254 and
+        // goes back to 254 a second after the last one.
+        if (_fieldOpen)
+        {
+            _udpService.SendToModules(PgnBuilder.BuildSection64Pgn(ref _state, _toolTipSpeedTenths));
+        }
+        else if (_sectionsOffPending)
+        {
+            _sectionsOffPending = false;
+            _udpService.SendToModules(PgnBuilder.BuildSection64Pgn(0, _toolTipSpeedTenths));
+        }
     }
+
+    // Written by the host loop (SetFieldOpen, through the GPS pipeline), read by the control tick.
+    // The pending flag is set before the open flag clears, so the tick that sees the field closed sees it.
+    private volatile bool _fieldOpen;
+    private volatile bool _sectionsOffPending;
 
     /// <summary>
     /// Control ticks (10 ms each) during which a PGN 254 with the same status as the last one sent
@@ -1130,6 +1403,14 @@ public class AutoSteerService : IAutoSteerService
             hydLift: _state.HydLiftState,
             tram: _state.TramState,
             geoStop: _state.GeoStopState);
+
+    /// <inheritdoc />
+    public void SetFieldOpen(bool open)
+    {
+        if (open == _fieldOpen) return;
+        _sectionsOffPending = !open;
+        _fieldOpen = open;
+    }
 
     /// <inheritdoc />
     public void SendLoopbackPgns(bool hasActiveField)
@@ -1230,15 +1511,31 @@ public class AutoSteerService : IAutoSteerService
 
     private void NotifyStateUpdated()
     {
-        var snapshot = CreateSnapshot();
-        _latestSnapshot = snapshot;
+        VehicleStateSnapshot snapshot;
+        // numbered and read in one step (fork): the GPS cycle and the PGN 253 receive threads both make them, and one
+        // numbered first that read the state after the next one did carried a newer roll under the lower number, which
+        // the Roll step let go (Sourcery on fork #674). Raised outside it: the step keeps the highest number it is given.
+        SnapshotWanted?.Invoke();
+        lock (_snapshotGate)
+        {
+            snapshot = CreateSnapshot();
+            _latestSnapshot = snapshot;
+        }
         StateUpdated?.Invoke(this, snapshot);
     }
 
+    // The number of the last snapshot made (fork): a later number read the state later (VehicleStateSnapshot.Number).
+    private long _snapshotNumber;
+    private readonly object _snapshotGate = new();
+
     private VehicleStateSnapshot CreateSnapshot()
     {
+        long number = ++_snapshotNumber;   // under _snapshotGate
+        SnapshotNumbered?.Invoke();
+        double roll = FixRoll(RollClock(), out bool rollRead, out double rollSent, out long rollAgeMs);
         return new VehicleStateSnapshot
         {
+            Number = number,
             Latitude = _state.Latitude,
             Longitude = _state.Longitude,
             Altitude = _state.Altitude,
@@ -1248,7 +1545,10 @@ public class AutoSteerService : IAutoSteerService
             Satellites = _state.Satellites,
             Hdop = _state.Hdop,
             DifferentialAge = _state.DifferentialAge,
-            Roll = FixRoll(out _),
+            Roll = roll,
+            RollRead = rollRead,
+            RollSent = rollSent,
+            RollAgeMs = rollRead ? rollAgeMs : 0,
             Pitch = _state.Pitch,
             YawRate = _state.YawRate,
             Easting = _state.Easting,

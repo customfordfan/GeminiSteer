@@ -64,8 +64,12 @@ public class VehicleProfileService : IVehicleProfileService
             .ToList();
     }
 
+    /// <inheritdoc/>
+    public bool LastLoadCarriedTool { get; private set; }
+
     public bool Load(string profileName, ConfigurationStore store)
     {
+        LastLoadCarriedTool = false;
         try
         {
             // Prefer v2 vehicle-only format (#346) — JSON with FormatVersion >= 2.
@@ -78,7 +82,7 @@ public class VehicleProfileService : IVehicleProfileService
             // the v1 → v2 migration in ConfigurationService handles the
             // proactive split for users who don't save first.
             if (ProfileJsonServiceV1.Load(VehiclesDirectory, profileName, store))
-                return true;
+                return LastLoadCarriedTool = true;
 
             // Last-resort fall back to legacy AOG XML.
             var filePath = ResolveExistingFile(profileName, ".xml");
@@ -95,7 +99,7 @@ public class VehicleProfileService : IVehicleProfileService
             MergeSiblingIfPresent(profileName, ".env.xml", settings);
 
             ApplyXmlSettingsToStore(settings, profileName, filePath, store);
-            return true;
+            return LastLoadCarriedTool = true;
         }
         catch (Exception ex)
         {
@@ -152,11 +156,11 @@ public class VehicleProfileService : IVehicleProfileService
         }
     }
 
-    public void Save(string profileName, ConfigurationStore store)
+    public bool Save(string profileName, ConfigurationStore store)
     {
         // v2 vehicle-only format (#346). Tool/Sections are persisted via
         // IToolProfileService — ConfigurationService coordinates both sides.
-        VehicleProfileJsonService.Save(VehiclesDirectory, profileName, store);
+        return VehicleProfileJsonService.Save(VehiclesDirectory, profileName, store);
     }
 
     public bool Rename(string oldName, string newName)
@@ -196,6 +200,14 @@ public class VehicleProfileService : IVehicleProfileService
         // Reset store to defaults for vehicle-profile-related fields
         store.Vehicle.Name = profileName;
         store.Vehicle.Type = VehicleType.Tractor;
+        store.Vehicle.Color = Models.Configuration.VehicleConfig.DefaultColor;
+        store.Vehicle.DualWheels = 0;
+        store.Vehicle.FrontTyre = "";
+        store.Vehicle.RearTyre = "";
+        store.Vehicle.CabWidth = 0;
+        store.Vehicle.CabLength = 0;
+        store.Vehicle.CabBack = 0;
+        store.Vehicle.ImportedPicture = ""; // the app's own picture (fork only)
         store.Vehicle.AntennaHeight = 3.0;
         store.Vehicle.AntennaPivot = 0.0;
         store.Vehicle.AntennaOffset = 0.0;

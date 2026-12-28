@@ -367,6 +367,31 @@ public sealed class GoodOperator : Operator
         await S.Step($"open '{_name}' again", async () => await OpenField(_name));
         CompareRoundTrip(beforeClose, S.Last, "close + open");
 
+        // ---------------------------------------------------------------- the ground under the tractor
+        // Logged by itself while driving with RTK fixed: there after the field is closed, and the same pass driven
+        // again adds next to nothing (a point within 10 inches of an old one, about as high, is the same spot).
+        await S.Step("drive 70 m with nothing on, close the field: the ground is in its folder", async () =>
+        {
+            await FieldGround.FollowAsync(R);
+            await R.PlaceAsync(segA.Lat, segA.Lon, hdg);
+            await R.DriveAsync(new[] { segA, segB });
+            await CloseField();
+        });
+        int ground = await FieldGround.PointsAsync(R, _name);
+        S.Check(ground >= 50, Severity.Bug, F($"{ground} ground points kept after a pass of 70 m, wanted one about every metre driven"));
+        await S.Step("open it again and drive the same 70 m, close", async () =>
+        {
+            await OpenField(_name);
+            await FieldGround.FollowAsync(R);
+            await R.PlaceAsync(segA.Lat, segA.Lon, hdg);
+            await R.DriveAsync(new[] { segA, segB });
+            await CloseField();
+        });
+        int again = await FieldGround.PointsAsync(R, _name);
+        S.Check(again >= ground, Severity.Bug, F($"ground points lost by opening the field again: {ground}, then {again}"));
+        S.Check(again <= ground * 1.25, Severity.Bug, F($"the same pass driven twice grew the ground from {ground} to {again} points"));
+        await S.Step($"open '{_name}' for the rest of the day", async () => await OpenField(_name));
+
         // ---------------------------------------------------------------- 11. from existing
         string copy = _name + " copy";
         await S.Step($"New field from '{_name}' (flags, headland, lines; no coverage)", async () =>

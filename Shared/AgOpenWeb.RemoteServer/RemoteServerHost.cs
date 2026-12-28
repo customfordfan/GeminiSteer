@@ -47,16 +47,24 @@ public sealed class RemoteServerHost
     /// The host-loop budget (HostLoopBudgetTests) runs the ticks itself to count their cost.</summary>
     public bool BroadcastLoop { get; set; } = true;
 
-    /// <summary>Optional in-app updater service backing <c>/updates/*</c> endpoints.</summary>
-    public AgOpenWeb.Services.Updates.AppUpdateService? UpdateService { get; set; }
-
     /// <summary>
     /// Broadcast a one-shot alert sound to every connected client. The host never
     /// plays audio itself (it may be a headless box with no speaker); the operator's
     /// device plays the .wav. No-op before the server has started or with no clients.
     /// </summary>
     public void PlaySound(AgOpenWeb.Services.Interfaces.SoundEffect effect)
-        => _ = _ws?.BroadcastAsync(WireCodec.EncodeSound((byte)effect));
+    {
+        OperatorLog?.Sound(effect, ScreenConnected);
+        _ = _ws?.BroadcastAsync(WireCodec.EncodeSound((byte)effect));
+    }
+
+    /// <summary>A screen is connected to be told: the log says when a toast, a sound or a module message went to
+    /// none (Sourcery on fork #282: it read as shown, and kept the same line out for 30 s after a screen came).</summary>
+    private bool ScreenConnected => _ws is { ClientCount: > 0 };
+
+    /// <summary>Writes each toast, alarm sound and module message sent to the screens to the
+    /// log, for a bug report's logs.txt (fork only). Null: nothing is written.</summary>
+    public AgOpenWeb.Services.Logging.OperatorMessageLog? OperatorLog { get; set; }
 
     /// <summary>Send the Config frame again on the next tick even if nothing changed, so a
     /// box holding a refused value shows the one that was kept.</summary>
@@ -65,7 +73,28 @@ public sealed class RemoteServerHost
     /// <summary>Broadcast a one-shot notification (a refusal or failure, #109) to every
     /// connected client.</summary>
     public void ShowToast(string message)
-        => _ = _ws?.BroadcastAsync(WireCodec.EncodeToast(message));
+    {
+        OperatorLog?.Toast(message, ScreenConnected);
+        _ = _ws?.BroadcastAsync(WireCodec.EncodeToast(message));
+    }
+
+    /// <summary>Send every saved line to the screens (fork only, <c>lines.request</c>): the "show all lines" view.</summary>
+    public void SendAllLines()
+    {
+        if (_broadcaster is null) return;
+        _ = _ws?.BroadcastAsync(WireCodec.EncodeAllLines(_broadcaster.Projector.BuildAllLines()));
+    }
+
+    /// <summary>The toast for a screen whose command was dropped as it holds no control, written to the log as it is
+    /// sent: a screen was told it, and the log had no line (Sourcery on fork #282).</summary>
+    internal string RefusalFor(bool controlHeldElsewhere)
+    {
+        string text = controlHeldElsewhere
+            ? "This screen is view only: another screen has control"
+            : "This screen has no control: nothing was changed";
+        OperatorLog?.RefusalToast(text);
+        return text;
+    }
 
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _heldToasts = new();
 
@@ -90,7 +119,10 @@ public sealed class RemoteServerHost
 
     /// <summary>Broadcast a module hardware message (PGN 221, #110).</summary>
     public void ShowHardwareMessage(string text, int seconds, bool warning)
-        => _ = _ws?.BroadcastAsync(WireCodec.EncodeHardwareMessage(text, seconds, warning));
+    {
+        OperatorLog?.ModuleMessage(text, warning, ScreenConnected);
+        _ = _ws?.BroadcastAsync(WireCodec.EncodeHardwareMessage(text, seconds, warning));
+    }
 
     /// <summary>The VT card's frames for a client that just connected: its link state, the
     /// pictures and the latest screen. Empty when the build has no terminal.</summary>
@@ -210,6 +242,32 @@ public sealed class RemoteServerHost
     }
     private Func<BoundaryDto?>? _boundaryProvider;
 
+    /// <summary>The guided hand tests' state (fork only): its version and JSON, made on the host loop. Read every
+    /// broadcast tick, sent when the version changes. Set after StartAsync.</summary>
+    public Func<(long Version, string Json)?>? HandTestsProvider
+    {
+        get => _broadcaster?.HandTestsProvider;
+        set { _handTestsProvider = value; if (_broadcaster is not null) _broadcaster.HandTestsProvider = value; }
+    }
+    private Func<(long Version, string Json)?>? _handTestsProvider;
+
+    /// <summary>GPS_Out started with the app (fork only): its version and JSON, made on the host loop. Read every
+    /// broadcast tick, sent when the version changes. Set after StartAsync.</summary>
+    public Func<(long Version, string Json)?>? GpsOutProvider
+    {
+        get => _broadcaster?.GpsOutProvider;
+        set { _gpsOutProvider = value; if (_broadcaster is not null) _broadcaster.GpsOutProvider = value; }
+    }
+    private Func<(long Version, string Json)?>? _gpsOutProvider;
+    /// <summary>The restore points' state (fork only): its version and JSON, made on the host loop. Read every
+    /// broadcast tick, sent when the version changes. Set after StartAsync.</summary>
+    public Func<(long Version, string Json)?>? RestorePointsProvider
+    {
+        get => _broadcaster?.RestorePointsProvider;
+        set { _restorePointsProvider = value; if (_broadcaster is not null) _broadcaster.RestorePointsProvider = value; }
+    }
+    private Func<(long Version, string Json)?>? _restorePointsProvider;
+
     /// <summary>Host-supplied persisted web-camera view (pitch radians, zoom px/m).
     /// Read once per connection and sent in the seed so the client restores its last
     /// tilt+zoom (issue #35). Set after <see cref="StartAsync"/>.</summary>
@@ -248,6 +306,23 @@ public sealed class RemoteServerHost
     }
     private Func<IsobusDto?>? _isobusProvider;
 
+    /// <summary>The sprayer readout for the status frame (PGN 160 from the machine module);
+    /// null until the module is heard.</summary>
+    public Func<SprayerDto?>? SprayerProvider
+    {
+        get => _broadcaster?.Projector.SprayerProvider;
+        set { _sprayerProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SprayerProvider = value; }
+    }
+    private Func<SprayerDto?>? _sprayerProvider;
+
+    /// <summary>Tuning on the line for the status frame; null until the panel is first used.</summary>
+    public Func<LineTuneDto?>? LineTuneProvider
+    {
+        get => _broadcaster?.Projector.LineTuneProvider;
+        set { _lineTuneProvider = value; if (_broadcaster is not null) _broadcaster.Projector.LineTuneProvider = value; }
+    }
+    private Func<LineTuneDto?>? _lineTuneProvider;
+
     /// <summary>The field data card's numbers for the status frame (#321); null with no
     /// field open.</summary>
     public Func<FieldDataDto?>? FieldDataProvider
@@ -273,13 +348,89 @@ public sealed class RemoteServerHost
     }
     private Func<IReadOnlyList<DataStreamDto>?>? _dataQualityProvider;
 
-    /// <summary>Live telemetry and pairing status for Passive Implement Steering (Phase 8).</summary>
-    public Func<ImplementSteerStatusDto?>? ImplementSteerProvider
+    /// <summary>A GPS on a trailed implement (fork only): Network IO's numbers.</summary>
+    public Func<ImplementGpsDto?>? ImplementGpsProvider
+    {
+        get => _broadcaster?.Projector.ImplementGpsProvider;
+        set { _implementGpsProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ImplementGpsProvider = value; }
+    }
+    private Func<ImplementGpsDto?>? _implementGpsProvider;
+
+    /// <summary>Steering the tractor for the implement, for the Status frame (phase 8; fork only).</summary>
+    public Func<ImplementSteerDto?>? ImplementSteerProvider
     {
         get => _broadcaster?.Projector.ImplementSteerProvider;
         set { _implementSteerProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ImplementSteerProvider = value; }
     }
-    private Func<ImplementSteerStatusDto?>? _implementSteerProvider;
+    private Func<ImplementSteerDto?>? _implementSteerProvider;
+
+    /// <summary>... and the real implement on the map, in every Tick.</summary>
+    public Func<ImplementPoseDto?>? ImplementPoseProvider
+    {
+        get => _broadcaster?.Projector.ImplementPoseProvider;
+        set { _implementPoseProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ImplementPoseProvider = value; }
+    }
+    private Func<ImplementPoseDto?>? _implementPoseProvider;
+
+    /// <summary>The implement's own steer angle in work now (fork only): the work state for the steering and the angle
+    /// added, for the Smart WAS panel.</summary>
+    public Func<(int Work, double AppliedDeg)>? SteerTrimProvider
+    {
+        get => _broadcaster?.Projector.SteerTrimProvider;
+        set { _steerTrimProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SteerTrimProvider = value; }
+    }
+    private Func<(int Work, double AppliedDeg)>? _steerTrimProvider;
+
+    /// <summary>The base of corrections that come by radio (fork only), for the distance to it; null while the radio is
+    /// not heard.</summary>
+    public Func<AgOpenWeb.Services.RtcmBasePosition?>? RadioBaseProvider
+    {
+        get => _broadcaster?.Projector.RadioBaseProvider;
+        set { _radioBaseProvider = value; if (_broadcaster is not null) _broadcaster.Projector.RadioBaseProvider = value; }
+    }
+    private Func<AgOpenWeb.Services.RtcmBasePosition?>? _radioBaseProvider;
+
+    /// <summary>The tram passes highlighted near the pass shown (fork only): the last GPS cycle's, for the Scene.</summary>
+    public Func<AgOpenWeb.Models.Guidance.TramPassLines?>? TramPassesProvider
+    {
+        get => _broadcaster?.Projector.TramPassesProvider;
+        set { _tramPassesProvider = value; if (_broadcaster is not null) _broadcaster.Projector.TramPassesProvider = value; }
+    }
+    private Func<AgOpenWeb.Models.Guidance.TramPassLines?>? _tramPassesProvider;
+
+    /// <summary>The machine pictures users imported (fork only): listed in the Config frame, imported, served and saved
+    /// by the routes under <c>/machine-pictures/</c>. Null on a host without them (a rig's own).</summary>
+    public AgOpenWeb.Services.MachinePictures.MachinePictureService? MachinePictures
+    {
+        get => _machinePictures;
+        set { _machinePictures = value; if (_broadcaster is not null) _broadcaster.Projector.MachinePictures = value; }
+    }
+    private volatile AgOpenWeb.Services.MachinePictures.MachinePictureService? _machinePictures;
+
+    /// <summary>The tractor's roll zero by turning round, for the Tractor Roll Zero card (fork only), in every Status
+    /// frame.</summary>
+    public Func<TractorRollTurnDto?>? TractorRollTurnProvider
+    {
+        get => _broadcaster?.Projector.TractorRollTurnProvider;
+        set { _tractorRollTurnProvider = value; if (_broadcaster is not null) _broadcaster.Projector.TractorRollTurnProvider = value; }
+    }
+    private Func<TractorRollTurnDto?>? _tractorRollTurnProvider;
+
+    /// <summary>The installer lock (fork only), in every Status frame.</summary>
+    public Func<InstallerLockDto?>? InstallerLockProvider
+    {
+        get => _broadcaster?.Projector.InstallerLockProvider;
+        set { _installerLockProvider = value; if (_broadcaster is not null) _broadcaster.Projector.InstallerLockProvider = value; }
+    }
+    private Func<InstallerLockDto?>? _installerLockProvider;
+
+    /// <summary>... and its roll for the roll gauge, in every Tick (NaN while it is not heard).</summary>
+    public Func<double>? ImplementRollProvider
+    {
+        get => _broadcaster?.Projector.ImplementRollProvider;
+        set { _implementRollProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ImplementRollProvider = value; }
+    }
+    private Func<double>? _implementRollProvider;
 
     /// <summary>The control loop's delivered rate, its target and its worst gap in the last
     /// second (Hz, Hz, ms): the dev overlay's TICK readout and the bug report dump.</summary>
@@ -304,26 +455,26 @@ public sealed class RemoteServerHost
     }
     private Func<bool>? _headlandCanUndoProvider;
 
-    public Func<bool>? AutoPathRecordingProvider
+    public Func<bool>? SureTrackRecordingProvider
     {
-        get => _broadcaster?.Projector.AutoPathRecordingProvider;
-        set { _autoPathRecordingProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathRecordingProvider = value; }
+        get => _broadcaster?.Projector.SureTrackRecordingProvider;
+        set { _sureTrackRecordingProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SureTrackRecordingProvider = value; }
     }
-    private Func<bool>? _autoPathRecordingProvider;
+    private Func<bool>? _sureTrackRecordingProvider;
 
-    public Func<long>? AutoPathGuidanceFingerprintProvider
+    public Func<long>? SureTrackGuidanceFingerprintProvider
     {
-        get => _broadcaster?.Projector.AutoPathGuidanceFingerprintProvider;
-        set { _autoPathGuidanceFpProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathGuidanceFingerprintProvider = value; }
+        get => _broadcaster?.Projector.SureTrackGuidanceFingerprintProvider;
+        set { _sureTrackGuidanceFingerprintProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SureTrackGuidanceFingerprintProvider = value; }
     }
-    private Func<long>? _autoPathGuidanceFpProvider;
+    private Func<long>? _sureTrackGuidanceFingerprintProvider;
 
-    public Func<AutoPathGuidanceSceneDto>? AutoPathGuidanceProvider
+    public Func<SureTrackGuidanceSceneDto>? SureTrackGuidanceProvider
     {
-        get => _broadcaster?.Projector.AutoPathGuidanceProvider;
-        set { _autoPathGuidanceProvider = value; if (_broadcaster is not null) _broadcaster.Projector.AutoPathGuidanceProvider = value; }
+        get => _broadcaster?.Projector.SureTrackGuidanceProvider;
+        set { _sureTrackGuidanceProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SureTrackGuidanceProvider = value; }
     }
-    private Func<AutoPathGuidanceSceneDto>? _autoPathGuidanceProvider;
+    private Func<SureTrackGuidanceSceneDto>? _sureTrackGuidanceProvider;
 
     /// <summary>Host-supplied projector for the generated tram lines (rides the Scene frame).
     /// Set after <see cref="StartAsync"/>.</summary>
@@ -405,19 +556,33 @@ public sealed class RemoteServerHost
         _broadcaster.VtFramesProvider = _vtFramesProvider;
         _broadcaster.RecordedPathProvider = _recordedPathProvider;
         _broadcaster.BoundaryProvider = _boundaryProvider;
+        _broadcaster.HandTestsProvider = _handTestsProvider;
+        _broadcaster.GpsOutProvider = _gpsOutProvider;
+        _broadcaster.RestorePointsProvider = _restorePointsProvider;
         _broadcaster.ViewPrefsProvider = _viewPrefsProvider;
         _broadcaster.Projector.HeadlandSegsProvider = _headlandSegsProvider;
         _broadcaster.Projector.HeadlandCanUndoProvider = _headlandCanUndoProvider;
-        _broadcaster.Projector.AutoPathRecordingProvider = _autoPathRecordingProvider;
-        _broadcaster.Projector.AutoPathGuidanceFingerprintProvider = _autoPathGuidanceFpProvider;
-        _broadcaster.Projector.AutoPathGuidanceProvider = _autoPathGuidanceProvider;
+        _broadcaster.Projector.SureTrackRecordingProvider = _sureTrackRecordingProvider;
+        _broadcaster.Projector.SureTrackGuidanceFingerprintProvider = _sureTrackGuidanceFingerprintProvider;
+        _broadcaster.Projector.SureTrackGuidanceProvider = _sureTrackGuidanceProvider;
         _broadcaster.Projector.HeadingChartProvider = _headingChartProvider;
         _broadcaster.Projector.GpsSourceProvider = _gpsSourceProvider;
         _broadcaster.Projector.IsobusProvider = _isobusProvider;
+        _broadcaster.Projector.SprayerProvider = _sprayerProvider;
+        _broadcaster.Projector.LineTuneProvider = _lineTuneProvider;
         _broadcaster.Projector.FieldDataProvider = _fieldDataProvider;
         _broadcaster.Projector.SystemDataProvider = _systemDataProvider;
         _broadcaster.Projector.DataQualityProvider = _dataQualityProvider;
+        _broadcaster.Projector.ImplementGpsProvider = _implementGpsProvider;
         _broadcaster.Projector.ImplementSteerProvider = _implementSteerProvider;
+        _broadcaster.Projector.ImplementPoseProvider = _implementPoseProvider;
+        _broadcaster.Projector.ImplementRollProvider = _implementRollProvider;
+        _broadcaster.Projector.SteerTrimProvider = _steerTrimProvider;
+        _broadcaster.Projector.RadioBaseProvider = _radioBaseProvider;
+        _broadcaster.Projector.TramPassesProvider = _tramPassesProvider;
+        _broadcaster.Projector.MachinePictures = _machinePictures;
+        _broadcaster.Projector.TractorRollTurnProvider = _tractorRollTurnProvider;
+        _broadcaster.Projector.InstallerLockProvider = _installerLockProvider;
         _broadcaster.Projector.ControlLoopProvider = _controlLoopProvider;
         _broadcaster.Projector.TramLinesProvider = _tramLinesProvider;
 
@@ -437,9 +602,7 @@ public sealed class RemoteServerHost
         {
             if (id == "config.set") _broadcaster.ResendConfig();
             if (tell)
-                _ws.SendTo(conn, WireCodec.EncodeToast(authority.Snapshot().Held
-                    ? "This screen is view only: another screen has control"
-                    : "This screen has no control: nothing was changed"));
+                _ws.SendTo(conn, WireCodec.EncodeToast(RefusalFor(authority.Snapshot().Held)));
         };
 
         var server = new SimpleWebServer(port);
@@ -477,6 +640,8 @@ public sealed class RemoteServerHost
         // served as application/wasm so the browser can streaming-compile it.
         server.MapGet("/vendor/canvaskit.js", () => SimpleWebServer.Response.Text(ReadAsset("vendor.canvaskit.js"), "text/javascript"));
         server.MapGet("/vendor/canvaskit.wasm", () => SimpleWebServer.Response.Bytes(ReadAssetBytes("vendor.canvaskit.wasm"), "application/wasm"));
+        // html-to-image: draws the page into a picture for the Bug Report's Take Screenshot.
+        server.MapGet("/vendor/html-to-image.js", () => SimpleWebServer.Response.Text(ReadAsset("vendor.html-to-image.js"), "text/javascript"));
 
         // Right-nav toolbar icons (PNG/GIF), embedded from wwwroot/icons. Filename-only
         // (no path traversal); unknown names 404.
@@ -513,6 +678,9 @@ public sealed class RemoteServerHost
             return web is { } w ? SimpleWebServer.Response.Bytes(w.Bytes, w.ContentType)
                                  : SimpleWebServer.Response.NotFound;
         });
+
+        // The open field's ground points as a table for a spreadsheet, as a download.
+        server.MapGet("/elevation.csv", ElevationTable);
 
         // Satellite tile proxy (Phase MT — Draw boundary on map). Quadkey-addressed,
         // served same-origin (no CORS taint) + hard browser cache.
@@ -553,26 +721,149 @@ public sealed class RemoteServerHost
             req => Task.FromResult(ChangeReport(req, authority, (path, name) =>
                 (AgOpenWeb.Services.BugReport.BugReportAttachments.Refusal.None,
                  AgOpenWeb.Services.BugReport.BugReportAttachments.Remove(path, name)))));
+        // The title (query) and description (body) typed in the panel, written into the dump just
+        // before it is saved to be sent by hand to Renato (fork only, BugReportNotes).
+        server.MapPost("/bugreports/notes", AgOpenWeb.Services.BugReport.BugReportNotes.MaxBytes,
+            req => Task.FromResult(SetReportNotes(req, authority)));
 
-        // In-app updates: check GitHub releases (GeminiSteer / claudesteer) and download/apply
-        // the selected stable or beta release. Applying is gated on holding control (#397).
-        var updater = UpdateService ?? new AgOpenWeb.Services.Updates.AppUpdateService();
-        server.MapGetPrefix("/updates/check/", async source =>
+        // The app menu's "Check for updates" (fork only, UpdateService). Status is read by any screen;
+        // looking and installing change the program, so only the screen holding control may ask.
+        server.MapGet("/update/status", () => SimpleWebServer.Response.Text(UpdateJson(), "application/json",
+            new[] { ("Cache-Control", "no-store") }));
+        server.MapPost("/update/check", 0, req => Task.FromResult(UpdateCommand(req, authority, svc =>
         {
-            var result = await updater.CheckAsync(source).ConfigureAwait(false);
-            return SimpleWebServer.Response.Text(
-                System.Text.Json.JsonSerializer.Serialize(result, UpdateJsonOptions), "application/json",
-                new[] { ("Cache-Control", "no-store") });
+            _ = svc.CheckAsync();
+            return "";
+        })));
+        server.MapPost("/update/source", 0, req => Task.FromResult(UpdateCommand(req, authority, svc =>
+            svc.SetSource(req.Query.TryGetValue("id", out var sid) ? sid : ""))));
+        server.MapPost("/update/install", 0, req => Task.FromResult(UpdateCommand(req, authority, svc =>
+            Enum.TryParse<AgOpenWeb.Services.Update.UpdateChannel>(
+                req.Query.TryGetValue("channel", out var c) ? c : "", true, out var ch)
+                ? svc.Install(ch) : "Unknown channel.")));
+        // TEMPORARY (Docs/TEMPORARY_TUNING.md): the tuning page's numbers, and where the live feed goes. The key
+        // comes as a body, never a command, so it is never written to a log; it is never sent back.
+        server.MapGet("/tuning/status", () => SimpleWebServer.Response.Text(TuningProvider?.Invoke() ?? "{}",
+            "application/json", new[] { ("Cache-Control", "no-store") }));
+        server.MapPost("/tuning/place", 1024, async req =>
+        {
+            if (!req.Query.TryGetValue("client", out var client) || !Guid.TryParse(client, out var id) || !authority.HoldsFresh(id))
+                return new SimpleWebServer.Response(403, "text/plain", "view only"u8.ToArray());
+            var parts = System.Text.Encoding.UTF8.GetString(req.Body).Split('\n');
+            if (TuningPlace is { } place) await place(parts[0], parts.Length > 1 ? parts[1] : "");
+            return SimpleWebServer.Response.Text("{}", "application/json", new[] { ("Cache-Control", "no-store") });
         });
-        server.MapGet("/updates/status", () =>
-            SimpleWebServer.Response.Text(
-                System.Text.Json.JsonSerializer.Serialize(updater.GetStatus(), UpdateJsonOptions), "application/json",
-                new[] { ("Cache-Control", "no-store") }));
-        server.MapPost("/updates/apply", 4096, req => Task.FromResult(ApplyUpdate(req, authority, updater)));
+        // Machine pictures users draw themselves (fork only, MachinePictureService): a pack's .zip imported from the
+        // screen holding control (the body is the file; observers change nothing, #397), and a pack's picture and .zip
+        // served to every screen by the id the app gave it.
+        server.MapPost("/machine-pictures/import", AgOpenWeb.Services.MachinePictures.MachinePictureService.MaxZipBytes,
+            req => Task.Run(() => ImportMachinePicture(req, authority, config)));
+        server.MapGetPrefix("/machine-pictures/", MachinePictureFile);
 
         await server.StartAsync().ConfigureAwait(false);
         _broadcaster.Start(BroadcastLoop);
         _server = server;
+    }
+
+    /// <summary>The open field's ground points as a table, or null with none (<c>/elevation.csv</c>).</summary>
+    public Func<string?>? ElevationCsvProvider { get; set; }
+
+    internal SimpleWebServer.Response ElevationTable() => ElevationCsvProvider?.Invoke() is { } csv
+        ? SimpleWebServer.Response.Text(csv, "text/csv", new[] { ("Content-Disposition", "attachment"), ("Cache-Control", "no-store") })
+        : SimpleWebServer.Response.NotFound;
+
+    /// <summary>TEMPORARY (the tuning page).</summary>
+    public Func<string>? TuningProvider { get; set; }
+    public Func<string, string, Task>? TuningPlace { get; set; }
+
+    /// <summary>The update button's service (fork only). Set after <see cref="StartAsync"/> by the
+    /// wiring; with none the page says updating is not available here.</summary>
+    public AgOpenWeb.Services.Update.UpdateService? Updates { get; set; }
+
+    private string UpdateJson()
+    {
+        var u = Updates;
+        if (u is null)
+            return "{\"supported\":false,\"state\":\"idle\",\"percent\":0,\"message\":\"\",\"version\":\"\",\"commit\":\"\",\"channels\":[],\"source\":\"\",\"sources\":[]}";
+        var s = u.Status;
+        return System.Text.Json.JsonSerializer.Serialize(new
+        {
+            supported = s.Supported, state = s.State, percent = s.Percent, message = s.Message,
+            version = s.CurrentVersion, commit = s.CurrentCommit,
+            source = s.Source,
+            sources = (s.Sources ?? Array.Empty<AgOpenWeb.Services.Update.UpdateSource>()).Select(x => new { id = x.Id, name = x.Name }),
+            channels = s.Channels.Select(c => new
+            {
+                channel = c.Channel.ToString().ToLowerInvariant(), relation = c.Relation.ToString(),
+                name = c.Name, published = c.PublishedAt, size = c.SizeBytes, error = c.Error,
+            }),
+        });
+    }
+
+    // POST /update/check|install?client=: the screen holding control only (observers change nothing,
+    // #397). Replies {error}: "" when the job began.
+    private SimpleWebServer.Response UpdateCommand(SimpleWebServer.PostRequest req, ControlAuthority authority,
+        Func<AgOpenWeb.Services.Update.UpdateService, string> run)
+    {
+        if (!req.Query.TryGetValue("client", out var client) || !Guid.TryParse(client, out var id) || !authority.HoldsFresh(id))
+            return new SimpleWebServer.Response(403, "text/plain", "view only"u8.ToArray());
+        var error = Updates is { } svc ? run(svc) : "Updating is not available here.";
+        return SimpleWebServer.Response.Text(System.Text.Json.JsonSerializer.Serialize(new { error }), "application/json",
+            new[] { ("Cache-Control", "no-store") });
+    }
+
+    // POST /machine-pictures/import?client=, the .zip as the body: the screen holding control only. Replies
+    // {ok, already, message, id, name}; the Config frame lists the pack once it is in (its version is in the frame's
+    // fingerprint).
+    internal SimpleWebServer.Response ImportMachinePicture(SimpleWebServer.PostRequest req, ControlAuthority authority,
+        AgOpenWeb.Models.Configuration.ConfigurationStore config)
+    {
+        string client = req.Query.TryGetValue("client", out var c) ? c : "";
+        if (!Guid.TryParse(client, out var id) || !authority.HoldsFresh(id))
+            return new SimpleWebServer.Response(403, "text/plain", "view only"u8.ToArray());
+        // Fork Extras › Map drawings off: the app's map is the official one, and its pictures are not taken either.
+        if (!config.ForkExtras.IsOn(AgOpenWeb.Models.ForkExtra.MapDrawings))
+            return new SimpleWebServer.Response(403, "text/plain", "switched off"u8.ToArray());
+        var pictures = _machinePictures;
+        if (pictures is null) return SimpleWebServer.Response.NotFound;
+        var result = pictures.Import(req.Body);
+        if (result.Ok) ResendConfig();
+        var reply = new
+        {
+            ok = result.Ok,
+            already = result.AlreadyThere,
+            message = result.Message,
+            id = result.Pack?.Id ?? "",
+            name = result.Pack?.Info.Name ?? "",
+            kind = result.Pack is null ? -1 : (int)result.Pack.Info.Kind,
+        };
+        return SimpleWebServer.Response.Text(System.Text.Json.JsonSerializer.Serialize(reply), "application/json",
+            new[] { ("Cache-Control", "no-store") });
+    }
+
+    // GET /machine-pictures/<id>.png and <id>.zip: only a pack the app kept, by the id it gave it (16 hex digits, no
+    // path). The picture is the pack's for good (its id is made from it), the .zip is a download.
+    internal SimpleWebServer.Response MachinePictureFile(string file)
+    {
+        var pictures = _machinePictures;
+        if (pictures is null || file.Length != 20) return SimpleWebServer.Response.NotFound;
+        string id = file[..16], ext = file[16..];
+        var pack = pictures.Find(id);
+        if (pack is null) return SimpleWebServer.Response.NotFound;
+        if (ext == ".png")
+        {
+            var png = pictures.ReadPicture(id);
+            return png is null ? SimpleWebServer.Response.NotFound : SimpleWebServer.Response.Bytes(png, "image/png",
+                new[] { ("Cache-Control", "public, max-age=31536000, immutable") });
+        }
+        if (ext == ".zip")
+        {
+            var zip = pictures.BuildZip(id);
+            return zip is null ? SimpleWebServer.Response.NotFound : SimpleWebServer.Response.Bytes(zip, "application/zip",
+                new[] { ("Content-Disposition", $"attachment; filename=\"{AgOpenWeb.Services.MachinePictures.MachinePictureService.ZipFileName(pack)}\""),
+                        ("Cache-Control", "no-store") });
+        }
+        return SimpleWebServer.Response.NotFound;
     }
 
     // A bug report the app wrote: filename only (no path traversal), bugreport_*.zip, present.
@@ -615,51 +906,25 @@ public sealed class RemoteServerHost
             new[] { ("Cache-Control", "no-store") });
     }
 
-    private static readonly System.Text.Json.JsonSerializerOptions UpdateJsonOptions = new()
+    // POST /bugreports/notes?zip=&title=&client=, the description as the body: the screen holding
+    // control only, as for attachments. Replies {written}: false while the dump is being read.
+    private static SimpleWebServer.Response SetReportNotes(SimpleWebServer.PostRequest req, ControlAuthority authority)
     {
-        PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
-    };
-
-    // POST /updates/apply?client=: gate on control, parse {sourceId, channel, tagName}, start background update.
-    private static SimpleWebServer.Response ApplyUpdate(
-        SimpleWebServer.PostRequest req,
-        ControlAuthority authority,
-        AgOpenWeb.Services.Updates.AppUpdateService updater)
-    {
-        if (!req.Query.TryGetValue("client", out var clientStr)
-            || !Guid.TryParse(clientStr, out var client)
-            || !authority.HoldsFresh(client))
-        {
-            return new SimpleWebServer.Response(403, "application/json",
-                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"View only: another screen has control.\"}"),
-                new[] { ("Cache-Control", "no-store") });
-        }
-
-        AgOpenWeb.Services.Updates.UpdateApplyRequest? applyReq;
+        string Q(string k) => req.Query.TryGetValue(k, out var v) ? v : "";
+        if (!Guid.TryParse(Q("client"), out var client) || !authority.HoldsFresh(client))
+            return new SimpleWebServer.Response(403, "text/plain", "view only"u8.ToArray());
+        var path = BugReportZip(Q("zip"));
+        if (path is null) return SimpleWebServer.Response.NotFound;
         try
         {
-            applyReq = System.Text.Json.JsonSerializer.Deserialize<AgOpenWeb.Services.Updates.UpdateApplyRequest>(req.Body);
+            AgOpenWeb.Services.BugReport.BugReportNotes.Set(path, AgOpenWeb.Services.BugReport.BugReportNotes.Compose(
+                Q("title"), System.Text.Encoding.UTF8.GetString(req.Body)));
         }
-        catch (System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
-            return new SimpleWebServer.Response(400, "application/json",
-                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"Invalid update request.\"}"),
-                new[] { ("Cache-Control", "no-store") });
+            return SimpleWebServer.Response.Text("{\"written\":false}", "application/json", new[] { ("Cache-Control", "no-store") });
         }
-
-        if (applyReq is null)
-        {
-            return new SimpleWebServer.Response(400, "application/json",
-                System.Text.Encoding.UTF8.GetBytes("{\"started\":false,\"error\":\"Missing update request.\"}"),
-                new[] { ("Cache-Control", "no-store") });
-        }
-
-        var (started, error) = updater.TryStartUpdate(applyReq);
-        int code = started ? 200 : 409;
-        var json = System.Text.Json.JsonSerializer.Serialize(new { started, error });
-        return new SimpleWebServer.Response(code, "application/json",
-            System.Text.Encoding.UTF8.GetBytes(json),
-            new[] { ("Cache-Control", "no-store") });
+        return SimpleWebServer.Response.Text("{\"written\":true}", "application/json", new[] { ("Cache-Control", "no-store") });
     }
 
     /// <summary>Raised once the server has stopped (the backend is shutting down): what was

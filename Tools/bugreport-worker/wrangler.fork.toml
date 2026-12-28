@@ -1,0 +1,28 @@
+# Fork only: Renato's version's report service (src/fork-reports.js), on Renato's own
+# Cloudflare account (free plan, no R2). Deployed by .github/workflows/fork-bugreport-deploy.yml,
+# which also sets the secrets GITHUB_APP_ID and GITHUB_APP_KEY (the fork's own GitHub App,
+# installed on GITHUB_REPO and DUMPS_REPO only). README.md, "Renato's version".
+name = "agopenweb-fork-reports"
+main = "src/fork-reports.js"
+compatibility_date = "2026-09-01"
+workers_dev = true
+
+# Per connection: 2 reports a minute (the daily caps below are counted from the month's
+# release in DUMPS_REPO).
+[[ratelimits]]
+name = "RATE_LIMIT"
+namespace_id = "2001"
+simple = { limit = 2, period = 60 }
+
+[vars]
+# The issues: the public fork. The dumps: a private repository, never the fork.
+GITHUB_REPO = "renatorgr/AgOpenWeb"
+DUMPS_REPO = "renatorgr/AgOpenWeb-Reports"
+MAX_BYTES = "52428800"
+DAILY_CAP = "30"
+PER_IP_DAILY = "10"
+# Betas are built from this branch; a local build (changes not on GitHub) is turned away.
+BUILD_BRANCHES = "implements-extras"
+
+[observability]
+enabled = true

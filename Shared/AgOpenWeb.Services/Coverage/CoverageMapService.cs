@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Coverage;
@@ -80,6 +81,12 @@ public class CoverageMapService : ICoverageMapService
     // 582ha @ 0.1m = 582M cells / 8 = 72MB (much better than HashSet at high coverage)
     private byte[]? _detectionBits;
 
+    // The same bits with their place, as the threads that take no lock read them (the GPS cycle's
+    // U-turn step, the display alpha): one object replaced whole, once a new grid has the worked
+    // area copied in, so a read never pairs the old bits with a new grid's origin and size. Null
+    // with no field bounds. Written under _coverageLock; everything that paints uses the fields.
+    private volatile CoverageBits? _readGrid;
+
     // Newly covered cells since the web server's CoverageProjector last drained them
     // (GetNewCoverageBitmapCellsServer). Small as long as it IS drained: a queue nobody
     // drains grows by every painted cell for the whole job. (The native map had one; it was
@@ -121,7 +128,10 @@ public class CoverageMapService : ICoverageMapService
     private bool _coverageDirty;
     private double _pendingAreaAdded;
 
-    public double TotalWorkedArea => _totalWorkedArea;
+    // Read whole by other threads (the field card's Session row samples it on the host loop while the cycle thread
+    // paints): a double is not read in one piece on a 32-bit device (android-arm), so it is read and written as one
+    // (fork only; Sourcery on fork #671).
+    public double TotalWorkedArea => Volatile.Read(ref _totalWorkedArea);
     public double TotalWorkedAreaUser => _totalWorkedAreaUser;
 
     // Cells of the detection grid covered at least once, all zones. Kept beside
@@ -133,6 +143,27 @@ public class CoverageMapService : ICoverageMapService
     public double ActualAreaCovered =>
         System.Threading.Interlocked.Read(ref _coveredCells) * BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
     public int PatchCount => (int)GetTotalCellCount(); // Total covered cells across all zones
+
+    /// <summary>The ground inside <paramref name="area"/> (even-odd over its rings: a field's boundary and
+    /// its obstacles) and, with <paramref name="clip"/>, inside the clip too, and how much of it is painted,
+    /// m², counted on the detection grid (<see cref="CoverageAreaCount"/>). The grid is read without the
+    /// lock: painting only sets bits, and a cell painted during the count is in it or the next one. Called
+    /// off the host loop (a field is a few milliseconds). Fork only.</summary>
+    public (double InsideSqM, double CoveredSqM) MeasureCoverage(
+        IReadOnlyList<IReadOnlyList<Vec2>> area, IReadOnlyList<IReadOnlyList<Vec2>>? clip = null)
+    {
+        byte[]? bits;
+        int originE, originN, width, height;
+        lock (_coverageLock)
+        {
+            bits = _fieldBoundsSet ? _detectionBits : null;
+            originE = _bitmapOriginE; originN = _bitmapOriginN;
+            width = _bitmapWidth; height = _bitmapHeight;
+        }
+        var r = CoverageAreaCount.Count(bits, originE, originN, width, height, BITMAP_CELL_SIZE, area, clip);
+        const double cellArea = BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
+        return (r.InsideCells * cellArea, r.CoveredCells * cellArea);
+    }
     public bool IsAnyZoneMapping => _activeSections.Count > 0;
     public int ActiveSectionCount => _activeSections.Count;
 
@@ -186,7 +217,7 @@ public class CoverageMapService : ICoverageMapService
     // GetCoveragePerimeter() walks these and keeps only vertices whose OUTWARD side is
     // unworked — the true worked-area boundary — which self-prunes as adjacent passes fill
     // in, so it stays bounded by perimeter length, not worked area. Live-only: a reloaded
-    // field's coverage has no ribbons and falls back to the alpha-AA feather until re-driven.
+    // field's coverage has no ribbons; the client's cut of the painted area keeps its edge sharp.
     // All of this is mutated/read under _coverageLock.
     private sealed class EdgeRun { public readonly List<Vec2> Left = new(); public readonly List<Vec2> Right = new(); }
     private readonly Dictionary<int, EdgeRun> _edgeRunByZone = new();
@@ -333,7 +364,7 @@ public class CoverageMapService : ICoverageMapService
             (rightEdge.Easting, rightEdge.Northing),
             (leftEdge.Easting, leftEdge.Northing));
 
-        _totalWorkedArea += area;
+        Volatile.Write(ref _totalWorkedArea, _totalWorkedArea + area);
         _totalWorkedAreaUser += area;
         _pendingAreaAdded += area;
         _coverageDirty = true;
@@ -392,8 +423,23 @@ public class CoverageMapService : ICoverageMapService
         {
             foreach (var run in _edgeRuns)
             {
-                EmitPerimeterSide(run.Left, run.Right, result);
-                EmitPerimeterSide(run.Right, run.Left, result);
+                // A section still painting: its ribbon keeps a pair every EDGE_GATE, so its line
+                // also goes on to the implement's edge now (#1162).
+                Vec2? liveLeft = null, liveRight = null;
+                foreach (var (zone, open) in _edgeRunByZone)
+                {
+                    if (!ReferenceEquals(open, run) || !_lastEdgesPerSection.TryGetValue(zone, out var now)) continue;
+                    var last = run.Left[^1];
+                    double dE = now.Left.E - last.Easting, dN = now.Left.N - last.Northing;
+                    if (dE * dE + dN * dN > 0.01 * 0.01)
+                    {
+                        liveLeft = new Vec2(now.Left.E, now.Left.N);
+                        liveRight = new Vec2(now.Right.E, now.Right.N);
+                    }
+                    break;
+                }
+                EmitPerimeterSide(run.Left, run.Right, liveLeft, liveRight, result);
+                EmitPerimeterSide(run.Right, run.Left, liveRight, liveLeft, result);
             }
         }
         return result;
@@ -401,17 +447,24 @@ public class CoverageMapService : ICoverageMapService
 
     // Emit contiguous runs of `edge` vertices whose outward side (away from `other`) is
     // unworked — those are on the worked-area boundary. 0.2 m probe ≈ 2 detection cells out.
-    private void EmitPerimeterSide(List<Vec2> edge, List<Vec2> other, List<IReadOnlyList<Vec2>> result)
+    // `liveEdge`/`liveOther`: the implement's edges now, after the last pair (null: none).
+    // Each line goes out with the unworked side on its left (the page takes the painted cells off
+    // a strip there, #1162): one walked the other way is reversed.
+    private void EmitPerimeterSide(List<Vec2> edge, List<Vec2> other, Vec2? liveEdge, Vec2? liveOther,
+        List<IReadOnlyList<Vec2>> result)
     {
         List<Vec2>? cur = null;
+        double leftward = 0; // the outward side's share on the left of the line, summed over its steps
         int n = Math.Min(edge.Count, other.Count);
-        for (int i = 0; i < n; i++)
+        int count = liveEdge is not null && liveOther is not null ? n + 1 : n;
+        for (int i = 0; i < count; i++)
         {
-            double ox = edge[i].Easting - other[i].Easting;
-            double oy = edge[i].Northing - other[i].Northing;
+            Vec2 e = i < n ? edge[i] : liveEdge!.Value, o = i < n ? other[i] : liveOther!.Value;
+            double ox = e.Easting - o.Easting;
+            double oy = e.Northing - o.Northing;
             double len = Math.Sqrt(ox * ox + oy * oy);
             bool perim = len > 1e-6 &&
-                !IsPointCovered(edge[i].Easting + ox / len * 0.2, edge[i].Northing + oy / len * 0.2);
+                !IsPointCovered(e.Easting + ox / len * 0.2, e.Northing + oy / len * 0.2);
             if (perim)
             {
                 // The client strokes this line EDGE_STROKE_WIDTH wide, centred on it. Move it
@@ -419,12 +472,25 @@ public class CoverageMapService : ICoverageMapService
                 // past the end of the tool (#325). A section narrower than the stroke keeps
                 // its line in the middle.
                 double inset = Math.Min(EDGE_STROKE_WIDTH * 0.5, len * 0.5);
-                (cur ??= new List<Vec2>()).Add(new Vec2(
-                    edge[i].Easting - ox / len * inset, edge[i].Northing - oy / len * inset));
+                var p = new Vec2(e.Easting - ox / len * inset, e.Northing - oy / len * inset);
+                if (cur is { Count: > 0 })
+                {
+                    // The left of the step (dE, dN) is (-dN, dE).
+                    var q = cur[^1];
+                    leftward += -(p.Northing - q.Northing) * ox / len + (p.Easting - q.Easting) * oy / len;
+                }
+                (cur ??= new List<Vec2>()).Add(p);
             }
-            else if (cur != null) { if (cur.Count >= 2) result.Add(cur); cur = null; }
+            else if (cur != null) { AddPerimeterLine(cur, leftward, result); cur = null; leftward = 0; }
         }
-        if (cur != null && cur.Count >= 2) result.Add(cur);
+        if (cur != null) AddPerimeterLine(cur, leftward, result);
+    }
+
+    private static void AddPerimeterLine(List<Vec2> line, double leftward, List<IReadOnlyList<Vec2>> result)
+    {
+        if (line.Count < 2) return;
+        if (leftward < 0) line.Reverse();
+        result.Add(line);
     }
 
     /// <summary>
@@ -595,6 +661,18 @@ public class CoverageMapService : ICoverageMapService
         lock (_coverageLock)
             return _activeSections.Contains(zoneIndex);
     }
+
+    /// <summary>The detection grid for a reader on another thread, as <see cref="MeasureCoverage"/> reads it:
+    /// the array and its place taken under the lock (fork only).</summary>
+    public CoverageBits? DetectionBits()
+    {
+        lock (_coverageLock)
+            return _readGrid;
+    }
+
+    /// <summary>Put the grid as it is now before the threads that read it with no lock. Caller holds _coverageLock.</summary>
+    private void PublishReadGrid() =>
+        _readGrid = new CoverageBits(_detectionBits!, _bitmapOriginE, _bitmapOriginN, _bitmapWidth, _bitmapHeight, BITMAP_CELL_SIZE);
 
     public bool IsPointCovered(double easting, double northing)
     {
@@ -812,41 +890,25 @@ public class CoverageMapService : ICoverageMapService
     }
 
     /// <summary>
-    /// Check if a cell is covered.
+    /// Check if a cell is covered. Takes no lock: the grid is read once, whole (_readGrid).
     /// </summary>
     private bool IsCellCovered(int cellE, int cellN)
     {
         WorkCounters.CoverageLookups++;
-        if (_detectionBits == null || !_fieldBoundsSet)
-            return false;
-
-        // Convert to local coordinates
-        int localE = cellE - _bitmapOriginE;
-        int localN = cellN - _bitmapOriginN;
-
-        // Bounds check
-        if (localE < 0 || localE >= _bitmapWidth || localN < 0 || localN >= _bitmapHeight)
-            return false;
-
-        // Calculate bit position
-        long bitIndex = (long)localN * _bitmapWidth + localE;
-        int byteIndex = (int)(bitIndex / 8);
-        int bitOffset = (int)(bitIndex % 8);
-        byte mask = (byte)(1 << bitOffset);
-
-        return (_detectionBits[byteIndex] & mask) != 0;
+        return _readGrid is { } grid && grid.IsCellCovered(cellE, cellN);
     }
 
     /// <summary>
     /// Coverage fraction (0..255) of a display cell: the share of its underlying 0.1 m
     /// detection cells that are covered. 255 = fully covered (interior, opaque); a partial
-    /// value is an edge cell the client draws with that alpha, so the boundary feathers
-    /// instead of stair-stepping. Reads detection bits lock-free (same as the emit scans);
+    /// value is an edge cell: the client cuts the painted area where this alpha says half
+    /// painted (COV_HALF in js/map-layers.js, which follows FULL below), so the boundary is
+    /// sharp instead of stair-stepped. Reads detection bits lock-free (same as the emit scans);
     /// a race only yields a slightly stale fraction, which is harmless.
     /// </summary>
     public int GetDisplayCellAlpha255(int displayX, int displayY)
     {
-        if (_detectionBits == null || !_fieldBoundsSet) return 255;
+        if (_readGrid == null) return 255;
         // Count exactly the detection cells that paint this display cell (the mapping in
         // PaintDisplayPixel). At a cell size that isn't a whole number of detection cells
         // (0.625 m = 6.25) some display cells own 7 rows, not 6: a fixed 6x6 window counted
@@ -1047,6 +1109,89 @@ public class CoverageMapService : ICoverageMapService
     /// </summary>
     public IReadOnlyList<(int X, int Y, CoverageColor Color, int Alpha)> GetPaintedDisplayCells()
     {
+        var sink = new CellListSink();
+        WalkPaintedDisplay(sink);
+        return sink.Cells;
+    }
+
+    /// <summary>
+    /// The same walk as <see cref="GetPaintedDisplayCells"/>, given as runs for the seed a connecting screen
+    /// is sent (fork only, 18 Dec 2026): a run is the cells of one row that follow each other with the same
+    /// colour and alpha, written as four ints, x of its first cell, y, its length and the cell's packed value
+    /// ((alpha &lt;&lt; 24) | (r &lt;&lt; 16) | (g &lt;&lt; 8) | b). A worked field is stripes, so a job of 40 ha at
+    /// 0.25 m (6.3 million cells, 76 MB as cells) is a few hundred thousand runs, and neither the walk nor the
+    /// page makes a record for each cell. The runs come in chunks of at most <paramref name="maxRunsPerChunk"/>
+    /// (each its own frame on the wire, so the page can take them a piece at a time); a run never spans two.
+    /// </summary>
+    public IReadOnlyList<int[]> GetPaintedDisplayRuns(int maxRunsPerChunk = 32768)
+    {
+        var sink = new RunSink(Math.Max(1, maxRunsPerChunk));
+        WalkPaintedDisplay(sink);
+        return sink.Finish();
+    }
+
+    private interface IPaintedSink
+    {
+        /// <summary>The walk starts again (the grid changed under it): forget what was added.</summary>
+        void Reset();
+        void Add(int dx, int dy, ushort px, int alpha);
+    }
+
+    private sealed class CellListSink : IPaintedSink
+    {
+        public List<(int, int, CoverageColor, int)> Cells = new();
+        public void Reset() => Cells = new();
+        public void Add(int dx, int dy, ushort px, int alpha) => Cells.Add((dx, dy, Rgb565ToColor(px), alpha));
+    }
+
+    /// <summary>Joins cells that follow each other along a row with the same value into runs.</summary>
+    private sealed class RunSink : IPaintedSink
+    {
+        private readonly int _max;
+        private List<int[]> _chunks = new();
+        private int[] _cur;
+        private int _n;            // ints used in _cur
+        private int _x, _y, _len;  // the open run (_len 0: none)
+        private int _v;
+        private ushort _lastPx = ushort.MaxValue; // colours are converted once for each change of pixel value
+        private int _lastRgb;
+
+        public RunSink(int maxRunsPerChunk) { _max = maxRunsPerChunk; _cur = new int[maxRunsPerChunk * 4]; }
+
+        public void Reset() { _chunks = new(); _cur = new int[_max * 4]; _n = 0; _len = 0; _lastPx = ushort.MaxValue; }
+
+        public void Add(int dx, int dy, ushort px, int alpha)
+        {
+            if (px != _lastPx)
+            {
+                var c = Rgb565ToColor(px);
+                _lastRgb = (c.R << 16) | (c.G << 8) | c.B;
+                _lastPx = px;
+            }
+            int v = (alpha << 24) | _lastRgb;
+            if (_len > 0 && dy == _y && dx == _x + _len && v == _v) { _len++; return; }
+            Close();
+            _x = dx; _y = dy; _len = 1; _v = v;
+        }
+
+        private void Close()
+        {
+            if (_len == 0) return;
+            if (_n == _cur.Length) { _chunks.Add(_cur); _cur = new int[_max * 4]; _n = 0; }
+            _cur[_n] = _x; _cur[_n + 1] = _y; _cur[_n + 2] = _len; _cur[_n + 3] = _v;
+            _n += 4; _len = 0;
+        }
+
+        public IReadOnlyList<int[]> Finish()
+        {
+            Close();
+            if (_n > 0) { if (_n < _cur.Length) Array.Resize(ref _cur, _n); _chunks.Add(_cur); }
+            return _chunks;
+        }
+    }
+
+    private void WalkPaintedDisplay(IPaintedSink sink)
+    {
         // MUST hold _coverageLock while reading: a bounds-expansion on the control thread clears
         // the display buffer in SetFieldBounds and then spends tens of ms resampling the old
         // pixels back in (CheckAndExpandBounds) — all under this lock. A lock-free read here
@@ -1069,7 +1214,7 @@ public class CoverageMapService : ICoverageMapService
         // when it comes after the last band.
         for (int attempt = 0; ; attempt++)
         {
-            var result = new List<(int, int, CoverageColor, int)>();
+            sink.Reset();
             ushort[]? buf;
             int w, h, oX, oY, dxMin, dxMax, dyMin, dyMax, gen;
             double cell;
@@ -1079,7 +1224,7 @@ public class CoverageMapService : ICoverageMapService
                 buf = _displayPixels;
                 w = _displayWidth; h = _displayHeight;
                 if (buf == null || !_fieldBoundsSet || !_boundsValid || w <= 0 || h <= 0)
-                    return result;
+                    return;
                 cell = _displayCellSize; oX = _displayOriginX; oY = _displayOriginY;
                 double fMinE = oX * cell, fMinN = oY * cell;
                 // Painted bounding box (detection cells at 0.1 m) → display-pixel index window, clamped.
@@ -1118,17 +1263,17 @@ public class CoverageMapService : ICoverageMapService
                         ushort px = copy[row + i];
                         if (px == 0) continue; // unpainted display pixel
                         int dx = dxMin + i;
-                        result.Add((dx, dy, Rgb565ToColor(px), Alpha255(view, oX + dx, oY + dy, cell)));
+                        sink.Add(dx, dy, px, Alpha255(view, oX + dx, oY + dy, cell));
                     }
                 }
             }
             // One band (the whole window in one hold): pixels and detection view were copied
             // together, so the snapshot is coherent as of that copy whatever changed since;
             // checked again, a field regridded faster than the alpha is counted never got one.
-            if (!changed && band >= dyMax - dyMin + 1) return result;
+            if (!changed && band >= dyMax - dyMin + 1) return;
             if (!changed)
                 lock (_coverageLock)
-                    if (SameGrid(buf, w, h, oX, oY, cell, gen)) return result;
+                    if (SameGrid(buf, w, h, oX, oY, cell, gen)) return;
         }
     }
 
@@ -1143,6 +1288,18 @@ public class CoverageMapService : ICoverageMapService
     /// <summary>Bumped (under _coverageLock) whenever coverage is cleared, reset or reloaded
     /// wholesale, also on a grid of the same size: a snapshot walk across one starts again.</summary>
     private int _coverageGeneration;
+
+    /// <summary>Bumped whenever the worked area is cleared or replaced wholesale (fork only,
+    /// <see cref="WorkedGeneration"/>): not by painting, by a grid grown with its worked area copied
+    /// in, nor by the display's resolution.</summary>
+    private int _workedGeneration;
+
+    /// <inheritdoc/>
+    public int WorkedGeneration => Volatile.Read(ref _workedGeneration);
+
+    private int _timesCleared;
+    /// <inheritdoc/>
+    public int TimesCleared => System.Threading.Volatile.Read(ref _timesCleared);
 
     /// <summary>The detection grid as read together under the lock.</summary>
     private readonly record struct DetectionView(byte[]? Bits, int OriginE, int OriginN, int Width, int Height);
@@ -1251,9 +1408,11 @@ public class CoverageMapService : ICoverageMapService
     /// </summary>
     public void ClearAll()
     {
+        System.Threading.Interlocked.Increment(ref _timesCleared);
         lock (_coverageLock) // the cycle thread paints concurrently
         {
             _coverageGeneration++;
+            Interlocked.Increment(ref _workedGeneration);
             RequireFullSave(detection: true, display: true);
             // Clear display pixel buffer and detection bits in lockstep
             if (_displayPixels != null)
@@ -1277,7 +1436,7 @@ public class CoverageMapService : ICoverageMapService
             ClearEdges();
 
             // Reset totals
-            _totalWorkedArea = 0;
+            Volatile.Write(ref _totalWorkedArea, 0);
             _totalWorkedAreaUser = 0;
             _coverageDirty = false;
             _pendingAreaAdded = 0;
@@ -1373,6 +1532,11 @@ public class CoverageMapService : ICoverageMapService
         }
 
         _coverageGeneration++;
+        if (!_inExpansion)
+        {
+            Interlocked.Increment(ref _workedGeneration); // a new grid; a grown one keeps its worked area
+            _readGrid = null; // nothing painted until the new grid is ready (its array may be the old one, cleared)
+        }
         _fieldMinE = minE;
         _fieldMaxE = maxE;
         _fieldMinN = minN;
@@ -1403,6 +1567,8 @@ public class CoverageMapService : ICoverageMapService
             Array.Clear(_detectionBits, 0, _detectionBits.Length);
         else
             _detectionBits = new byte[totalBytes];
+        // A grown grid is still empty here: it is put before the readers once the worked area is in it.
+        if (!_inExpansion) PublishReadGrid();
         // New field → drop stale ribbons. Expansion keeps them: edges are absolute-coordinate
         // and CheckAndExpandBounds copies the detection bits across, so the perimeter stays valid.
         if (!_inExpansion) ClearEdges();
@@ -1702,6 +1868,7 @@ public class CoverageMapService : ICoverageMapService
         // Copy old detection bits to new array
         if (oldBits != null)
             CopyDetectionBitsIn(oldBits, oldWidth, oldHeight, oldOriginE, oldOriginN);
+        PublishReadGrid();
 
         // Copy old display pixels to new buffer. Same cell size: the grids share the world
         // snap, so it's a row-by-row copy at the origin offset. A changed cell size (rare —
@@ -1790,7 +1957,9 @@ public class CoverageMapService : ICoverageMapService
     private void ClearFieldBoundsCore()
     {
         _coverageGeneration++;
+        Interlocked.Increment(ref _workedGeneration);
         _fieldBoundsSet = false;
+        _readGrid = null;
         RequireFullSave(detection: true, display: true);
         _savedDirectory = null;
         _bitmapWidth = 0;
@@ -2121,6 +2290,7 @@ public class CoverageMapService : ICoverageMapService
             // Every load path ends here: a snapshot walk that overlapped the reload (the
             // pre-tile and Sections.txt imports write without the lock) starts again.
             _coverageGeneration++;
+            Interlocked.Increment(ref _workedGeneration);
             // Without display tiles (lost, or never written) draw the worked area from detection.
             if (hasDetectionBits && !hasSectionDisplay)
             {
@@ -2214,6 +2384,7 @@ public class CoverageMapService : ICoverageMapService
             if (!_fieldBoundsSet || _detectionBits == null || _displayPixels == null)
                 return (false, false);
             _coverageGeneration++;   // under the lock, in the block that replaces the coverage
+            Interlocked.Increment(ref _workedGeneration);
             Array.Clear(_detectionBits);
             Array.Clear(_displayPixels);
 
@@ -2277,7 +2448,7 @@ public class CoverageMapService : ICoverageMapService
             }
 
             double area = manifest.TotalWorkedArea > 0 ? manifest.TotalWorkedArea : setBits * BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
-            _totalWorkedArea = area;
+            Volatile.Write(ref _totalWorkedArea, area);
             _totalWorkedAreaUser = area;
             _cellCountPerZone.Clear();
             _cellCountPerZone[0] = setBits;
@@ -2389,7 +2560,8 @@ public class CoverageMapService : ICoverageMapService
             {
                 // Worked area = covered cells (each counted once, so overlapping strips aren't
                 // double-counted). It was left at 0, and the job then saved 0 with its coverage.
-                _totalWorkedArea = _totalWorkedAreaUser = totalCells * BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
+                _totalWorkedAreaUser = totalCells * BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
+                Volatile.Write(ref _totalWorkedArea, _totalWorkedAreaUser);
                 Console.WriteLine($"[Coverage] Loaded legacy Sections.txt: {totalCells} cells rasterized, {_totalWorkedArea:F0} m²");
                 return true;
             }
@@ -2617,7 +2789,7 @@ public class CoverageMapService : ICoverageMapService
             // A job migrated from Sections.txt before the legacy loader totalled its area was
             // saved with area 0: recover it from the covered cells.
             if (area <= 0 && setBits > 0) area = setBits * BITMAP_CELL_SIZE * BITMAP_CELL_SIZE;
-            _totalWorkedArea = area;
+            Volatile.Write(ref _totalWorkedArea, area);
             _totalWorkedAreaUser = area;
             _cellCountPerZone[0] = setBits;
             System.Threading.Interlocked.Exchange(ref _coveredCells, setBits);

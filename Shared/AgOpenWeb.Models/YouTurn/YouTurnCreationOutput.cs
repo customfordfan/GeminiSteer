@@ -8,6 +8,21 @@ using System.Collections.Generic;
 namespace AgOpenWeb.Models.YouTurn
 {
     /// <summary>
+    /// Why no turn was built (<see cref="YouTurnCreationOutput.Failure"/>), for the operator's
+    /// message: only <see cref="DoesNotFit"/> means the turn does not fit at this end (fork only).
+    /// </summary>
+    public enum TurnFailure
+    {
+        /// <summary>A turn was built.</summary>
+        None,
+        /// <summary>No turn of the right shape fits at this end (the arc, its landing, the radius).</summary>
+        DoesNotFit,
+        /// <summary>The pass crosses the turn line within 3 m of the tractor, or not at all ahead of it
+        /// (the tractor at the turn line or past it): too late to turn at this end.</summary>
+        TooLate,
+    }
+
+    /// <summary>
     /// Output data from U-turn path creation.
     /// </summary>
     public class YouTurnCreationOutput
@@ -23,6 +38,12 @@ namespace AgOpenWeb.Models.YouTurn
         public string FailureReason { get; set; }
 
         /// <summary>
+        /// The kind of failure (if Success = false): the operator is told that no turn fits only
+        /// for <see cref="TurnFailure.DoesNotFit"/> (fork only).
+        /// </summary>
+        public TurnFailure Failure { get; set; }
+
+        /// <summary>
         /// Generated U-turn path points.
         /// </summary>
         public List<Vec3> TurnPath { get; set; } = new List<Vec3>();
@@ -32,6 +53,12 @@ namespace AgOpenWeb.Models.YouTurn
         /// False if turn goes to next offset line.
         /// </summary>
         public bool IsOutSameCurve { get; set; }
+
+        /// <summary>
+        /// True when the path is the wide turn (two quarter circles joined by the turn line),
+        /// not one shape square to the track.
+        /// </summary>
+        public bool IsWideTurn { get; set; }
 
         /// <summary>
         /// True if vehicle continues same direction (straight through headland).
@@ -63,6 +90,12 @@ namespace AgOpenWeb.Models.YouTurn
         /// entry leg was prepended. Null when the path has no entry leg.
         /// </summary>
         public Vec3? ArcStart { get; set; }
+
+        /// <summary>
+        /// Where the path lands on the next pass: the last point of the arc, before the exit leg
+        /// along the next pass was added. Null when the path has no exit leg.
+        /// </summary>
+        public Vec3? Landing { get; set; }
 
         /// <summary>
         /// When no arc fitted inside the turn line anywhere along the pass: how far the best try

@@ -90,11 +90,21 @@ public static class FieldPropertyKeys
     public const string IsClosed = "isClosed";
     public const string NoPassOffset = "noPassOffset";
     public const string NudgeDistance = "nudgeDistance";
+    /// <summary>The pass width a track's <see cref="NudgeDistance"/> was counted in, m (fork only).</summary>
     public const string PassWidth = "passWidth";
+    /// <summary>The nudge a track's <see cref="NudgeDistance"/> holds, m, written with <see cref="PassWidth"/> (fork only).</summary>
     public const string Nudge = "nudge";
     public const string IsVisible = "isVisible";
     public const string IsDriveThrough = "isDriveThrough";
     public const string IsHard = "isHard";
+    /// <summary>An inner boundary that is low (a ditch): true only with <see cref="IsHard"/> true (fork only).</summary>
+    public const string IsLow = "isLow";
+    /// <summary>An inner boundary's <see cref="ObstacleAction"/>: "turn", "goRound" or "driveThrough".</summary>
+    public const string AtObstacle = "atObstacle";
+    /// <summary>A round inner boundary's centre, [lon, lat] (with <see cref="CircleDiameter"/>).</summary>
+    public const string CircleCenter = "circleCenter";
+    /// <summary>A round inner boundary's diameter, metres; its polygon is still the geometry.</summary>
+    public const string CircleDiameter = "circleDiameter";
     public const string OriginLatitude = "originLatitude";
     public const string OriginLongitude = "originLongitude";
     public const string Convergence = "convergence";
@@ -120,6 +130,7 @@ public static class FieldPropertyKeys
     public const string RowSpacing = "rowSpacing";
     public const string SourcePassIndex = "sourcePassIndex";
     public const string RowIndexInPass = "rowIndexInPass";
+    public const string RowsInPass = "rowsInPass";
 }
 
 /// <summary>

@@ -55,6 +55,54 @@ public class GuidanceTests
         Assert.That(vm.State.Field.ActiveTrack, Is.SameAs(track));
     }
 
+    // The simulated wheels stop at the tractor's lock (Vehicle > Max Steer Angle; fork only): the slider, the
+    // L / R keys and the number the sim bar shows.
+    [Test]
+    public void SimulatorSteerAngle_IsHeldToTheTractorsLock()
+    {
+        var config = AgOpenWeb.Models.Configuration.ConfigurationStore.Instance;
+        double before = config.Vehicle.MaxSteerAngle;
+        try
+        {
+            config.Vehicle.MaxSteerAngle = 24;
+            var vm = new MainViewModelBuilder().Build();
+
+            vm.SimulatorSteerAngle = -40; // the sim bar's slider at its old end
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-24));
+            Assert.That(vm.State.Simulator.SteerAngle, Is.EqualTo(-24), "the angle the sim bar shows");
+
+            vm.SimulatorSteerLeftCommand!.Execute(null); // the L key at the lock
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-24));
+            vm.SimulatorSteerRightCommand!.Execute(null);
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-23.5));
+
+            vm.SimulatorSteerAngle = 31;
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(24));
+        }
+        finally { config.Vehicle.MaxSteerAngle = before; }
+    }
+
+    [Test]
+    public void SimulatorSteerAngle_SetLowerByTheLock_StaysThereWhenTheLockGoesBackUp()
+    {
+        var config = AgOpenWeb.Models.Configuration.ConfigurationStore.Instance;
+        double before = config.Vehicle.MaxSteerAngle;
+        try
+        {
+            config.Vehicle.MaxSteerAngle = 40;
+            var vm = new MainViewModelBuilder().Build();
+            vm.SimulatorSteerAngle = -35; // the sim bar's slider
+
+            config.Vehicle.MaxSteerAngle = 20; // the setting lowered, another profile loaded
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-20));
+            Assert.That(vm.State.Simulator.SteerAngle, Is.EqualTo(-20), "the angle the sim bar shows");
+
+            config.Vehicle.MaxSteerAngle = 40; // raised again: the wheels do not swing back to -35 by themselves
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-20));
+        }
+        finally { config.Vehicle.MaxSteerAngle = before; }
+    }
+
     [Test]
     public void SimulatorSteerAngle_SetWhenAutoSteerEngaged()
     {
@@ -103,6 +151,35 @@ public class GuidanceTests
         vm.IsAutoSteerEngaged = false;
         vm.ApplyGpsCycleResult(Cycle(true, 25));
         Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-0.7), "disengaged: back to the slider, not the last guidance angle");
+    }
+
+    // The lock set lower while guidance steers the sim holds the operator's own angle too: raised again before AutoSteer
+    // goes off, the wheels go back to the angle the lock left them, not to the one asked before (Sourcery on fork #490).
+    [Test]
+    public void Sim_LockSetLowerWhileGuidanceSteers_HoldsTheOperatorsSteerTo_ItAfterTheLockGoesBackUp()
+    {
+        var config = AgOpenWeb.Models.Configuration.ConfigurationStore.Instance;
+        double before = config.Vehicle.MaxSteerAngle;
+        try
+        {
+            config.Vehicle.MaxSteerAngle = 40;
+            var vm = new MainViewModelBuilder().Build();
+            vm.SimulatorSteerAngle = -35; // the operator's L/R slider
+
+            vm.IsAutoSteerEngaged = true;
+            vm.ApplyGpsCycleResult(Cycle(true, 10));
+            Assume.That(vm.SimulatorSteerAngle, Is.EqualTo(10), "guidance steers the sim");
+
+            config.Vehicle.MaxSteerAngle = 20; // lowered under the operator's -35, guidance still steering
+            config.Vehicle.MaxSteerAngle = 40; // and raised again
+            vm.ApplyGpsCycleResult(Cycle(true, 10));
+
+            vm.IsAutoSteerEngaged = false;
+            vm.ApplyGpsCycleResult(Cycle(true, 10));
+            Assert.That(vm.SimulatorSteerAngle, Is.EqualTo(-20), "the operator's steer as the lock left it, not -35");
+            Assert.That(vm.State.Simulator.SteerAngle, Is.EqualTo(-20), "the angle the sim bar shows");
+        }
+        finally { config.Vehicle.MaxSteerAngle = before; }
     }
 
     [Test]

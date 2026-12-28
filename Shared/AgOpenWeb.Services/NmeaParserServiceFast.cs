@@ -31,6 +31,16 @@ namespace AgOpenWeb.Services;
 /// </summary>
 public class NmeaParserServiceFast
 {
+    /// <summary>Combines a UTC date reference with milliseconds-since-midnight into a Unix epoch ms timestamp.</summary>
+    public static long ComputeUtcEpochMs(DateTime referenceUtcDate, int utcTimeOfDayMs)
+    {
+        var date = referenceUtcDate.Kind == DateTimeKind.Utc ? referenceUtcDate.Date : referenceUtcDate.ToUniversalTime().Date;
+        return new DateTimeOffset(date, TimeSpan.Zero).ToUnixTimeMilliseconds() + utcTimeOfDayMs;
+    }
+
+    /// <summary>Combines today's UTC date with milliseconds-since-midnight into a Unix epoch ms timestamp.</summary>
+    public static long ComputeUtcEpochMs(int utcTimeOfDayMs) => ComputeUtcEpochMs(DateTime.UtcNow, utcTimeOfDayMs);
+
     private readonly IGpsService _gpsService;
     private readonly ConfigurationStore _configStore;
 
@@ -142,10 +152,15 @@ public class NmeaParserServiceFast
             Hdop = state.Hdop,
             DifferentialAge = state.DifferentialAge,
             HasDualHeading = state.HasDualHeading,
+            // the sentence's own roll, calibrated, as the pipeline's fix carries it (fork, Sourcery on fork #656)
+            ImuRoll = state.RollValid ? state.Roll : 0,
+            RollRead = state.RollValid,
+            RollValid = state.RollValid,
+            RollSent = state.RollValid ? state.RollSent : double.NaN,
             SentenceType = state.SentenceType,
-            Timestamp = DateTime.UtcNow,
             UtcTimeOfDayMs = state.UtcTimeOfDayMs,
-            UtcEpochMs = state.UtcEpochMs
+            UtcEpochMs = state.UtcTimeOfDayMs >= 0 ? ComputeUtcEpochMs(state.UtcTimeOfDayMs) : 0,
+            Timestamp = DateTime.UtcNow
         };
 
         _gpsService.UpdateGpsData(_gpsData);
@@ -235,8 +250,6 @@ public class NmeaParserServiceFast
             // $GPGGA, $GNVTG, $GNHPR, $INHPR…: one member of a multi-sentence epoch.
             var type = data.Slice(3, 3);
             EpochMemberData member = default;
-            member.UtcCentiseconds = -1;
-            member.UtcTimeOfDayMs = -1;
             bool known = true, decoded;
             if (type.SequenceEqual(GGA)) decoded = DecodeGga(body, commas, fieldCount, ref member);
             else if (type.SequenceEqual(GNS)) decoded = DecodeGns(body, commas, fieldCount, ref member);
@@ -382,7 +395,7 @@ public class NmeaParserServiceFast
             && Utf8Parser.TryParse(rollField, out int rawRoll, out _))
         {
             state.Roll = rawRoll * 0.1;
-            ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         else
@@ -429,10 +442,10 @@ public class NmeaParserServiceFast
         state.ImuHeading = 0;
         state.ImuValid = false;
 
-        if (rollField.Length > 0)
+        // a roll field that does not read is no roll (fork, Sourcery on fork #656): it was taken as a roll of 0
+        if (rollField.Length > 0 && Utf8Parser.TryParse(rollField, out state.Roll, out _))
         {
-            Utf8Parser.TryParse(rollField, out state.Roll, out _);
-            ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         else
@@ -445,26 +458,13 @@ public class NmeaParserServiceFast
         return true;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static long ComputeUtcEpochMs(int timeOfDayMs)
-    {
-        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (timeOfDayMs < 0) return nowMs;
-        long todayMidnight = nowMs - (nowMs % 86_400_000L);
-        long candidate = todayMidnight + timeOfDayMs;
-        if (candidate - nowMs > 43_200_000L) candidate -= 86_400_000L;
-        else if (nowMs - candidate > 43_200_000L) candidate += 86_400_000L;
-        return candidate;
-    }
-
     /// <summary>Fields 1-11, identical between $PANDA and $PAOGI (the GGA part).</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void DecodeAogPositionFields(ReadOnlySpan<byte> data, Span<int> commas, ref VehicleState state)
     {
-        // Parse time (field 1)
+        // Parse UTC time (field 1): HHMMSS.SS(S) -> ms since midnight
         var timeField = GetField(data, commas, FIELD_TIME);
-        state.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
-        state.UtcEpochMs = ComputeUtcEpochMs(state.UtcTimeOfDayMs);
+        state.UtcTimeOfDayMs = ParseUtcTimeOfDayMs(timeField);
 
         // Parse latitude (field 2): DDMM.MMMMM
         var latField = GetField(data, commas, FIELD_LAT);
@@ -581,10 +581,6 @@ public class NmeaParserServiceFast
             return false;
 
         // Signed decimal degrees, not DDMM.MMMM
-        var timeField = GetField(data, commas, FIELD_TIME);
-        state.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
-        state.UtcEpochMs = ComputeUtcEpochMs(state.UtcTimeOfDayMs);
-
         if (!Utf8Parser.TryParse(lonField, out state.Longitude, out _)) return false;
         if (!Utf8Parser.TryParse(latField, out state.Latitude, out _)) return false;
         Utf8Parser.TryParse(altField, out state.Altitude, out _);
@@ -620,7 +616,7 @@ public class NmeaParserServiceFast
         if (headingQuality == KSXT_QUALITY_RTK_FIXED && rollField.Length > 0
             && Utf8Parser.TryParse(rollField, out state.Roll, out _))
         {
-            ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         else
@@ -673,6 +669,28 @@ public class NmeaParserServiceFast
 
     private static bool IsUpper(byte b) => b >= 'A' && b <= 'Z';
 
+    private static int ParseUtcTimeOfDayMs(ReadOnlySpan<byte> field)
+    {
+        if (field.Length < 6) return -1;
+        int hh = (field[0] - '0') * 10 + (field[1] - '0');
+        int mm = (field[2] - '0') * 10 + (field[3] - '0');
+        int ss = (field[4] - '0') * 10 + (field[5] - '0');
+        if ((uint)hh > 23 || (uint)mm > 59 || (uint)ss > 59) return -1;
+        int ms = 0;
+        if (field.Length > 7 && field[6] == '.')
+        {
+            int scale = 100;
+            for (int i = 7; i < field.Length && scale > 0; i++)
+            {
+                int d = field[i] - '0';
+                if ((uint)d > 9) break;
+                ms += d * scale;
+                scale /= 10;
+            }
+        }
+        return ((hh * 60 + mm) * 60 + ss) * 1000 + ms;
+    }
+
     /// <summary>hhmmss.ss → centiseconds since midnight, or -1 when empty or malformed.</summary>
     private static int ParseUtc(ReadOnlySpan<byte> field)
     {
@@ -690,9 +708,7 @@ public class NmeaParserServiceFast
     {
         if (fieldCount < 10) return false;
         m.Kind = EpochMembers.Position;
-        var timeField = GetField(data, commas, 1);
-        m.UtcCentiseconds = ParseUtc(timeField);
-        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
+        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
         DecodePositionFields(data, commas, 2, ref m);
         var fix = GetField(data, commas, 6);
         if (fix.Length > 0) Utf8Parser.TryParse(fix, out m.FixQuality, out _);
@@ -720,9 +736,7 @@ public class NmeaParserServiceFast
         if (fieldCount < 10) return false;
         m.Kind = EpochMembers.Position;
         m.IsGns = true;
-        var timeField = GetField(data, commas, 1);
-        m.UtcCentiseconds = ParseUtc(timeField);
-        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
+        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
         DecodePositionFields(data, commas, 2, ref m);
         m.FixQuality = 0;
         foreach (byte mode in GetField(data, commas, 6))
@@ -766,7 +780,6 @@ public class NmeaParserServiceFast
         if (fieldCount < 6) return false;
         m.Kind = EpochMembers.Vtg;
         m.UtcCentiseconds = -1;
-        m.UtcTimeOfDayMs = -1;
         var track = GetField(data, commas, 1);
         if (track.Length > 0) Utf8Parser.TryParse(track, out m.TrackDeg, out _);
         var kmh = fieldCount > 7 ? GetField(data, commas, 7) : ReadOnlySpan<byte>.Empty;
@@ -787,9 +800,7 @@ public class NmeaParserServiceFast
     {
         if (fieldCount < 6) return false;
         m.Kind = EpochMembers.Hpr;
-        var timeField = GetField(data, commas, 1);
-        m.UtcCentiseconds = ParseUtc(timeField);
-        m.UtcTimeOfDayMs = timeField.Length > 0 ? DataQuality.FixTimeSensor.ParseTimeFieldMs(timeField) : -1;
+        m.UtcCentiseconds = ParseUtc(GetField(data, commas, 1));
         int qf = 0;
         var qfField = GetField(data, commas, 5);
         if (qfField.Length > 0) Utf8Parser.TryParse(qfField, out qf, out _);
@@ -806,7 +817,6 @@ public class NmeaParserServiceFast
         if (fieldCount < 2) return false;
         m.Kind = EpochMembers.Hdt;
         m.UtcCentiseconds = -1;
-        m.UtcTimeOfDayMs = -1;
         var heading = GetField(data, commas, 1);
         m.HeadingValid = heading.Length > 0 && Utf8Parser.TryParse(heading, out m.HeadingDeg, out _);
         return true;
@@ -818,7 +828,6 @@ public class NmeaParserServiceFast
         if (fieldCount < 2) return false;
         m.Kind = EpochMembers.Ths;
         m.UtcCentiseconds = -1;
-        m.UtcTimeOfDayMs = -1;
         var heading = GetField(data, commas, 1);
         var mode = fieldCount > 2 ? GetField(data, commas, 2) : ReadOnlySpan<byte>.Empty;
         bool modeOk = mode.Length > 0 && mode[0] != 'V';
@@ -934,7 +943,7 @@ public class NmeaParserServiceFast
         state.RollValid = false;
         if (Utf8Parser.TryParse(GetField(body, commas, INS_ROLL), out state.Roll, out _))
         {
-            ApplyAhrsRollCalibration(ref state.Roll, configStore);
+            CalibrateRoll(ref state, configStore);
             state.RollValid = true;
         }
         state.Pitch = 0;
@@ -1019,6 +1028,14 @@ public class NmeaParserServiceFast
     /// raw uncalibrated IMU roll, and the operator's "Zero Roll" tap in
     /// the Roll-calibration wizard step has no effect on live readings.
     /// </summary>
+    /// <summary>A sentence's roll calibrated (<see cref="ApplyAhrsRollCalibration"/>), the roll as sent kept beside it
+    /// (<see cref="VehicleState.RollSent"/>; fork only).</summary>
+    internal static void CalibrateRoll(ref VehicleState state, ConfigurationStore configStore)
+    {
+        state.RollSent = state.Roll;
+        ApplyAhrsRollCalibration(ref state.Roll, configStore);
+    }
+
     internal static void ApplyAhrsRollCalibration(ref double roll, ConfigurationStore configStore)
     {
         var ahrs = configStore.Ahrs;

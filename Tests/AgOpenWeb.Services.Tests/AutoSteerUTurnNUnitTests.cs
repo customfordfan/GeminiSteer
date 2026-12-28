@@ -994,12 +994,11 @@ public class AutoSteerUTurnNUnitTests
     }
 
     /// <summary>
-    /// Switching the YouTurn toggle off mid-turn still drops the turn (AgOpenGPS
-    /// ResetYouTurn on btnAutoYouTurn off) — but only on that edge: a manual turn
-    /// requested afterwards, with the toggle still off, runs.
+    /// Switching the YouTurn toggle off mid-turn leaves the turn being driven alone, a manual one too: it completes
+    /// (#1147), AutoSteer still on, on the next pass. A manual turn requested afterwards, with the toggle still off, runs.
     /// </summary>
     [Test]
-    public void YouTurnToggleOff_ClearsTurnOnce_ThenManualTurnsStillRun()
+    public void YouTurnToggleOff_MidTurn_TurnCompletes_ThenManualTurnsStillRun()
     {
         for (int i = 0; i < 3; i++)
             ConfigurationStore.Instance.Tool.SetSectionWidth(i, 400.0);
@@ -1030,11 +1029,20 @@ public class AutoSteerUTurnNUnitTests
         _pipeline.SetYouTurnEnabled(false);
         DriveWithFeedback(ref lat, ref lon, ref hdg, 8.0, 12, "off", all);
         var afterOff = all[^1].r;
-        Assert.That(afterOff.YouTurn?.IsExecuting ?? true, Is.False, "Toggling off mid-turn must drop the turn");
-        Assert.That(afterOff.YouTurn?.TurnPath, Is.Null, "…and clear its path from the map");
+        Assert.That(afterOff.YouTurn?.IsExecuting ?? false, Is.True, "Toggling off mid-turn must leave the turn to its end");
+        Assert.That(afterOff.YouTurn?.TurnPath, Is.Not.Null, "…with its path on the map");
 
-        // Settle back on a line, then request another manual turn with the toggle still off.
-        DriveWithFeedback(ref lat, ref lon, ref hdg, 8.0, 150, "settle", all);
+        // Let it finish and settle on the pass it lands on, then request another manual turn with the toggle still off.
+        DriveWithFeedback(ref lat, ref lon, ref hdg, 8.0, 400, "settle", all);
+        var settle = all.Where(x => x.phase == "settle").Select(x => x.r).ToList();
+        Assert.That(settle.Any(r => r.YouTurn is { JustCompleted: true }), Is.True, "The turn is finished");
+        Assert.That(all.Any(x => x.r.AutoSteerDisengagedThisCycle), Is.False, "AutoSteer stays on");
+        var landed = settle[^1];
+        Assert.That(landed.YouTurn?.IsExecuting ?? false, Is.False, "One turn, and no other");
+        Assert.That(landed.YouTurn?.TurnPath, Is.Null, "…its path off the map");
+        // Pass 0 runs half a tool width right of the reference (PassGeometry), the pass to its right a whole one more.
+        double nextPassE = abEasting + 1.5 * ConfigurationStore.Instance.ActualToolWidth;
+        Assert.That(landed.Easting, Is.EqualTo(nextPassE).Within(0.2), "On the next pass");
         _intents.RequestManualYouTurn(turnLeft: true);
         DriveWithFeedback(ref lat, ref lon, ref hdg, 8.0, 400, "turn2", all);
         var turn2 = all.Where(x => x.phase == "turn2").Select(x => x.r).ToList();

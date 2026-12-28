@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 
 using AgOpenWeb.Models;
+using AgOpenWeb.Models.Calibration;
 using AgOpenWeb.Services.Interfaces;
 
 using CommunityToolkit.Mvvm.Input;
@@ -155,10 +157,15 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
     };
 
     private string _phaseResult = "";
+    /// <summary>What the test found, or why it stopped. Each new text also goes to the log.</summary>
     public string PhaseResult
     {
         get => _phaseResult;
-        set => SetProperty(ref _phaseResult, value);
+        set
+        {
+            if (SetProperty(ref _phaseResult, value))
+                LogLines(value);
+        }
     }
 
     private double _progress;
@@ -251,6 +258,14 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
     /// <summary>True when hardware is connected and sending data.</summary>
     public bool HasHardware => _autoSteerService != null;
 
+    /// <summary>Under this the tractor stands still for the result's hint: the tyres hold the wheels, and the steering
+    /// moves from a lower PWM at walking pace (57 standing, 48 at walking pace on a tester's tractor, 18 Nov 2026).</summary>
+    internal const double StandingStillKmh = 1.0;
+
+    // The tractor's speed from the last vehicle state (StateUpdated), km/h; NaN until one has come. Written on the
+    // thread that raises it, read by the ramp on the host loop: one double, read whole.
+    private double _speedKmh = double.NaN;
+
     // =========================================================================
     // Commands
     // =========================================================================
@@ -281,6 +296,10 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
     /// and re-run the ramp once. Restore the operator's original Kp on
     /// every exit path, and return to centre with AutoSteer off (#154).
     /// </summary>
+    /// <summary>The ramp's readings in the calibration history: the pass (1 after Invert Motor was flipped), the gain,
+    /// the wheels' move from where the pass started and the module's PWM.</summary>
+    private static readonly string[] RampColumns = { "pass", "kp", "movedDeg", "modulePwm" };
+
     internal async Task RunKpRampAsync()
     {
         Phase = CalibrationPhase.RampingPWM;
@@ -299,6 +318,36 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
         // Until the wheels have moved toward the target the motor direction is unknown:
         // nothing may hold or centre them at a real gain (a backwards motor runs away).
         bool directionConfirmed = false;
+        bool kept = false;
+        double rampStart = double.NaN;
+        bool flipped = false;
+        int? minPwmFound = null;
+        double speedAtReading = double.NaN;
+        // Every reading of the ramp: the pass (1 after Invert Motor was flipped), the gain, the angle and the module's PWM.
+        var readings = new List<double[]>();
+        // What the ramp read, in the vehicle's calibration history whatever it ended in (fork only).
+        void Keep(string outcome, string summary, SteerModuleData? at = null)
+        {
+            kept = true;
+            var record = new CalibrationRecord(CalibrationKinds.MotorTest, outcome, summary)
+                .Value("minPwmBefore", originalMinPwm)
+                .Value("maxPwm", autoSteerConfig.MaxPwm)
+                .Value("kpBefore", _operatorKp)
+                .Value("rampMinPwm", Math.Min(originalMinPwm, RampMinPwm))
+                .Value("kpReached", CurrentKp)
+                .Value("startAngleDeg", rampStart)
+                .Value("invertMotor", autoSteerConfig.InvertMotor)
+                .Value("invertMotorFlipped", flipped);
+            if (at is { } m)
+                record.Value("angleDeg", m.ActualSteerAngle).Value("modulePwm", m.PwmDisplay);
+            if (minPwmFound is { } found)
+                record.Value("minPwmFound", found);
+            if (double.IsFinite(speedAtReading))
+                record.Value("speedKmh", speedAtReading);
+            foreach (var row in readings)
+                record.Row("ramp", RampColumns, row);
+            _configService.Store.Calibrations.Add(record);
+        }
 
         try
         {
@@ -330,6 +379,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                 // wheel slightly off-center, and the operator may have
                 // touched it between passes.
                 double startAngle = GetCurrentSteerAngle();
+                rampStart = startAngle;
                 double target = startAngle + TargetAngleDeltaDeg;
                 _autoSteerService?.SetFreeDriveAngle(target);
 
@@ -357,6 +407,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                     var module = GetCurrentModuleData();
                     LiveSteerAngle = Math.Round(module.ActualSteerAngle, 1);
                     ReportedModulePwm = module.PwmDisplay;
+                    readings.Add(new double[] { invertTried ? 1 : 0, kp, module.ActualSteerAngle - startAngle, module.PwmDisplay });
 
                     double delta = module.ActualSteerAngle - startAngle;
 
@@ -370,6 +421,8 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                             "Runaway detected — the wheel moved more than " +
                             $"{RunawayLimitDeg:F0}° from the start position. " +
                             "Stopping for safety. Check WAS calibration and motor wiring.";
+                        Keep(CalibrationOutcomes.NotSet, "Runaway: the wheels moved more than " +
+                            string.Create(CultureInfo.InvariantCulture, $"{RunawayLimitDeg:F0}° from the start."), module);
                         Phase = CalibrationPhase.RampResult;
                         return;
                     }
@@ -386,6 +439,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                                 $"The wheels don't move at full power (PWM {module.PwmDisplay}). " +
                                 "Hands on the wheel, the wheels against a stop, or the motor not driving? " +
                                 "Free them and press Start again.";
+                            Keep(CalibrationOutcomes.NotSet, $"The wheels did not move at full power (PWM {module.PwmDisplay}).", module);
                             Phase = CalibrationPhase.RampResult;
                             return;
                         }
@@ -398,6 +452,8 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                     {
                         module = await AtRestAsync(module, token);
                         DetectedMinPwm = module.PwmDisplay;
+                        minPwmFound = DetectedMinPwm;
+                        speedAtReading = Volatile.Read(ref _speedKmh);
                         // Apply it now, as the CPD and Ackermann steps apply theirs, so Next
                         // keeps it. (The step once saved it only after a max angle part of
                         // its own, which the web wizard never ran; the max steer angle step
@@ -415,6 +471,10 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                         DetectedInvertMotor = autoSteerConfig.InvertMotor;
                         detected = true;
                         directionConfirmed = true;
+                        Keep(minPwmStalled ? CalibrationOutcomes.NotSet : CalibrationOutcomes.Set, minPwmStalled
+                                ? $"Minimum PWM read {DetectedMinPwm}: stalled (two thirds of the maximum PWM or more), not saved."
+                                : $"Minimum PWM {originalMinPwm} -> {DetectedMinPwm}, motor {(DetectedInvertMotor ? "inverted" : "normal")}.",
+                            module);
                     }
                     else
                     {
@@ -429,9 +489,15 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                         $"Motor direction: {(DetectedInvertMotor ? "Inverted" : "Normal")}\n" +
                         $"Minimum PWM: {DetectedMinPwm}" +
                         (minPwmStalled
-                            ? string.Create(CultureInfo.InvariantCulture, $"\nNot saved: two thirds of the maximum PWM or more means the wheels stalled. Minimum PWM stays {originalMinPwm}. Free the wheels and run the test again.") +
-                              " Standing still the tyres hold the wheels: run it at walking pace."
-                            : "");
+                            ? string.Create(CultureInfo.InvariantCulture, $"\n{WarningMark}Not saved: two thirds of the maximum PWM or more means the wheels stalled. Minimum PWM stays {originalMinPwm}. Free the wheels and run the test again.") +
+                              " Standing still the tyres hold the wheels: run it at walking pace." +
+                              " On a hydraulic valve block, a relief valve set too low stalls them too: the Maximum Steering Angle step shows what to check."
+                            : speedAtReading < StandingStillKmh
+                                // Saved standing still with nothing said, the minimum was the tyres' hold, higher than
+                                // the steering needs while driving (Sourcery on fork #286).
+                                ? "\nRead standing still: the tyres hold the wheels, so while driving the steering may move from a lower PWM. " +
+                                  "Run the test again at walking pace to check."
+                                : "");
                     TestDone = true; // the ramp ran to its end: the Finish page won't list it
                     Phase = CalibrationPhase.RampResult;
                     return;
@@ -449,6 +515,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                     autoSteerConfig.InvertMotor = !autoSteerConfig.InvertMotor;
                     DetectedInvertMotor = autoSteerConfig.InvertMotor;
                     invertTried = true;
+                    flipped = !flipped;
                     autoSteerConfig.ProportionalGain = KpRampStartInclusive;
                     await DelayFunc(500, token);
                     // Arm again (holding where the wheels are) and restart the ramp from
@@ -470,6 +537,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                         "This usually means the motor leads are swapped or the " +
                         "WAS direction (Invert WAS) is wrong. Re-check wiring " +
                         "and the WAS step.";
+                    Keep(CalibrationOutcomes.NotSet, "The motor turned the wrong way in both modes.");
                     Phase = CalibrationPhase.RampResult;
                     return;
                 }
@@ -479,6 +547,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
                 PhaseResult =
                     $"No wheel movement detected up to Kp={KpRampEndInclusive}. " +
                     "Check motor wiring, MaxPWM, and supply voltage.";
+                Keep(CalibrationOutcomes.NotSet, $"No wheel movement up to Kp {KpRampEndInclusive}.");
                 Phase = CalibrationPhase.RampResult;
                 return;
             }
@@ -487,6 +556,8 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
         {
             // Cooperative cancel; the finally block restores Kp and
             // disables free drive.
+            if (!kept && CurrentKp > 0)
+                Keep(CalibrationOutcomes.Stopped, $"Stopped at Kp {CurrentKp}.");
         }
         finally
         {
@@ -624,6 +695,7 @@ public class AutoMotorCalibrationStepViewModel : SwitchGatedWizardStep
     {
         if (_autoSteerService == null)
             return;
+        Volatile.Write(ref _speedKmh, snapshot.SpeedKmh);
         var steerData = _autoSteerService.LastSteerData;
         LiveSteerAngle = Math.Round(steerData.ActualSteerAngle, 1);
         ReportedModulePwm = steerData.PwmDisplay;

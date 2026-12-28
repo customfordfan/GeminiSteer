@@ -590,5 +590,45 @@ public sealed class BadOperator : Operator
             await Cmd("headland.wholeBoundary", "12");
             await CloseField();
         });
+        await GroundFileMischief("a photo renamed elevation.bin", "elevation.bin", new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 });
+        await GroundFileMischief("an elevation.csv saved by a spreadsheet as text", "elevation.csv",
+            System.Text.Encoding.UTF8.GetBytes("Breite;Länge;Höhe\r\nabc;def;\r\n;;;;;;;;;;\r\n"));
+    }
+
+    /// <summary>A file that is not ground points is put in the closed field's folder under the ground's name: the field
+    /// still opens, what is driven then is kept, and the operator's file is not destroyed.</summary>
+    private async Task GroundFileMischief(string what, string fileName, byte[] rubbish)
+    {
+        await Fresh("ground");
+        var name = S.Last.FieldName;
+        string dir = Path.Combine(R.FieldsDir, name);
+        var p = _f.InsidePoint();
+        await S.Step($"{what} is put in the field's folder; open the field, drive 60 m, close it", async () =>
+        {
+            await CloseField();
+            await FieldGround.PointsAsync(R, name); // written out before the file is put there
+            foreach (var f in Directory.GetFiles(dir, "elevation*")) File.Delete(f);
+            await File.WriteAllBytesAsync(Path.Combine(dir, fileName), rubbish);
+            await OpenField(name);
+            S.Check(await R.ReadAsync(() => R.Vm.IsFieldOpen), Severity.Bug, $"the field did not open with {what} in its folder");
+            await FieldGround.FollowAsync(R);
+            await R.PlaceAsync(p.Lat, p.Lon, 0);
+            await R.DriveAsync(new[] { p, Geo.Offset(p, 0, 60) });
+            await CloseField();
+        }, Expect.Any);
+        int points = await FieldGround.PointsAsync(R, name);
+        S.Check(points >= 40, Severity.Bug, $"{what}: {points} ground points kept after driving 60 m");
+        bool kept = Directory.GetFiles(dir, "elevation*").Any(f => Holds(f, rubbish));
+        S.Check(kept, Severity.Bug, $"{what}: the file put there is gone from the folder");
+    }
+
+    private static bool Holds(string file, byte[] bytes)
+    {
+        using Stream s = file.EndsWith(".gz", StringComparison.Ordinal)
+            ? new System.IO.Compression.GZipStream(File.OpenRead(file), System.IO.Compression.CompressionMode.Decompress)
+            : File.OpenRead(file);
+        using var m = new MemoryStream();
+        s.CopyTo(m);
+        return m.ToArray().AsSpan().SequenceEqual(bytes);
     }
 }

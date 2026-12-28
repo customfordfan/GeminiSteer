@@ -25,11 +25,18 @@ public sealed class GpsDataRecorder
     private readonly GpsRecord[] _buffer;
     private int _writeIndex;
     private int _count;
+    private long _total; // every record made, never reset: where the day's file reads on from (fork only)
     private readonly object _lock = new();
 
-    /// <summary>Number of records to keep (at 10 Hz = 5 minutes). It was 60 s, and dumps
-    /// taken a minute or two after a problem held only the aftermath (#156).</summary>
-    public const int BufferSize = 3000;
+    /// <summary>How long a dump's log reaches back. It was 60 s, and dumps taken a minute or two after a
+    /// problem held only the aftermath (#156).</summary>
+    public static readonly TimeSpan Kept = TimeSpan.FromMinutes(5);
+
+    /// <summary>Records held: <see cref="Kept"/> at the fastest source there is, the simulator's fix every
+    /// 33 ms (9,091). It was 3,000, five minutes of a 10 Hz receiver, and a dump made on the simulator held
+    /// 99 seconds. A receiver's 10 Hz fills a third of it; the export leaves out what is older than
+    /// <see cref="Kept"/>, so its dump is the five minutes it was.</summary>
+    public const int BufferSize = 9200;
 
     /// <summary>
     /// Last captured TurnPath, retained for the debug-dump sidecar. Cleared
@@ -40,6 +47,9 @@ public sealed class GpsDataRecorder
     /// the path that caused it.
     /// </summary>
     private IReadOnlyList<Vec3>? _lastTurnPath;
+
+    /// <summary>The clock a record is timed by; a test's own, to feed minutes of fixes at once.</summary>
+    internal Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
 
     public GpsDataRecorder()
     {
@@ -67,7 +77,7 @@ public sealed class GpsDataRecorder
 
         var record = new GpsRecord
         {
-            Timestamp = DateTime.UtcNow,
+            Timestamp = UtcNow(),
             Easting = result.Easting,
             Northing = result.Northing,
             Heading = result.Heading,
@@ -98,6 +108,9 @@ public sealed class GpsDataRecorder
             IsReverse = result.IsReverse,
             IsDualHeadingMissing = result.IsDualHeadingMissing,
             DifferentialAge = result.DifferentialAge,
+            Satellites = result.SatelliteCount,
+            Hdop = result.Hdop,
+            RtkHoldM = result.RtkHoldM,
         };
 
         lock (_lock)
@@ -105,11 +118,134 @@ public sealed class GpsDataRecorder
             _buffer[_writeIndex] = record;
             _writeIndex = (_writeIndex + 1) % BufferSize;
             if (_count < BufferSize) _count++;
+            _total++;
         }
     }
 
+    /// <summary>Every record made so far, the ones no longer kept too: a reader that keeps the number it read on to
+    /// (<see cref="CopySince"/>) gets each record once (fork only).</summary>
+    public long Total { get { lock (_lock) return _total; } }
+
     /// <summary>
-    /// Export all recorded data as CSV string for inclusion in debug dump.
+    /// The records made after the first <paramref name="from"/> (a <see cref="Total"/> read before), oldest first, into
+    /// <paramref name="into"/> as far as it holds; how many were copied. <paramref name="next"/> is the number to read
+    /// on from; <paramref name="lost"/> the records made since <paramref name="from"/> that the ring no longer holds (it
+    /// keeps the last <see cref="BufferSize"/>). Copied under the lock <see cref="Record"/> takes, into the caller's own
+    /// array: nothing is made. For the whole day's file (<c>DayLogService</c>, fork only).
+    /// </summary>
+    internal int CopySince(long from, GpsRecord[] into, out long next, out long lost)
+    {
+        lock (_lock)
+        {
+            long oldest = _total - _count;              // the number of the oldest record kept
+            long start = Math.Max(from, oldest);
+            lost = start - from;
+            int n = (int)Math.Min(_total - start, into.Length);
+            int first = (_count < BufferSize ? 0 : _writeIndex) + (int)(start - oldest);
+            for (int i = 0; i < n; i++)
+                into[i] = _buffer[(first + i) % BufferSize];
+            next = start + n;
+            return n;
+        }
+    }
+
+    /// <summary>The columns of <c>gps_data_log.csv</c>, its first line (without the line's end); the whole day's file has
+    /// the same (fork only).</summary>
+    internal const string Header =
+        "timestamp,easting,northing,heading,speed,fix,roll," +
+        "tool_e,tool_n,tool_h_rad,steer_angle,xte,has_guidance,paths_away," +
+        "autosteer,yt_triggered,yt_executing,headland_dist," +
+        "goal_e,goal_n,goal_dist,forward_dot," +
+        "A,B,ptCount,is_turn_left,anti_tangent_guard_fired," +
+        // Heading inputs (#157): sentence type, its heading field before fusion (dual
+        // heading on PAOGI, IMU heading on PANDA), and the fusion's verdicts.
+        "sentence,sentence_heading,imu_valid,reverse,dual_missing," +
+        // Age of the RTK corrections as the receiver reports it (GGA field 13), seconds.
+        "diff_age," +
+        // Fork only: the satellites and HDOP the receiver reports, and how far the RTK hold keeps the position off the
+        // receiver's (0 not held, RtkLossHold): a receiver that keeps RTK fixed for minutes on old corrections (an
+        // UM982 with a 600 s RTK timeout) still shows fix 4 under trees (Renato, 7 Dec 2026).
+        "sats,hdop,rtk_hold_m";
+
+    /// <summary>One record as a row of <see cref="Header"/>, without the line's end: the dump's rows and the day's file
+    /// write the same. Numbers are formatted into the builder, nothing allocated (the day's file writes every row).</summary>
+    internal static void AppendRow(StringBuilder sb, in GpsRecord r)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        sb.Append(ci, $"{r.Timestamp:HH:mm:ss.fff}"); sb.Append(',');
+        sb.Append(ci, $"{r.Easting:F3}"); sb.Append(',');
+        sb.Append(ci, $"{r.Northing:F3}"); sb.Append(',');
+        sb.Append(ci, $"{r.Heading:F2}"); sb.Append(',');
+        sb.Append(ci, $"{r.Speed:F2}"); sb.Append(',');
+        sb.Append(ci, $"{r.FixQuality}"); sb.Append(',');
+        sb.Append(ci, $"{r.RollDegrees:F2}"); sb.Append(',');
+        sb.Append(ci, $"{r.ToolEasting:F3}"); sb.Append(',');
+        sb.Append(ci, $"{r.ToolNorthing:F3}"); sb.Append(',');
+        sb.Append(ci, $"{r.ToolHeadingRad:F4}"); sb.Append(',');
+        sb.Append(ci, $"{r.SteerAngle:F3}"); sb.Append(',');
+        sb.Append(ci, $"{r.CrossTrackError:F4}"); sb.Append(',');
+        sb.Append(r.HasGuidance ? "1" : "0"); sb.Append(',');
+        // Whole numbers too: a negative pass (a pass left of the line) is written with the current culture's minus
+        // sign by Append(int), which in some languages is not '-' (fork only; official develop the same).
+        sb.Append(ci, $"{r.HowManyPathsAway}"); sb.Append(',');
+        sb.Append(r.IsAutoSteerEngaged ? "1" : "0"); sb.Append(',');
+        sb.Append(r.YouTurnTriggered ? "1" : "0"); sb.Append(',');
+        sb.Append(r.YouTurnExecuting ? "1" : "0"); sb.Append(',');
+        if (r.HeadlandDistance is { } headland) sb.Append(ci, $"{headland:F2}"); sb.Append(',');
+
+        // Goal-trajectory columns. Blank when no goal was published.
+        if (r.GoalEasting.HasValue && r.GoalNorthing.HasValue)
+        {
+            double gE = r.GoalEasting.Value;
+            double gN = r.GoalNorthing.Value;
+            double dx = gE - r.Easting;
+            double dy = gN - r.Northing;
+            double dist = Math.Sqrt(dx * dx + dy * dy);
+            double headingRad = r.Heading * Math.PI / 180.0;
+            double forwardDot = dx * Math.Sin(headingRad) + dy * Math.Cos(headingRad);
+
+            sb.Append(ci, $"{gE:F3}"); sb.Append(',');
+            sb.Append(ci, $"{gN:F3}"); sb.Append(',');
+            sb.Append(ci, $"{dist:F3}"); sb.Append(',');
+            sb.Append(ci, $"{forwardDot:F3}"); sb.Append(',');
+        }
+        else
+        {
+            sb.Append(",,,,");
+        }
+
+        // Path-anchor / direction / guard diagnostic columns.
+        sb.Append(ci, $"{r.PathAnchorA}"); sb.Append(',');
+        sb.Append(ci, $"{r.PathAnchorB}"); sb.Append(',');
+        sb.Append(ci, $"{r.TurnPathPointCount}"); sb.Append(',');
+        sb.Append(r.IsTurnLeft ? "1" : "0"); sb.Append(',');
+        sb.Append(r.AntiTangentGuardFired ? "1" : "0"); sb.Append(',');
+        sb.Append(r.SentenceType switch
+        {
+            GpsSentenceType.Panda => "PANDA",
+            GpsSentenceType.Paogi => "PAOGI",
+            GpsSentenceType.Ksxt => "KSXT",
+            GpsSentenceType.NmeaEpoch => "EPOCH",
+            GpsSentenceType.Inspvax => "INSPVAX",
+            GpsSentenceType.Simulator => "SIM",
+            _ => "",
+        }); sb.Append(',');
+        sb.Append(ci, $"{r.SentenceHeading:F2}"); sb.Append(',');
+        sb.Append(r.ImuValid ? "1" : "0"); sb.Append(',');
+        sb.Append(r.IsReverse ? "1" : "0"); sb.Append(',');
+        sb.Append(r.IsDualHeadingMissing ? "1" : "0"); sb.Append(',');
+        sb.Append(ci, $"{r.DifferentialAge:F1}"); sb.Append(',');
+        // Empty where the sentence does not carry it, not 0 as if the receiver had said so: KSXT has no HDOP, INSPVAX
+        // neither satellites nor HDOP (the parser sets them to 0).
+        if (r.SentenceType != GpsSentenceType.Inspvax) sb.Append(ci, $"{r.Satellites}");
+        sb.Append(',');
+        if (r.SentenceType is not (GpsSentenceType.Inspvax or GpsSentenceType.Ksxt)) sb.Append(ci, $"{r.Hdop:F2}");
+        sb.Append(',');
+        sb.Append(ci, $"{r.RtkHoldM:F3}");
+    }
+
+    /// <summary>
+    /// The last <see cref="Kept"/> of what was recorded, as CSV, for the debug dump.
     /// </summary>
     public string ExportCsv()
     {
@@ -120,87 +256,23 @@ public sealed class GpsDataRecorder
         {
             count = _count;
             start = count < BufferSize ? 0 : _writeIndex;
+            // Oldest first: the ones from before the time kept are left out.
+            if (count > 0)
+            {
+                var from = _buffer[(start + count - 1) % BufferSize].Timestamp - Kept;
+                while (count > 0 && _buffer[start % BufferSize].Timestamp < from) { start++; count--; }
+            }
             snapshot = new GpsRecord[count];
             for (int i = 0; i < count; i++)
                 snapshot[i] = _buffer[(start + i) % BufferSize];
         }
 
         var sb = new StringBuilder();
-        sb.AppendLine("timestamp,easting,northing,heading,speed,fix,roll," +
-            "tool_e,tool_n,tool_h_rad,steer_angle,xte,has_guidance,paths_away," +
-            "autosteer,yt_triggered,yt_executing,headland_dist," +
-            "goal_e,goal_n,goal_dist,forward_dot," +
-            "A,B,ptCount,is_turn_left,anti_tangent_guard_fired," +
-            // Heading inputs (#157): sentence type, its heading field before fusion (dual
-            // heading on PAOGI, IMU heading on PANDA), and the fusion's verdicts.
-            "sentence,sentence_heading,imu_valid,reverse,dual_missing," +
-            // Age of the RTK corrections as the receiver reports it (GGA field 13), seconds.
-            "diff_age");
-
-        var ci = CultureInfo.InvariantCulture;
+        sb.AppendLine(Header);
         foreach (var r in snapshot)
         {
-            sb.Append(r.Timestamp.ToString("HH:mm:ss.fff", ci)); sb.Append(',');
-            sb.Append(r.Easting.ToString("F3", ci)); sb.Append(',');
-            sb.Append(r.Northing.ToString("F3", ci)); sb.Append(',');
-            sb.Append(r.Heading.ToString("F2", ci)); sb.Append(',');
-            sb.Append(r.Speed.ToString("F2", ci)); sb.Append(',');
-            sb.Append(r.FixQuality); sb.Append(',');
-            sb.Append(r.RollDegrees.ToString("F2", ci)); sb.Append(',');
-            sb.Append(r.ToolEasting.ToString("F3", ci)); sb.Append(',');
-            sb.Append(r.ToolNorthing.ToString("F3", ci)); sb.Append(',');
-            sb.Append(r.ToolHeadingRad.ToString("F4", ci)); sb.Append(',');
-            sb.Append(r.SteerAngle.ToString("F3", ci)); sb.Append(',');
-            sb.Append(r.CrossTrackError.ToString("F4", ci)); sb.Append(',');
-            sb.Append(r.HasGuidance ? "1" : "0"); sb.Append(',');
-            sb.Append(r.HowManyPathsAway); sb.Append(',');
-            sb.Append(r.IsAutoSteerEngaged ? "1" : "0"); sb.Append(',');
-            sb.Append(r.YouTurnTriggered ? "1" : "0"); sb.Append(',');
-            sb.Append(r.YouTurnExecuting ? "1" : "0"); sb.Append(',');
-            sb.Append(r.HeadlandDistance?.ToString("F2", ci) ?? ""); sb.Append(',');
-
-            // Goal-trajectory columns. Blank when no goal was published.
-            if (r.GoalEasting.HasValue && r.GoalNorthing.HasValue)
-            {
-                double gE = r.GoalEasting.Value;
-                double gN = r.GoalNorthing.Value;
-                double dx = gE - r.Easting;
-                double dy = gN - r.Northing;
-                double dist = Math.Sqrt(dx * dx + dy * dy);
-                double headingRad = r.Heading * Math.PI / 180.0;
-                double forwardDot = dx * Math.Sin(headingRad) + dy * Math.Cos(headingRad);
-
-                sb.Append(gE.ToString("F3", ci)); sb.Append(',');
-                sb.Append(gN.ToString("F3", ci)); sb.Append(',');
-                sb.Append(dist.ToString("F3", ci)); sb.Append(',');
-                sb.Append(forwardDot.ToString("F3", ci)); sb.Append(',');
-            }
-            else
-            {
-                sb.Append(",,,,");
-            }
-
-            // Path-anchor / direction / guard diagnostic columns.
-            sb.Append(r.PathAnchorA); sb.Append(',');
-            sb.Append(r.PathAnchorB); sb.Append(',');
-            sb.Append(r.TurnPathPointCount); sb.Append(',');
-            sb.Append(r.IsTurnLeft ? "1" : "0"); sb.Append(',');
-            sb.Append(r.AntiTangentGuardFired ? "1" : "0"); sb.Append(',');
-            sb.Append(r.SentenceType switch
-            {
-                GpsSentenceType.Panda => "PANDA",
-                GpsSentenceType.Paogi => "PAOGI",
-                GpsSentenceType.Ksxt => "KSXT",
-                GpsSentenceType.NmeaEpoch => "EPOCH",
-                GpsSentenceType.Inspvax => "INSPVAX",
-                GpsSentenceType.Simulator => "SIM",
-                _ => "",
-            }); sb.Append(',');
-            sb.Append(r.SentenceHeading.ToString("F2", ci)); sb.Append(',');
-            sb.Append(r.ImuValid ? "1" : "0"); sb.Append(',');
-            sb.Append(r.IsReverse ? "1" : "0"); sb.Append(',');
-            sb.Append(r.IsDualHeadingMissing ? "1" : "0"); sb.Append(',');
-            sb.AppendLine(r.DifferentialAge.ToString("F1", ci));
+            AppendRow(sb, r);
+            sb.AppendLine();
         }
 
         return sb.ToString();
@@ -229,7 +301,7 @@ public sealed class GpsDataRecorder
 
     public int Count { get { lock (_lock) return _count; } }
 
-    private struct GpsRecord
+    internal struct GpsRecord
     {
         public DateTime Timestamp;
         public double Easting, Northing, Heading, Speed;
@@ -249,5 +321,7 @@ public sealed class GpsDataRecorder
         public double SentenceHeading;
         public bool ImuValid, IsReverse, IsDualHeadingMissing;
         public double DifferentialAge;
+        public int Satellites;
+        public double Hdop, RtkHoldM;
     }
 }

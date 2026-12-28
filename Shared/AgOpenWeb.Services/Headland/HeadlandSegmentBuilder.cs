@@ -35,6 +35,15 @@ public static class HeadlandSegmentBuilder
 
         double offset = segment.Offset;
 
+        // Wide where the passes end, narrow at the sides: worked out on its own (fork only).
+        if (segment.Type == Models.Headland.HeadlandSegmentType.AlongPasses)
+        {
+            segment.OffsetPoints = segment.BoundaryPoints.Count >= 3
+                ? Models.Headland.HeadlandAlongPasses.Build(segment.BoundaryPoints, segment.PassHeading, offset, segment.SideOffset)
+                : new List<Vec3>();
+            return;
+        }
+
         // For closed polygons (Boundary type or closed curves), use Clipper2 for proper
         // concave handling instead of edge-based offset
         bool isClosed = segment.BoundaryPoints.Count >= 3 &&

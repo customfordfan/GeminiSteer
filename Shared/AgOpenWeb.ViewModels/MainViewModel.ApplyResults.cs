@@ -15,6 +15,13 @@ public partial class MainViewModel
     /// </summary>
     private void OnGpsCycleCompleted(GpsCycleResult result)
     {
+        // The simulator's time-lapse processes its fix on this thread, inside its timer tick,
+        // and steers its next steps by this result: apply it now (fork only).
+        if (_timeLapseOn && _dispatcher.CheckAccess())
+        {
+            ApplyGpsCycleResult(result);
+            return;
+        }
         _dispatcher.Post(() => ApplyGpsCycleResult(result));
     }
 
@@ -36,7 +43,7 @@ public partial class MainViewModel
         long perfAgcT0 = perfAgc ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
         long perfAgcA0 = perfAgc ? GC.GetAllocatedBytesForCurrentThread() : 0;
 
-        // Record for debug dump (ring buffer, last 60 seconds at 10Hz)
+        // Record for debug dump (ring buffer, the last 5 minutes)
         AgOpenWeb.Services.Logging.GpsDataRecorder.Instance.Record(result);
 
         // Work / steer switch → section buttons (#106)
@@ -151,6 +158,8 @@ public partial class MainViewModel
             sy.TurnPath = yt.TurnPath is List<AgOpenWeb.Models.Base.Vec3> tp ? tp : yt.TurnPath?.ToList();
             sy.PathIndex = yt.PathIndex;
             sy.ArcStart = yt.ArcStart;
+            sy.TurnAtObstacle = yt.TurnAtObstacle;
+            sy.TurnAtObstacleIndex = yt.TurnAtObstacleIndex;
             sy.IsTurnLeft = yt.IsTurnLeft;
             sy.NextUTurnDirectionLeftOverride = yt.NextUTurnDirectionLeftOverride;
             sy.LastTurnWasLeft = yt.LastTurnWasLeft;
@@ -321,6 +330,9 @@ public partial class MainViewModel
             HandleFarFromFieldWarning(w);
         }
 
+        // A GPS on a trailed implement, UDP 9990: this fix kept for its fixes of the same instant (fork only)
+        _implementGps.OnCycle(result);
+
         // Section states
         if (result.SectionStates != null)
         {
@@ -354,9 +366,33 @@ public partial class MainViewModel
         if (result.StatusMessage != null)
             StatusMessage = result.StatusMessage;
 
+        // A pass that runs into Go around obstacles with no room either side (a toast).
+        if (result.ObstacleNotice != null)
+            ReportFailure(result.ObstacleNotice);
+
+        // A Go around bend or a U-turn ahead taken too fast: the speed to slow down to (a toast;
+        // the sound came from the pipeline). Fork only.
+        if (result.SlowDownNotice != null)
+            ReportFailure(result.SlowDownNotice);
+
         // A manual U-turn that was refused, a turn that can't be made or was missed (a toast).
         if (result.YouTurnNotice != null)
             ReportFailure(result.YouTurnNotice);
+
+        // RTK lost and the line held, the hold's limit, RTK back (a toast; fork only).
+        if (result.RtkHoldNotice != null)
+            ReportFailure(result.RtkHoldNotice);
+
+        // The way to the start of the pass through the headland, driven or offered, for the map
+        // and the offer's buttons; no way through the headland (a toast). Fork only.
+        State.Operation.LineEntryPath = result.LineEntryPath;
+        State.Operation.LineEntryOfferPass = result.LineEntryOfferPass;
+        if (result.LineEntryNotice != null)
+            ReportFailure(result.LineEntryNotice);
+        // A lateral move onto a pass wholly outside a hard boundary, refused (a toast). Fork only.
+        if (result.PassNotice != null)
+            ReportFailure(result.PassNotice);
+        State.Vehicle.RtkHoldM = result.RtkHoldM;
 
         // Map vehicle/tool/hitch positions are pushed by RenderPose.OnRenderPullTick at
         // 30 Hz (vehicle dead-reckoned to "now" from the estimator, tool/hitch
@@ -373,6 +409,9 @@ public partial class MainViewModel
             ? _simulatorService.SteerAngle
             : _autoSteerService.LastSteerData.ActualSteerAngle;
         _mapService.SetVehicleSteerAngle(steerDeg * Math.PI / 180.0);
+
+        // Tuning on the line (AutoSteer page): one sample per cycle while it runs.
+        _lineTuneViewModel?.OnCycle(result, SelectedTrack);
 
         if (perfAgc)
         {

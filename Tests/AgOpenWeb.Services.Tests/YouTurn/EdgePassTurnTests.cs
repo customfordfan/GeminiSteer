@@ -97,19 +97,23 @@ public class EdgePassTurnTests
             uTurnSkipRows: 0, headlandCalculatedWidth: 16, headlandDistance: distanceToTurnLine);
     }
 
+    // Fork: when no real turn fits, the simple fallback is seated back into the field until it keeps the
+    // U-turn distance from the fence (SimpleFallback, renatorgr/AgOpenWeb#130, #135), so here a turn is made
+    // where the official code refuses and tells the shortfall (OutsideTurnLineBy, used when the seated
+    // fallback doesn't fit either).
     [Test]
-    public void Along_a_fence_with_2m_of_room_no_turn_fits_and_the_shortfall_is_told()
+    public void Along_a_fence_with_2m_of_room_no_real_turn_fits_and_the_fallback_is_seated_back()
     {
         var r = Plan(pass: -8, sameWay: false, left: true, distanceFromBoundary: 2.0);
         Assert.Multiple(() =>
         {
-            Assert.That(r.Path, Is.Null, "no turn of radius 8 fits between pass -8 and the fence beside it");
-            Assert.That(r.UsedFallback, Is.True);
-            Assert.That(r.OutsideTurnLineBy, Is.Not.Null, "the geometry refused it, and says by how much");
-            // The omega's bulb swings about 4.3 m to the fence side at this radius and pass spacing,
-            // the sagitta's about 7.3 m; the pass has 1.9 m.
-            Assert.That(r.OutsideTurnLineBy!.Value, Is.GreaterThan(2.0).And.LessThan(3.0), "what the omega, the closer of the two, lacked");
+            Assert.That(r.UsedFallback, Is.True, "no turn of radius 8 fits between pass -8 and the fence beside it");
+            Assert.That(r.Path, Is.Not.Null, "the fallback seated back into the field");
+            Assert.That(r.Path!.All(p => GeometryMath.IsPointInPolygon(Olival, p.Easting, p.Northing)),
+                Is.True, "inside the fence");
             Assert.That(_log.Lines, Has.Some.Contains("the omega turn instead"), "the sagitta fitted nowhere, so the omega was tried");
+            // Measured as every turn built: the snake weighs it (Sourcery on fork #483).
+            Assert.That(r.UnworkedAtEnds, Is.Not.NaN, "what the fallback leaves to do is measured");
         });
     }
 
@@ -132,11 +136,18 @@ public class EdgePassTurnTests
     }
 
     [Test]
-    public void Along_a_fence_with_3m_of_room_no_turn_fits_and_the_shortfall_is_told()
+    public void Along_a_fence_with_3m_of_room_no_real_turn_fits_and_the_fallback_is_seated_back()
     {
+        // Fork: see the 2 m case above.
         var r = Plan(Strip, new Vec3(0, -200, 0), new Vec3(0, 200, 0), pass: 0, sameWay: true, left: true, distanceFromBoundary: 3.0, distanceToTurnLine: 147);
-        Assert.That(r.Path, Is.Null);
-        Assert.That(r.OutsideTurnLineBy, Is.Not.Null.And.GreaterThan(0.5).And.LessThan(2.5), "the omega's bulb against 3 m of room");
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.UsedFallback, Is.True);
+            Assert.That(r.Path, Is.Not.Null);
+            Assert.That(r.Path!.Max(p => p.Easting), Is.LessThan(10.0 - 3.0), "inside the turn line on the fence side");
+            Assert.That(r.Path!.Max(p => p.Northing), Is.LessThanOrEqualTo(150.0 - 3.0 + 0.01), "the U-turn distance from the fence ahead");
+            Assert.That(r.UnworkedAtEnds, Is.Not.NaN, "what the fallback leaves to do is measured");
+        });
     }
 
     [Test]

@@ -158,9 +158,11 @@ public sealed class SteerMachineLoopService : ISteerMachineLoopService, IDisposa
         {
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
-                var timestamp = Clock.Current.GetTimestamp();
-                Measure(timestamp);
-                Ticked?.Invoke(timestamp);
+                // The delivered rate is measured in real time; the estimator dead-reckons the
+                // tick's pose on the motion clock, in real time or in the simulator's
+                // time-lapse (fork only).
+                Measure(Clock.Current.GetTimestamp());
+                Ticked?.Invoke(MotionClock.GetTimestamp());
             }
         }
         catch (OperationCanceledException)

@@ -6,7 +6,7 @@
 .rc-row { display: flex; align-items: center; justify-content: space-between;
   gap: 10px; font-size: 13px; color: var(--text-2); }
 .rc-tgl { min-width: 60px; height: 32px; border: 1px solid var(--border); border-radius: 6px;
-  background: rgba(var(--ov),0.06); color: var(--text-2); cursor: pointer; font-size: 12px; }
+  background: rgba(var(--ov),0.06); color: var(--text-2); cursor: pointer; font-size: 12px; font-weight: 700; }
 .rc-tgl.on { background: rgba(80,160,255,0.28); border-color: #4a90d9; color: var(--text); }
 .rc-zerobtn { height: 32px; width: auto; padding: 0 16px; }
 .rc-ro { font-variant-numeric: tabular-nums; color: var(--text-muted); }
@@ -23,18 +23,20 @@
 .of-fld .of-input { width: 100%; box-sizing: border-box; } /* a number box's own width ran past the panel */
 .of-fld label { font-size: 11px; color: var(--text-muted); text-align: center; }
 .of-input { height: 34px; border: 1px solid var(--border); border-radius: 6px; background: rgba(var(--ov),0.06);
-  color: var(--text); font-size: 15px; font-weight: 700; text-align: center; }
-.of-hint { text-align: center; font-size: 10px; color: var(--text-muted); margin-top: 6px; }
+  color: var(--text); font: 600 14px ui-monospace, monospace; text-align: center; }
+.of-hint { text-align: center; font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+.of-move { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.of-mvbtn { height: 44px; width: 100%; }
+.of-mvbtn:disabled { opacity: 0.45; cursor: default; }
 /* Recorded Path panel. */
 .rp-tabs { margin-bottom: 8px; }
 .rp-tab { flex: 1; height: 32px; }
-.rp-tab.active { background: rgba(80,160,255,0.28); border-color: #4a90d9; color: var(--text); }
 .rp-tabbody { display: none; flex-direction: column; gap: 8px; }
 .rp-tabbody.active { display: flex; }
 .rp-iconrow { display: flex; gap: 10px; justify-content: center; }
 .rp-iconbtn { display: flex; flex-direction: column; align-items: center; gap: 3px;
   width: 72px; padding: 8px 4px; border: 1px solid var(--border); border-radius: 8px;
-  background: rgba(var(--ov),0.06); color: var(--text-2); cursor: pointer; font-size: 11px; }
+  background: rgba(var(--ov),0.06); color: var(--text-2); cursor: pointer; font-size: 12px; }
 .rp-iconbtn:hover { background: rgba(var(--ov),0.12); }
 .rp-iconbtn img { width: 36px; height: 36px; }
 .rp-ab { font-size: 22px; font-weight: 700; line-height: 36px; color: var(--text); }
@@ -43,14 +45,14 @@
 @keyframes rpblink { 50% { opacity: 0.3; } }
 .rp-saverow { display: none; align-items: center; gap: 8px; }
 .rp-saverow label { font-size: 12px; color: var(--text-muted); }
-.rp-saverow .of-input { flex: 1; text-align: left; font-weight: 400; font-size: 13px; }
+.rp-saverow .of-input { flex: 1; text-align: left; font: 500 13px system-ui, sans-serif; }
 .rp-info { text-align: center; font-size: 11px; color: var(--text-muted); margin-top: 8px; }
 .rp-frow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .rp-frow .fj-jname { flex: 1; cursor: pointer; }
 .rp-del { background: none; border: 0; color: #c97c7c; font-size: 15px; cursor: pointer; padding: 2px 6px; border-radius: 4px; }
 .rp-del:hover { background: rgba(220,60,60,0.25); color: var(--text); }
 /* Boundary recording menu. */
-.bm-panel { width: 470px; }
+.bm-panel { width: 542px; font-family: system-ui, sans-serif; }
 .bm-toolbar { display: flex; gap: 4px; justify-content: space-between; margin-bottom: 10px; }
 /* Icon over its words: a tablet shows no title (tooltip), so the words are always there. */
 .bm-tbtn { position: relative; flex: 1 1 0; min-width: 0; min-height: 70px; padding: 5px 2px 4px;
@@ -59,29 +61,78 @@
   font: inherit; }
 .bm-tbtn:hover { background: rgba(var(--ov),0.12); }
 .bm-tbtn img { width: 32px; height: 32px; flex: none; }
+/* The wheel is 72 x 48 with room each side: shown whole in a 32 px square it was squashed */
+#bm-drivearound img { object-fit: cover; }
 .bm-tbtn:disabled { opacity: 0.35; cursor: default; }
-.bm-tlbl { font-size: 11px; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
+.bm-tlbl { font-size: 12px; line-height: 1.15; text-align: center; overflow-wrap: anywhere; }
 .bm-plus { position: absolute; left: calc(50% + 9px); top: 22px; color: #F5F54D; font-weight: 700; font-size: 15px;
   line-height: 1; text-shadow: 0 0 2px #000; }
-.bm-lhdr { display: grid; grid-template-columns: 1.2fr 1fr 1fr 0.8fr; background: #1565C0; color: #fff;
-  font-weight: 700; font-size: 12px; padding: 6px 8px; border-radius: 6px 6px 0 0; }
-.bm-lhdr span { text-align: center; }
-.bm-lhdr span:first-child { text-align: left; }
-.bm-list { background: rgba(var(--ov),0.03); border-radius: 0 0 6px 6px; max-height: 220px; overflow-y: auto; }
-.bm-row { display: grid; grid-template-columns: 1.2fr 1fr 1fr 0.8fr; align-items: center; padding: 8px;
-  font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--bg-raised); }
+.bm-lhdr { display: grid; grid-template-columns: 40px 1fr 0.9fr 0.85fr 0.85fr 0.85fr 0.75fr; align-items: center; background: #1565C0; color: #fff;
+  font-weight: 700; font-size: 12px; padding: 4px 8px; border-radius: 6px 6px 0 0; gap: 2px; }
+.bm-lhdr > span { text-align: center; }
+.bm-lhdr > span:first-of-type { text-align: left; }
+/* A choice's title: tap to give every obstacle that choice. */
+.bm-colhdr { min-height: 40px; border: 1px solid rgba(255,255,255,0.35); border-radius: 6px; background: rgba(255,255,255,0.1);
+  color: #fff; font: inherit; font-size: 11px; line-height: 1.15; cursor: pointer; padding: 2px; display: flex;
+  flex-direction: column; align-items: center; justify-content: center; gap: 2px; }
+.bm-colhdr:hover { background: rgba(255,255,255,0.2); }
+.bm-list { background: rgba(var(--ov),0.03); border-radius: 0 0 6px 6px; max-height: min(46vh, 400px); overflow-y: auto; }
+.bm-row { display: grid; grid-template-columns: 40px 1fr 0.9fr 0.85fr 0.85fr 0.85fr 0.75fr; align-items: center; padding: 4px 8px;
+  font-size: 13px; cursor: pointer; border-bottom: 1px solid var(--bg-raised); gap: 2px; min-height: 40px; }
 .bm-row.sel { background: var(--sel); }
-.bm-row span { text-align: center; }
+.bm-row > span { text-align: center; }
 .bm-row .bm-name { text-align: left; }
+.bm-row .bm-none { grid-column: span 3; color: var(--text-dim); }
 .bm-flag { padding: 2px 8px; border-radius: 4px; font-size: 12px; }
 .bm-flag.on { background: rgba(80,200,120,0.3); color: #6de29a; }
 .bm-flag.off { color: var(--text-dim); }
+.bm-flag.low { background: rgba(150,100,50,0.35); color: #e8b47a; } /* a low obstacle, a ditch (fork only) */
+/* One choice cell per row and choice: the lit one is the obstacle's choice. */
+.bm-choice { height: 36px; border: 1px solid var(--border); border-radius: 6px; background: transparent; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; }
+.bm-choice.on { background: rgba(var(--ov),0.14); border-color: var(--text-muted); }
+/* The colours the obstacles have on the map (map-draw.js SKP.boundaryInner / GoRound / DriveThru). */
+.bm-dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid; box-sizing: border-box; }
+.bm-dot.k1 { border-color: rgb(245,245,77); }
+.bm-dot.k2 { border-color: rgb(77,208,245); }
+.bm-dot.k3 { border-color: rgb(176,176,176); border-style: dashed; }
+.bm-choice.on .bm-dot.k1 { background: rgb(245,245,77); }
+.bm-choice.on .bm-dot.k2 { background: rgb(77,208,245); }
+.bm-choice.on .bm-dot.k3 { background: rgb(176,176,176); }
+.bm-hint { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+/* Ticking obstacles to delete several at once: a box in front of each obstacle and in the
+   title; the ticked ones outlined red on the map (map-draw.js SKP.boundaryTicked). */
+.bm-tick { width: 40px; height: 36px; border: 0; background: transparent; cursor: pointer; padding: 0;
+  display: flex; align-items: center; justify-content: center; }
+.bm-box { width: 22px; height: 22px; box-sizing: border-box; border: 2px solid var(--text-muted); border-radius: 4px;
+  display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 700; line-height: 1; color: #fff; }
+.bm-lhdr .bm-box { border-color: rgba(255,255,255,0.8); }
+.bm-tick.on .bm-box { background: rgb(229,57,53); border-color: rgb(229,57,53); }
+.bm-tick.on .bm-box::after { content: '\2713'; }
+.bm-tick.some .bm-box { background: rgba(229,57,53,0.55); border-color: rgb(229,57,53); }
+.bm-tick.some .bm-box::after { content: '\2212'; }
+.bm-tickbar { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.bm-tickcount { flex: 1; font-size: 13px; font-weight: 700; color: rgb(239,83,80); }
+.bm-cbtn.bm-danger { border-color: rgb(229,57,53); color: rgb(239,83,80); }
+.bm-cbtn.bm-danger:hover { background: rgba(229,57,53,0.2); }
+/* Round obstacles: the diameter box and the circle buttons under the list. */
+.bm-circ { display: flex; align-items: center; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.bm-circlbl { font-size: 13px; color: var(--text-muted); min-width: 84px; }
+.bm-brk { flex-basis: 100%; height: 0; } /* the tools on a row of their own, under the size */
+.bm-circin { width: 64px; height: 40px; box-sizing: border-box; padding: 0 6px; font: 600 14px ui-monospace, monospace; text-align: right;
+  border: 1px solid var(--border); border-radius: 6px; background: rgba(var(--ov),0.06); color: inherit; }
+.bm-cbtn { height: 40px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: transparent;
+  color: inherit; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+.bm-cbtn:hover { background: rgba(var(--ov),0.12); }
+.bm-cbtn.on { background: rgba(77,208,245,0.25); border-color: rgb(77,208,245); }
+.bm-cbtn:disabled { opacity: 0.35; cursor: default; }
 /* Boundary player. */
 .bp-offrow { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
 .bp-offlbl { font-weight: 700; font-size: 14px; }
 .bp-offin { width: 90px; height: 36px; border: 1px solid var(--border); border-radius: 6px; background: #fff;
-  color: #111; font-size: 20px; font-weight: 700; text-align: center; }
+  color: #111; font: 700 20px ui-monospace, monospace; text-align: center; }
 .bp-offunit { font-size: 13px; color: var(--text-muted); }
+.bp-panel { font-family: system-ui, sans-serif; }
 .bp-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 /* Icon over its words: a tablet shows no title (tooltip). */
 .bp-btn { min-height: 72px; padding: 4px; border: 1px solid var(--border); border-radius: 8px; background: rgba(var(--ov),0.06);

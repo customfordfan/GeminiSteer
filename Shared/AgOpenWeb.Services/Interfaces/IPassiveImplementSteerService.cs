@@ -289,4 +289,10 @@ public interface IPassiveImplementSteerService
     /// Copies fixed-size history rings and computes percentile summaries from pre-allocated histograms.
     /// </summary>
     PassiveImplementSteerDiagnostics GetDiagnosticsSnapshot();
+
+    /// <summary>
+    /// Copies the latest MPC predicted working-point path (east, north metres) into caller-provided spans.
+    /// Zero heap allocations.
+    /// </summary>
+    int CopyPredictedWorkingPath(Span<float> east, Span<float> north) => 0;
 }

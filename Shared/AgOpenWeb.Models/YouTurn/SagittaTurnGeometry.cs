@@ -72,6 +72,96 @@ namespace AgOpenWeb.Models.YouTurn
         }
 
         /// <summary>
+        /// The sagitta turn from any heading (fork only): a counter-arc, then the main arc, both of
+        /// <paramref name="turningRadius"/>, ending on the line through <paramref name="linePoint"/>
+        /// heading <paramref name="lineHeading"/>, the way the line is driven back. From a start on
+        /// the pass at its own heading it is <see cref="BuildOffsetArc"/>; from a start on a Go
+        /// around bend, off the pass and at an angle to it, it still lands on the next pass at its
+        /// heading, where the offset arc, turning 180° from the bend's heading, ended up to 45° off
+        /// it. A line further to the side than that reaches gets an arc, a straight and a quarter circle
+        /// (<see cref="ArcLineArc"/>). Empty when no such turn lands on the line.
+        /// </summary>
+        /// <param name="start">Arc start, on the line the tractor drives.</param>
+        /// <param name="theta">Start heading in radians (clockwise from north).</param>
+        /// <param name="isTurningRight">True to turn right, false to turn left.</param>
+        /// <param name="turningRadius">Turn radius in metres (must be &gt; 0).</param>
+        /// <param name="linePoint">A point of the line the turn lands on.</param>
+        /// <param name="lineHeading">The heading the line is driven at after the turn, radians.</param>
+        public static List<Vec3> BuildToLine(Vec3 start, double theta, bool isTurningRight,
+            double turningRadius, Vec2 linePoint, double lineHeading)
+        {
+            if (turningRadius <= 0) return new List<Vec3>();
+            double sign = isTurningRight ? 1.0 : -1.0;
+            // The main arc turns the start heading round to the line's, the counter-arc's angle more.
+            double turn = (sign * (lineHeading - theta)) % TwoPi;
+            if (turn < 0) turn += TwoPi;
+            if (turn < Math.PI / 2 || turn > 3 * Math.PI / 2) return new List<Vec3>();
+
+            // Where a turn with a counter-arc of `a` ends, across the line (+ right of it).
+            double sinL = Math.Sin(lineHeading), cosL = Math.Cos(lineHeading);
+            double Across(double a, List<Vec3>? points)
+            {
+                var path = points ?? new List<Vec3>();
+                if (points != null) path.Add(start);
+                var pos = start;
+                double h = theta;
+                if (a > 0) AddArc(ref pos, ref h, path, a * turningRadius, !isTurningRight, turningRadius);
+                AddArc(ref pos, ref h, path, (turn + a) * turningRadius, isTurningRight, turningRadius);
+                return (pos.Easting - linePoint.Easting) * cosL - (pos.Northing - linePoint.Northing) * sinL;
+            }
+
+            double lo = 0, hi = Math.PI / 2;
+            double fLo = Across(lo, null), fHi = Across(hi, null);
+            if (fLo * fHi > 0) return ArcLineArc(start, theta, isTurningRight, turningRadius, turn, linePoint, lineHeading);
+            for (int i = 0; i < 50 && hi - lo > 1e-9; i++)
+            {
+                double mid = (lo + hi) / 2;
+                double f = Across(mid, null);
+                if ((f > 0) == (fLo > 0)) { lo = mid; fLo = f; }
+                else hi = mid;
+            }
+            var result = new List<Vec3>();
+            Across((lo + hi) / 2, result);
+            return result;
+        }
+
+        /// <summary>
+        /// <see cref="BuildToLine"/> onto a line further to the side than its two arcs reach (a start
+        /// on a Go around bend that took the pass away from the next one): an arc square to the line,
+        /// straight on, and a quarter circle onto it, as AgOpenGPS's wide turn. Empty when the line is
+        /// nearer than that.
+        /// </summary>
+        private static List<Vec3> ArcLineArc(Vec3 start, double theta, bool isTurningRight, double turningRadius,
+            double turn, Vec2 linePoint, double lineHeading)
+        {
+            double sinL = Math.Sin(lineHeading), cosL = Math.Cos(lineHeading);
+            double Across(Vec3 p) => (p.Easting - linePoint.Easting) * cosL - (p.Northing - linePoint.Northing) * sinL;
+            var points = new List<Vec3> { start };
+            var pos = start;
+            double h = theta;
+            AddArc(ref pos, ref h, points, (turn - Math.PI / 2) * turningRadius, isTurningRight, turningRadius);
+            // Square to the line now: a quarter circle from here ends one radius nearer it.
+            var probe = new List<Vec3>();
+            var end = pos;
+            double hEnd = h;
+            AddArc(ref end, ref hEnd, probe, Math.PI / 2 * turningRadius, isTurningRight, turningRadius);
+            double rate = Math.Sin(h) * cosL - Math.Cos(h) * sinL; // across per metre straight on
+            if (Math.Abs(rate) < 0.5) return new List<Vec3>();
+            double straight = -Across(end) / rate;
+            if (straight < 0) return new List<Vec3>();
+            int steps = (int)Math.Ceiling(straight / (turningRadius * 0.1));
+            var from = pos;
+            for (int i = 1; i <= steps; i++)
+            {
+                double d = straight * i / steps;
+                pos = new Vec3(from.Easting + Math.Sin(h) * d, from.Northing + Math.Cos(h) * d, h);
+                points.Add(pos);
+            }
+            AddArc(ref pos, ref h, points, Math.PI / 2 * turningRadius, isTurningRight, turningRadius);
+            return points;
+        }
+
+        /// <summary>
         /// The keyhole turn from <paramref name="start"/> onto the pass <paramref name="lateral"/>
         /// metres to the side: it ends there, level with the start, heading back.
         /// </summary>
@@ -108,84 +198,6 @@ namespace AgOpenWeb.Models.YouTurn
         {
             double across = Math.Clamp(lateral, 0, 2 * turningRadius) / 2 + turningRadius;
             return turningRadius + Math.Sqrt(Math.Max(0, 4 * turningRadius * turningRadius - across * across));
-        }
-
-        /// <summary>
-        /// Builds an exact closed-form C1-continuous exit-counter-arc S-turn (fence-safe S-turn)
-        /// from <paramref name="start"/> onto the parallel pass <paramref name="lateral"/> metres
-        /// to the inward side, for <c>0 &lt; lateral &lt; 2 * turningRadius</c>.
-        /// <para>
-        /// Unlike <see cref="BuildOffsetArc"/> and <see cref="BuildKeyhole"/>, which swing outward
-        /// past the start pass at entry (intruding into a side fence), this path sweeps immediately
-        /// inward by <c>π + α</c> (where <c>cos α = lateral / (2R)</c>), then counter-steers on the
-        /// open-field side by <c>α</c> to land exactly on the target pass at heading <c>θ + π</c>,
-        /// with zero outward kick toward the side fence and headland depth equal to <c>R</c>.
-        /// </para>
-        /// </summary>
-        public static List<Vec3> BuildFenceSafeSTurn(Vec3 start, double theta, bool isTurningRight,
-            double turningRadius, double lateral)
-        {
-            if (turningRadius <= 0.0 || lateral <= 0.0 || lateral >= 2.0 * turningRadius - 1e-3)
-                return new List<Vec3>();
-
-            double s = isTurningRight ? 1.0 : -1.0;
-            double fE = Math.Sin(theta);
-            double fN = Math.Cos(theta);
-            double rE = Math.Cos(theta);
-            double rN = -Math.Sin(theta);
-            double uE = s * rE;
-            double uN = s * rN;
-
-            double r = turningRadius;
-            double alpha = Math.Acos(Math.Clamp(lateral / (2.0 * r), -1.0, 1.0));
-            double step = Math.Max(0.15, Math.Min(0.5, r * 0.08));
-
-            double c1E = start.Easting + r * uE;
-            double c1N = start.Northing + r * uN;
-
-            double twoRCosA = 2.0 * r * Math.Cos(alpha);
-            double twoRSinA = 2.0 * r * Math.Sin(alpha);
-            double c2E = start.Easting + (r + twoRCosA) * uE - twoRSinA * fE;
-            double c2N = start.Northing + (r + twoRCosA) * uN - twoRSinA * fN;
-
-            double arc1Angle = Math.PI + alpha;
-            double arc2Angle = alpha;
-            int n1 = Math.Max(2, (int)Math.Ceiling((r * arc1Angle) / step));
-            int n2 = Math.Max(2, (int)Math.Ceiling((r * arc2Angle) / step));
-
-            var points = new List<Vec3>(n1 + n2 + 1);
-
-            for (int i = 0; i <= n1; i++)
-            {
-                double phi = (arc1Angle * i) / n1;
-                double cosPhi = Math.Cos(phi);
-                double sinPhi = Math.Sin(phi);
-                double pE = c1E - r * cosPhi * uE + r * sinPhi * fE;
-                double pN = c1N - r * cosPhi * uN + r * sinPhi * fN;
-                double h = NormalizeHeading(theta + s * phi);
-                points.Add(new Vec3(pE, pN, h));
-            }
-
-            // Skip psi == 0 because P2(0) == P1(pi + alpha)
-            for (int j = 1; j <= n2; j++)
-            {
-                double psi = (arc2Angle * j) / n2;
-                double ang = alpha - psi;
-                double cosAng = Math.Cos(ang);
-                double sinAng = Math.Sin(ang);
-                double pE = c2E - r * cosAng * uE + r * sinAng * fE;
-                double pN = c2N - r * cosAng * uN + r * sinAng * fN;
-                double h = NormalizeHeading(theta + s * (arc1Angle - psi));
-                points.Add(new Vec3(pE, pN, h));
-            }
-
-            return points;
-        }
-
-        private static double NormalizeHeading(double heading)
-        {
-            heading %= TwoPi;
-            return heading < 0.0 ? heading + TwoPi : heading;
         }
 
         /// <summary>

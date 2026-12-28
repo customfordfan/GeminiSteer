@@ -56,6 +56,31 @@ public class CoverageBoundaryEditTests
     }
 
     [Test]
+    public void The_worked_generation_changes_when_the_worked_area_is_cleared_and_not_when_it_is_painted_or_kept()
+    {
+        // The way through the headland over passes already worked judges the ground by the map, some cycles
+        // ago or on another thread: it judges it again when the worked area is cleared or replaced (Sourcery
+        // on fork #461), and painting, a grid grown or a boundary edit that keeps the worked area are not that.
+        var svc = new CoverageMapService(_store);
+        svc.SetFieldBounds(-100, 100, -100, 100);
+        int g = svc.WorkedGeneration;
+
+        PaintStrip(svc, -10, -4, -20, 20);
+        Assert.That(svc.WorkedGeneration, Is.EqualTo(g), "painting");
+        PaintStrip(svc, 80, 86, -20, 20); // within 50 m of the east edge: the grid grows
+        Assume.That(svc.GetCoverageBounds()!.Value.MaxE, Is.GreaterThan(100), "the grid grew while painting");
+        Assert.That(svc.WorkedGeneration, Is.EqualTo(g), "a grid grown with its worked area");
+        svc.SetFieldBounds(-100, 100, -100, 100);
+        Assert.That(svc.WorkedGeneration, Is.EqualTo(g), "a boundary edit that keeps the worked area");
+
+        svc.ClearAll();
+        Assert.That(svc.WorkedGeneration, Is.Not.EqualTo(g), "the worked area cleared");
+        g = svc.WorkedGeneration;
+        svc.ClearFieldBounds();
+        Assert.That(svc.WorkedGeneration, Is.Not.EqualTo(g), "the field closed");
+    }
+
+    [Test]
     public void The_same_box_given_again_after_the_grid_grew_keeps_the_worked_area()
     {
         // The tester's case: the field's box, a pass near its edge (the grid grows by itself),

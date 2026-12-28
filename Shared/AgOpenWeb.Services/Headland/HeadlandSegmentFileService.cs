@@ -16,14 +16,19 @@ namespace AgOpenWeb.Services.Headland;
 /// </summary>
 public static class HeadlandSegmentFileService
 {
-    private const string FileName = "HeadlandSegments.json";
+    internal const string FileName = "HeadlandSegments.json";
 
     private static readonly JsonSerializerOptions _options = new()
     {
         WriteIndented = true
     };
 
-    public static void Save(string fieldDirectory, IReadOnlyList<HeadlandSegment> segments)
+    public static void Save(string fieldDirectory, IReadOnlyList<HeadlandSegment> segments) =>
+        File.WriteAllText(Path.Combine(fieldDirectory, FileName), Serialize(segments));
+
+    /// <summary>The segments as the file holds them (a JSON array), for a copy kept elsewhere: each implement's
+    /// headland in <c>PerImplement.json</c> (fork only).</summary>
+    public static string Serialize(IReadOnlyList<HeadlandSegment> segments)
     {
         var data = new List<SegmentDto>();
         foreach (var seg in segments)
@@ -33,6 +38,8 @@ public static class HeadlandSegmentFileService
                 Name = seg.Name,
                 Type = seg.Type.ToString(),
                 Offset = seg.Offset,
+                SideOffset = seg.Type == HeadlandSegmentType.AlongPasses ? seg.SideOffset : null,
+                PassHeading = seg.Type == HeadlandSegmentType.AlongPasses ? seg.PassHeading : null,
                 StartExtension = seg.StartExtension,
                 EndExtension = seg.EndExtension,
                 BoundaryIndex = seg.BoundaryIndex,
@@ -43,8 +50,7 @@ public static class HeadlandSegmentFileService
             });
         }
 
-        var json = JsonSerializer.Serialize(data, _options);
-        File.WriteAllText(Path.Combine(fieldDirectory, FileName), json);
+        return JsonSerializer.Serialize(data, _options);
     }
 
     public static List<HeadlandSegment> Load(string fieldDirectory)
@@ -52,10 +58,21 @@ public static class HeadlandSegmentFileService
         var filePath = Path.Combine(fieldDirectory, FileName);
         if (!File.Exists(filePath))
             return new List<HeadlandSegment>();
-
         try
         {
-            var json = File.ReadAllText(filePath);
+            return Deserialize(File.ReadAllText(filePath));
+        }
+        catch
+        {
+            return new List<HeadlandSegment>();
+        }
+    }
+
+    /// <summary>The segments of <see cref="Serialize"/>'s text; none for text that does not read.</summary>
+    public static List<HeadlandSegment> Deserialize(string json)
+    {
+        try
+        {
             var data = JsonSerializer.Deserialize<List<SegmentDto>>(json);
             if (data == null) return new List<HeadlandSegment>();
 
@@ -67,6 +84,8 @@ public static class HeadlandSegmentFileService
                     Name = dto.Name ?? "",
                     Type = Enum.TryParse<HeadlandSegmentType>(dto.Type, out var t) ? t : HeadlandSegmentType.Line,
                     Offset = dto.Offset,
+                    SideOffset = dto.SideOffset ?? 0,
+                    PassHeading = dto.PassHeading ?? 0,
                     StartExtension = dto.StartExtension,
                     EndExtension = dto.EndExtension,
                     BoundaryIndex = dto.BoundaryIndex,
@@ -110,6 +129,11 @@ public static class HeadlandSegmentFileService
         public string? Name { get; set; }
         public string? Type { get; set; }
         public double Offset { get; set; }
+        // AlongPasses only (left out of the file for the other types).
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public double? SideOffset { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public double? PassHeading { get; set; }
         public double StartExtension { get; set; } = 50;
         public double EndExtension { get; set; } = 50;
         public int BoundaryIndex { get; set; }

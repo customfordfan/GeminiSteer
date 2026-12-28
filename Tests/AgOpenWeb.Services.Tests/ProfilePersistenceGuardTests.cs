@@ -47,6 +47,14 @@ public class ProfilePersistenceGuardTests
         ["Connections.AgShareApiKey"] = "AppSettings",
         ["Connections.AgShareEnabled"] = "AppSettings",
         ["Connections.RtcmBroadcast"] = "AppSettings",
+        ["Connections.ImplementGpsEnabled"] = "AppSettings",
+        ["Connections.ImplementGpsAntennaHeight"] = "AppSettings",
+        ["Connections.ImplementGpsAntennaRight"] = "AppSettings",
+        ["Connections.ImplementGpsAntennaBehindHitch"] = "AppSettings",
+        ["Connections.ImplementGpsRollInvert"] = "AppSettings",
+        ["Connections.ImplementGpsRollZero"] = "AppSettings",
+        ["Connections.ImplementGpsWorkSwitch"] = "AppSettings",
+        ["Connections.ImplementSteerEnabled"] = "AppSettings",
         ["Connections.SendCorrectedPosition"] = "AppSettings",
         ["Connections.NtripEnabled"] = "AppSettings",
         ["Connections.NtripProfilePerField"] = "AppSettings",
@@ -57,6 +65,10 @@ public class ProfilePersistenceGuardTests
         ["Connections.IsImuConfigured"] = "AppSettings",
         ["Connections.IsAutoSteerConfigured"] = "AppSettings",
         ["Connections.IsMachineConfigured"] = "AppSettings",
+        // The Fork Extras page (fork only): how this computer's app works, not a fact about a machine.
+        ["ForkExtras.Off"] = "AppSettings",
+        ["ForkExtras.HiddenButtons"] = "AppSettings",
+        ["ForkExtras.QuickButtons"] = "AppSettings",
         // Read by GpsFixQualityValidator on every fix, but with no control in the web client:
         // they stay at their ConnectionConfig defaults (RTK Fixed, 5 s, HDOP 2), so there is
         // nothing to save. Give them a profile section if they ever become settable.

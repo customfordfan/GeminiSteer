@@ -31,12 +31,19 @@ const I18n = (() => {
   const PRODUCED_MAX = 2000;
 
   const norm = s => s.replace(/\s+/g, ' ').trim();
-  const lookup = key => (dict && dict[key]) || key;
+  // Fork: speeds read "km/h" in the English source, while the translations from Weblate
+  // keep the official "kph" keys; a key with "km/h" not found is asked for as "kph", and a "kph"
+  // left in that translation reads "km/h" too (speedUnit turns it back with the switch off).
+  const asKmh = s => s && s.replace(/\bkph\b/g, 'km/h');
+  const lookup = key => (dict && (dict[key] || (key.includes('km/h') && asKmh(dict[key.replace(/km\/h/g, 'kph')])))) || key;
+  // Fork: with "Speeds in km/h" switched off on the Fork Extras page (setKph), every text says "kph", as official.
+  let kph = false;
+  const speedUnit = s => (kph && s.includes('km/h') ? s.replace(/km\/h/g, 'kph') : s);
   const fill = (s, params) => s.replace(/\{(\w+)\}/g, (m, name) => (name in params ? String(params[name]) : m));
 
   function t(key, params) {
     if (!params) return key;
-    const out = fill(lookup(key), params);
+    const out = speedUnit(fill(lookup(key), params));
     const k = norm(out);
     produced.delete(k);
     produced.set(k, { key, params });
@@ -44,24 +51,26 @@ const I18n = (() => {
     return out;
   }
 
-  // The text to show for `src` (what the app wrote) in the current language.
-  function render(src) {
+  // The text to show for `src` (what the app wrote) in the current language. `keepKmh`: an element marked
+  // data-keep-kmh (the Fork Extras page's own row for the switch) says "km/h" whatever the switch.
+  function render(src, keepKmh = false) {
     // "Wheelbase (" before a unit label is the key "Wheelbase", and the label "Speed:" the key
     // "Speed": the " (" or ":" is kept as is, so a word is one string with or without it (#732).
     const tail = src.match(/\s*[(:]?\s*$/)[0];
     const key = norm(src.slice(0, src.length - tail.length));
     if (!key || !HAS_WORD.test(key)) return src;
     const p = produced.get(key);
-    const out = p ? fill(lookup(p.key), p.params) : lookup(key);
+    const text = p ? fill(lookup(p.key), p.params) : lookup(key);
+    const out = keepKmh ? text : speedUnit(text);
     if (out === key) return src;
     return src.match(/^\s*/)[0] + out + tail;
   }
 
   // `st` remembers what the app wrote; if the current value isn't what we put there,
   // the app has written something new.
-  function resolve(st, cur) {
+  function resolve(st, cur, keepKmh = false) {
     const src = st && st.out === cur ? st.src : cur;
-    return { src, out: render(src) };
+    return { src, out: render(src, keepKmh) };
   }
 
   function skipped(el) {
@@ -72,7 +81,7 @@ const I18n = (() => {
     const parent = node.parentElement;
     if (skipped(parent)) return;
     const cur = node.nodeValue;
-    const st = resolve(textState.get(node), cur);
+    const st = resolve(textState.get(node), cur, kph && parent.closest('[data-keep-kmh]') !== null);
     textState.set(node, st);
     if (st.out === cur) return;
     // An <option> with no value attribute takes its value from its text: pin it first,
@@ -141,7 +150,16 @@ const I18n = (() => {
     document.documentElement.lang = code;
     observe(false);
     walk(document.body);
-    observe(dict !== null); // English needs no watching
+    observe(dict !== null || kph); // English needs no watching (unless it says kph)
+  }
+
+  // Fork: "kph" in place of "km/h" everywhere on the page, or back (the Fork Extras page's "Speeds in km/h").
+  function setKph(on) {
+    if (on === kph) return;
+    kph = on;
+    observe(false);
+    walk(document.body);
+    observe(dict !== null || kph);
   }
 
   // Start in the last language used here, so the page doesn't flash English while the
@@ -149,6 +167,6 @@ const I18n = (() => {
   try { const saved = localStorage.getItem('agopenweb.lang'); if (saved) setLanguage(saved); } catch { /* private mode */ }
 
   // text(key): the translation right now, for text drawn on a canvas.
-  return { t, text: lookup, setLanguage, get language() { return lang; } };
+  return { t, text: key => speedUnit(lookup(key)), setLanguage, setKph, get language() { return lang; } };
 })();
 const tr = I18n.t;

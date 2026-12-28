@@ -465,74 +465,196 @@ public class ToolConfig : SettingsObject
         set => SetProperty(ref _isSteerSwitchManualSections, value);
     }
 
-    // AutoPath planter / row-unit geometry (Phase 3 of PR #292 / Issue #954)
-    public const int DefaultAutoPathRowCount = 12;
-    public const double DefaultAutoPathRowSpacing = 0.762; // 30 inches in metres
-
-    private int _autoPathRowCount = DefaultAutoPathRowCount;
-    /// <summary>Number of individual crop rows planted/worked per pass by this implement.</summary>
-    public int AutoPathRowCount
+    // The implement's picture on the map, drawn at the tool's real hitch points (fork only). None
+    // draws the section bars and the hitch line, as before; a picture is drawn only with the tool
+    // type it is made for (ToolPicture).
+    private ToolPicture _picture = ToolPicture.None;
+    public ToolPicture Picture
     {
-        get => _autoPathRowCount;
-        set => Set(ref _autoPathRowCount, value);
+        get => _picture;
+        set => Set(ref _picture, value);
     }
 
-    private double _autoPathRowSpacing = DefaultAutoPathRowSpacing;
-    /// <summary>Centre-to-centre spacing between adjacent crop rows, in metres.</summary>
-    public double AutoPathRowSpacing
+    private string _importedPicture = "";
+    /// <summary>
+    /// The machine picture a user drew and imported that the map draws for this implement in place of the app's own
+    /// (Tool › Type › Imported drawing; the pack's id, <c>MachinePictureService</c>), saved with the tool profile. "" (the
+    /// default) draws the app's own picture or the section bars; anything that is not a pack's id is "". Drawing only
+    /// (fork only).
+    /// </summary>
+    public string ImportedPicture
     {
-        get => _autoPathRowSpacing;
-        set => Set(ref _autoPathRowSpacing, value);
+        get => _importedPicture;
+        set => SetProperty(ref _importedPicture, MachinePictures.MachinePictureInfo.IsPackId(value) ? value : "");
     }
 
-    private double _autoPathRowLateralOffset;
-    /// <summary>Lateral offset (y_0, metres, + = right) of the row-unit array centre from the implement centre.</summary>
-    public double AutoPathRowLateralOffset
+    /// <summary><see cref="PictureColor"/> of a new tool profile, and of one saved without it: red.</summary>
+    public const int DefaultPictureColor = 0xC8322B;
+    private int _pictureColor = DefaultPictureColor;
+    /// <summary>
+    /// The implement's colour on the map (0xRRGGBB), saved with the tool profile: the paint of every picture drawn
+    /// from shapes is drawn in it, a combine's header too. A profile saved with no colour, or with the old "own
+    /// colours" (-1), is read as <see cref="DefaultPictureColor"/>. Drawing only; fork only.
+    /// </summary>
+    public int PictureColor
     {
-        get => _autoPathRowLateralOffset;
-        set => Set(ref _autoPathRowLateralOffset, value);
+        get => _pictureColor;
+        set => Set(ref _pictureColor, value);
     }
 
-    private double _autoPathRowLongitudinalOffset;
+    private PaintedAreaLook _paintedArea = PaintedAreaLook.WorkTexture;
+    /// <summary>
+    /// How the painted area looks with an implement's picture chosen, saved with the tool profile: the texture of the
+    /// picture's work (ploughed, mown, sprayed...; the default), the coverage colour with the work's pattern over it,
+    /// or the plain coverage colour, as without a picture. Drawing only; fork only.
+    /// </summary>
+    public PaintedAreaLook PaintedArea
+    {
+        get => _paintedArea;
+        set => Set(ref _paintedArea, value);
+    }
+
+    private bool _passesOverLowObstacles;
+    /// <summary>
+    /// The implement passes over low obstacles (a ditch, a drain: <see cref="ObstacleLevel.Low"/>), as a mounted
+    /// sprayer's boom high above the ground, saved with the tool profile; off by definition (a new profile, one saved
+    /// without it, an AgOpenGPS import). The choice is the implement's, never the field's or the job's: a change of
+    /// job is a change of tool profile, and nothing is switched in the field to be forgotten (a tester, 28 Nov 2026).
+    /// What the app does is <see cref="MayPassOverLowObstacles"/>. Fork only.
+    /// </summary>
+    public bool PassesOverLowObstacles
+    {
+        get => _passesOverLowObstacles;
+        set => SetProperty(ref _passesOverLowObstacles, value);
+    }
+
+    /// <summary>
+    /// Whether the implement loaded may go over a low obstacle: <see cref="PassesOverLowObstacles"/> on a front-fixed or
+    /// rear-fixed tool. A trailed or TBT tool never does, whatever its profile says: its wheels run on the ground
+    /// behind the tractor. A profile marked both fixed and trailed or TBT (a file edited by hand) keeps out too: which
+    /// it is can't be known, and keeping out is the safe reading (Sourcery on fork #396). The tractor's own wheels
+    /// always keep out of a low obstacle. Fork only.
+    /// </summary>
+    public bool MayPassOverLowObstacles => _passesOverLowObstacles && (IsToolFrontFixed || IsToolRearFixed)
+        && !IsToolTrailing && !IsToolTBT;
+
+    /// <summary>The smallest <see cref="TrailingMaxAngle"/> above 0, degrees.</summary>
+    public const double MinTrailingMaxAngle = 10;
+    /// <summary>The largest <see cref="TrailingMaxAngle"/>, degrees: under AgOpenGPS's jackknife (1.9 rad, 109°).</summary>
+    public const double MaxTrailingMaxAngle = 100;
+    private double _trailingMaxAngle;
+    /// <summary>
+    /// The largest angle a trailed implement makes with the tractor, degrees, saved with the tool profile: where its
+    /// drawbar touches a rear tyre (a TBT tool: its tank). The tool's position holds it there, as the tyre pushes the
+    /// real one round (<c>RigGeometry.HoldTrailedAngle</c>); without it a tractor on full lock folded the drawn drill
+    /// over itself (a tester, 1 Dec 2026). 0, the default, is no limit, as AgOpenGPS; up to
+    /// <see cref="MaxTrailingMaxAngle"/> (its rule in <c>SettingRules</c>). An operator's edit above 0 and under
+    /// <see cref="MinTrailingMaxAngle"/> is refused (<c>VehicleToolLimits</c>), and one read from a file is taken as
+    /// <see cref="MinTrailingMaxAngle"/> (<c>RigGeometry.TrailedMaxAngle</c>). Fork only.
+    /// </summary>
+    public double TrailingMaxAngle
+    {
+        get => _trailingMaxAngle;
+        set => Set(ref _trailingMaxAngle, value);
+    }
+
+    /// <summary>The largest <see cref="SteerTrimInWork"/> either way, degrees.</summary>
+    public const double MaxSteerTrimInWork = 5;
+    private double _steerTrimInWork;
+    /// <summary>
+    /// The steer angle this implement needs in work to drive straight, beside the tractor's own zero, degrees (+ right,
+    /// as the steer angle), saved with the tool profile. An implement that pulls to one side in the ground (a seed
+    /// drill's angled discs) needs the wheels turned a little the other way: on a tester's tractor the angle to drive
+    /// straight was 0.15° with the drill lifted and 1.4° sowing, so one WAS zero left the tractor 9 cm beside its line
+    /// one way or the other (9 Dec 2026). The steering adds it to the angle asked while the work switch says in work
+    /// (<c>SteerTrimService</c>), and Smart WAS learns it from the readings taken in work. 0, the default, adds nothing;
+    /// up to ±<see cref="MaxSteerTrimInWork"/> (its rule in <c>SettingRules</c>). Fork only.
+    /// </summary>
+    public double SteerTrimInWork
+    {
+        get => _steerTrimInWork;
+        set => Set(ref _steerTrimInWork, value);
+    }
+
+    /// <summary>The most rows a section can have (<see cref="RowsPerSection"/>).</summary>
+    public const int MaxRowsPerSection = 48;
+
+    private int _rowsPerSection = 1;
+    /// <summary>
+    /// Crop rows in each section (Tool › Sections), 1 by default: a planter with a clutch on every row. With the
+    /// sections' count and widths it is all SureTrack needs to know where the implement's rows are
+    /// (<see cref="Tool.ImplementRows"/>).
+    /// </summary>
+    public int RowsPerSection
+    {
+        get => _rowsPerSection;
+        set => Set(ref _rowsPerSection, value);
+    }
+
+    // SureTrack row-unit geometry (Phase 3 of PR #292 / Issue #954)
+    private double _sureTrackRowLateralOffset;
+    /// <summary>Lateral offset (y_0, metres, + = right) of the rows from the places the sections give them.</summary>
+    public double SureTrackRowLateralOffset
+    {
+        get => _sureTrackRowLateralOffset;
+        set => Set(ref _sureTrackRowLateralOffset, value);
+    }
+
+    private double _sureTrackRowLongitudinalOffset;
     /// <summary>Longitudinal offset (x_0, metres, + = forward) of the row units from the implement working point.</summary>
-    public double AutoPathRowLongitudinalOffset
+    public double SureTrackRowLongitudinalOffset
     {
-        get => _autoPathRowLongitudinalOffset;
-        set => Set(ref _autoPathRowLongitudinalOffset, value);
+        get => _sureTrackRowLongitudinalOffset;
+        set => Set(ref _sureTrackRowLongitudinalOffset, value);
     }
 
-    // AutoPath downstream cross-width guidance (Phase 4 of PR #292 / Issue #954)
-    private int _autoPathAlignmentMode; // AutoPathAlignmentMode: 0 Auto, 1 BetweenRows, 2 OnRow
+    // SureTrack downstream cross-width guidance (Phase 4 of PR #292 / Issue #954)
+    private int _sureTrackAlignmentMode; // SureTrackAlignmentMode: 0 Auto, 1 BetweenRows, 2 OnRow
     /// <summary>How the downstream implement's centreline aligns to crop rows (0 Auto, 1 BetweenRows, 2 OnRow).</summary>
-    public int AutoPathAlignmentMode
+    public int SureTrackAlignmentMode
     {
-        get => _autoPathAlignmentMode;
-        set => Set(ref _autoPathAlignmentMode, value);
+        get => _sureTrackAlignmentMode;
+        set => Set(ref _sureTrackAlignmentMode, value);
     }
 
-    private bool _autoPathAvoidGuessRows;
+    private bool _sureTrackAvoidGuessRows;
     /// <summary>When true, downstream passes stay strictly within each source planter pass
     /// instead of straddling guess rows between adjacent planter passes (ideal for corn heads).</summary>
-    public bool AutoPathAvoidGuessRows
+    public bool SureTrackAvoidGuessRows
     {
-        get => _autoPathAvoidGuessRows;
-        set => SetProperty(ref _autoPathAvoidGuessRows, value);
+        get => _sureTrackAvoidGuessRows;
+        set => SetProperty(ref _sureTrackAvoidGuessRows, value);
     }
 
-    private int _autoPathRowPhaseShift;
-    /// <summary>Whole-row lateral shift (0 .. AutoPathRowCount - 1) applied to continuous cross-width pass tiling.</summary>
-    public int AutoPathRowPhaseShift
+    private int _sureTrackRowPhaseShift;
+    /// <summary>Whole-row lateral shift applied to continuous cross-width pass tiling.</summary>
+    public int SureTrackRowPhaseShift
     {
-        get => _autoPathRowPhaseShift;
-        set => Set(ref _autoPathRowPhaseShift, value);
+        get => _sureTrackRowPhaseShift;
+        set => Set(ref _sureTrackRowPhaseShift, value);
     }
 
-    private bool _autoPathShowGuessRows = true;
+    private bool _sureTrackShowGuessRows = true;
     /// <summary>When true, highlights guess-row seams between adjacent source planter passes on the map.</summary>
-    public bool AutoPathShowGuessRows
+    public bool SureTrackShowGuessRows
     {
-        get => _autoPathShowGuessRows;
-        set => SetProperty(ref _autoPathShowGuessRows, value);
+        get => _sureTrackShowGuessRows;
+        set => SetProperty(ref _sureTrackShowGuessRows, value);
+    }
+
+    /// <summary>
+    /// Gets the current tool type as a string for display
+    /// </summary>
+    public string CurrentToolType
+    {
+        get
+        {
+            if (IsToolFrontFixed) return "Front Fixed";
+            if (IsToolRearFixed) return "Rear Fixed";
+            if (IsToolTBT) return "TBT";
+            if (IsToolTrailing) return "Trailing";
+            return "None";
+        }
     }
 
     // ── Passive Implement Steering (Phase 8) ───────────────────────────
@@ -597,21 +719,6 @@ public class ToolConfig : SettingsObject
     }
 
     /// <summary>
-    /// Gets the current tool type as a string for display
-    /// </summary>
-    public string CurrentToolType
-    {
-        get
-        {
-            if (IsToolFrontFixed) return "Front Fixed";
-            if (IsToolRearFixed) return "Rear Fixed";
-            if (IsToolTBT) return "TBT";
-            if (IsToolTrailing) return "Trailing";
-            return "None";
-        }
-    }
-
-    /// <summary>
     /// Sets the tool type, clearing other flags
     /// </summary>
     public void SetToolType(string toolType)
@@ -639,4 +746,108 @@ public class ToolConfig : SettingsObject
 
         OnPropertyChanged(nameof(CurrentToolType));
     }
+}
+
+/// <summary>How the painted area looks with an implement's picture chosen (<see cref="ToolConfig.PaintedArea"/>;
+/// fork only).</summary>
+public enum PaintedAreaLook
+{
+    /// <summary>The texture of the picture's work: its own colours (js/work-textures.js).</summary>
+    WorkTexture = 0,
+    /// <summary>The coverage colour (one, or each section's) with the work's pattern over it.</summary>
+    ColourWithPattern = 1,
+    /// <summary>The plain coverage colour, as without a picture.</summary>
+    PlainColour = 2,
+}
+
+/// <summary>The implement's picture on the map (fork only). Each one is drawn at the tool's real
+/// hitch points, to scale, and only with the tool type and the vehicle types it is made for.</summary>
+public enum ToolPicture
+{
+    /// <summary>The section bars and the hitch line only.</summary>
+    None = 0,
+    /// <summary>A semi-mounted seed drill (trailing tool): the headstock on the tractor's lower links,
+    /// the drill swinging about its drawbar pin (Vehicle hitch), its wheels Trailing hitch behind it.</summary>
+    SeedDrill = 1,
+    /// <summary>A front sprayer boom (front-fixed tool) at the working point, with its tank on the
+    /// rear lower links (Vehicle rear 3-point hitch).</summary>
+    FrontSprayer = 2,
+    /// <summary>A combine's grain header with its reel (front-fixed tool on a harvester), as wide as the tool.</summary>
+    GrainHeader = 3,
+    /// <summary>A combine's maize header, a row unit every 75 cm (front-fixed tool on a harvester), as wide as the tool.</summary>
+    MaizeHeader = 4,
+    /// <summary>A one-axle manure spreader on the drawbar pin (trailing tool), its beaters at the working
+    /// line, spreading as wide as the tool.</summary>
+    ManureSpreader = 5,
+    /// <summary>A centre-pivot mower conditioner (trailing tool): the swivel on the lower links (Vehicle
+    /// hitch), the machine swung to the side still standing, the other side every pass.</summary>
+    MowerConditioner = 6,
+    /// <summary>A quick disc harrow on the rear 3-point hitch: two rows of discs, spring tines and a
+    /// packer roller, as wide as the tool.</summary>
+    QuickDiscHarrow = 7,
+    /// <summary>A semi-mounted roller (trailing tool): its pivot on a bar on the lower links (Vehicle
+    /// hitch), a row of spring tines ahead of the roller, as wide as the tool.</summary>
+    Roller = 8,
+    /// <summary>A mounted reversible plough on the rear 3-point hitch, 2 to 7 bodies (one every 40 cm or so of
+    /// the tool's width), turned over at every U-turn: the bodies throw the soil towards the land ploughed
+    /// before; on a tractor or an articulated tractor.</summary>
+    ReversiblePlough = 9,
+    /// <summary>A trailed disc harrow on the drawbar pin (trailing tool), four gangs in an X and its
+    /// wheels between them, as wide as the tool; on a tractor or an articulated tractor.</summary>
+    DiscHarrowTrailed = 10,
+    /// <summary>A disc mower on the rear 3-point hitch, its cutter bar where the tool offset puts it
+    /// (beside the tractor), as wide as the tool.</summary>
+    RearSideMower = 11,
+    /// <summary>A disc harrow on the rear 3-point hitch, four gangs in an X, as wide as the tool.</summary>
+    DiscHarrowMounted = 12,
+    /// <summary>A twin-disc fertiliser spreader on the rear 3-point hitch, its spread as wide as the tool.</summary>
+    FertiliserSpreader = 13,
+    /// <summary>A semi-mounted reversible plough (trailing tool): its swivel behind the lower links (Vehicle
+    /// hitch), 5 to 12 bodies on a long beam, turned over at every U-turn; on a tractor or an articulated
+    /// tractor.</summary>
+    SemiMountedPlough = 14,
+    /// <summary>A reversible disc plough on the rear 3-point hitch, 2 to 6 discs (one every 30 cm or so of the
+    /// tool's width), its beam swung across at every U-turn; on a tractor or an articulated tractor.</summary>
+    DiscPlough = 15,
+    /// <summary>A rotary rake with one rotor on the rear 3-point hitch, as wide as the tool, the swath on its left.</summary>
+    RakeOneRotor = 16,
+    /// <summary>A trailed rotary rake with two rotors side by side (trailing tool), the swath between them.</summary>
+    RakeTwinCentre = 17,
+    /// <summary>A trailed rotary rake with two rotors one behind the other (trailing tool), the swath on the right.</summary>
+    RakeTwinSide = 18,
+    /// <summary>A trailed rotary rake with four rotors (trailing tool), the swath in the middle; on a tractor or an
+    /// articulated tractor.</summary>
+    RakeFour = 19,
+    /// <summary>A trailed finger-wheel rake in a V (trailing tool), the swath at its point.</summary>
+    WheelRake = 20,
+    /// <summary>An air seeder with its cart between the tractor and the tine bar (TBT tool); on a tractor or an
+    /// articulated tractor.</summary>
+    AirSeederCartBetween = 21,
+    /// <summary>An air seeder with its cart pulled behind the tine bar (trailing tool); on a tractor or an articulated
+    /// tractor.</summary>
+    AirSeederCartBehind = 22,
+    /// <summary>A precision planter on the rear 3-point hitch, its hopper on the tractor's front linkage.</summary>
+    PlanterFrontHopper = 23,
+    /// <summary>A wide trailed precision planter (trailing tool), its tanks on the centre frame; on a tractor or an
+    /// articulated tractor.</summary>
+    PlanterTrailed = 24,
+    /// <summary>A power harrow on the rear 3-point hitch: its rotors on the working line, a packer roller
+    /// behind.</summary>
+    PowerHarrow = 25,
+    /// <summary>A power harrow with a seed drill on it (rear 3-point hitch): the harrow, the packer roller, the hopper
+    /// and the coulters, the coulters on the working line.</summary>
+    PowerHarrowDrill = 26,
+    /// <summary>A sprayer on the rear 3-point hitch: its tank on the links, the boom on the working line.</summary>
+    MountedSprayer = 27,
+    /// <summary>A disc mower on the front linkage (front fixed), its cutter bar on the working line.</summary>
+    FrontMower = 28,
+    /// <summary>A triple mower: two disc mowers on the rear 3-point hitch spread out either side (their cutter bars on
+    /// the working line, the tool's width over both) and a third on the front linkage.</summary>
+    TripleMower = 29,
+    /// <summary>A rotary tedder on the rear 3-point hitch: a rotor every 1.3 m or so of the width on the working
+    /// line.</summary>
+    Tedder = 30,
+    /// <summary>A subsoiler on the rear 3-point hitch: a leg every 60 cm or so, the points on the working line, a
+    /// packer roller behind.</summary>
+    Subsoiler = 31,
 }

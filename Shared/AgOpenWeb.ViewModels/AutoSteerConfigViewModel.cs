@@ -10,6 +10,7 @@ using System.Linq;
 using System.Windows.Input;
 
 using AgOpenWeb.Models;
+using AgOpenWeb.Models.Calibration;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Services.AutoSteer;
 using AgOpenWeb.Services.Interfaces;
@@ -277,9 +278,16 @@ public partial class AutoSteerConfigViewModel : ObservableObject
             // service: _smoothedActualAngle only updates while the (native) panel is visible,
             // which the web never sets, so from the web it was always 0.
             double angle = _autoSteerService?.LastSteerData.ActualSteerAngle ?? _smoothedActualAngle;
-            if (!WasCalibration.TryZero(AutoSteer.WasOffset, angle, AutoSteer.CountsPerDegree, out int zeroed))
+            int before = AutoSteer.WasOffset;
+            if (!WasCalibration.TryZero(before, angle, AutoSteer.CountsPerDegree, out int zeroed))
+            {
+                Config.Calibrations.Add(WasCalibration.ZeroRecord(CalibrationOutcomes.NotSet, "AutoSteer page",
+                    $"Not zeroed: the offset would be beyond ±{WasCalibration.MaxOffset} counts.", angle, before, null, AutoSteer.CountsPerDegree));
                 return; // "Excessive steer angle — cannot zero" (AgOpenGPS)
+            }
             AutoSteer.WasOffset = zeroed;
+            Config.Calibrations.Add(WasCalibration.ZeroRecord(CalibrationOutcomes.Set, "AutoSteer page",
+                "Centre set from the AutoSteer page.", angle, before, zeroed, AutoSteer.CountsPerDegree));
             Config.MarkChanged();
 
             // Send updated settings to module immediately

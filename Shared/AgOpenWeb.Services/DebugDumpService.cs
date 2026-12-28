@@ -54,9 +54,15 @@ public class DebugDumpService
         string? ntripSessionReport = null,
         string? ntripSummary = null,
         string? browsersSummary = null,
+        IReadOnlyList<AgOpenWeb.Models.State.SecondLink>? secondLinks = null,
         string? dataQualityReport = null,
+        string? handTestsReport = null,
+        string? calibrationsReport = null,
+        string? implementGpsCsv = null,
         ISteerMachineLoopService? controlLoop = null,
-        string? passiveImplementSteerReport = null)
+        string? machinePicturesReport = null,
+        string? installerLockReport = null,
+        string? restorePointsReport = null)
     {
         string? profileName = null;
         try { profileName = configStore.ActiveVehicleProfileName; } catch { }
@@ -66,7 +72,25 @@ public class DebugDumpService
         // 1. System info
         double? quality = null;
         try { quality = configStore.Display.DisplayResolutionMultiplier; } catch { }
-        entries.Add(("system_info.txt", BuildSystemInfo(ntripSummary, browsersSummary, quality, dataQualityReport, controlLoop, passiveImplementSteerReport)));
+        // The fork's extras switched off on this computer (fork only): a report says which way the app ran.
+        string? forkExtras = null;
+        try
+        {
+            forkExtras = ForkExtras.Describe(configStore.ForkExtras.Off)
+                + "; bar buttons hidden: " + BarButtons.Describe(configStore.ForkExtras.HiddenButtons)
+                + "; quick buttons: " + QuickButtons.Describe(configStore.ForkExtras.QuickButtons);
+        }
+        catch { }
+        entries.Add(("system_info.txt", BuildSystemInfo(ntripSummary, browsersSummary, quality, secondLinks, dataQualityReport, forkExtras, controlLoop,
+            machinePicturesReport, installerLockReport, restorePointsReport)));
+
+        // The guided hand tests (fork only): the pack, the test being done and the last results.
+        if (handTestsReport is not null)
+            entries.Add(("hand_tests.txt", handTestsReport));
+
+        // What the calibrations measured on this vehicle, every value and when (fork only).
+        if (calibrationsReport is not null)
+            entries.Add(("calibrations.txt", calibrationsReport));
 
         // 2. App settings
         try
@@ -129,6 +153,11 @@ public class DebugDumpService
             entries.Add(("gps_data_log_error.txt", ex.ToString()));
         }
 
+        // 5b2. The implement's GPS beside the tractor's, the last 5 minutes of its day's file (fork only): where the
+        // implement really was, its angle to the tractor and its board's WORK input.
+        if (!string.IsNullOrEmpty(implementGpsCsv))
+            entries.Add(("implement_gps_log.csv", implementGpsCsv));
+
         // 5c. Last observed YouTurn path — forensic sidecar so we can
         // replay the exact production omega geometry in a test fixture
         // when diagnosing drive-over. The recorder retains the most recent
@@ -173,15 +202,60 @@ public class DebugDumpService
         string? ntripRtcmReport = null,
         string? ntripSessionReport = null,
         string? ntripSummary = null,
+        IReadOnlyList<AgOpenWeb.Models.State.SecondLink>? secondLinks = null,
         string? dataQualityReport = null,
-        string? passiveImplementSteerReport = null) =>
+        string? implementGpsCsv = null) =>
         WriteDump(Capture(settingsService, runtime, configStore, ntripRtcmReport, ntripSessionReport, ntripSummary,
-                dataQualityReport: dataQualityReport, passiveImplementSteerReport: passiveImplementSteerReport),
+                secondLinks: secondLinks, dataQualityReport: dataQualityReport, implementGpsCsv: implementGpsCsv),
             additionalNotes, screenshotPng, outputDirectory, filePrefix, userAttachments, activeJobTaskName);
+
+    /// <summary>
+    /// The file name of the image the field's background placement names (field.geojson), null with none. A
+    /// field brought in from AgOpenGPS keeps its <c>BackPic.png</c>, and another program may name any file:
+    /// compared with the default name only, the image went into a report made with it left out (fork only;
+    /// Sourcery on the review copy of official #823). <paramref name="known"/> is false when there is no
+    /// field.geojson or it does not read: the image can then be any of the folder's, and every image is left
+    /// out (taken as none, a background of another name went in; Sourcery on fork #643).
+    /// </summary>
+    private static string? BackgroundImageOf(string fieldDir, out bool known)
+    {
+        try
+        {
+            var image = GeoJson.GeoJsonFieldService.LoadBackground(fieldDir)?.ImageFile;
+            known = true;
+            return string.IsNullOrEmpty(image) ? null : Path.GetFileName(image);
+        }
+        catch (Exception) { known = false; return null; }
+    }
+
+    private static readonly string[] ImageExtensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"];
+
+    /// <summary>
+    /// The folder's file a name stands for, as it is spelled on the disk: the same spelling where there is
+    /// one; else, where the disk finds the name in another case (one that does not tell case apart), that
+    /// file; else none. Compared without case, a disk that tells case apart could have a file of another
+    /// case left out that the name is not (Sourcery on fork #643).
+    /// </summary>
+    private static string? FileOnDisk(string dir, IReadOnlyList<string> names, string? name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return null;
+        var same = names.FirstOrDefault(n => string.Equals(n, name, StringComparison.Ordinal));
+        if (same != null)
+            return same;
+        if (!File.Exists(Path.Combine(dir, name)))
+            return null;
+        return names.FirstOrDefault(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Write a captured dump to its zip with the field's files, the active job's coverage tiles,
     /// the screenshot, notes and attachments. Reads only the disk and the snapshot: any thread.
+    /// With <paramref name="includeBackgroundImage"/> off the field's background image (it can be
+    /// 10 MB or more, and is rarely what a bug is about) is left out and a note says so.
+    /// <paramref name="moreParts"/> adds entries of its own after the attachments (the whole day's logs, fork only:
+    /// <c>DayLogService.AddToReport</c>), told how many bytes the zip has so far; one that throws leaves the rest of
+    /// the report as it is, with a note.
     /// Returns the path to the created zip file.
     /// </summary>
     public static string WriteDump(
@@ -192,15 +266,17 @@ public class DebugDumpService
         string filePrefix = "debug_dump",
         IReadOnlyList<string>? userAttachments = null,
         string? activeJobTaskName = null,
-        string? deviceInfo = null)
+        bool includeBackgroundImage = true,
+        string? deviceInfo = null,
+        Action<ZipArchive, Func<long>>? moreParts = null)
     {
         var timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
         var dumpDir = outputDirectory
             ?? Path.Combine(Path.GetTempPath(), "AgOpenWeb", "dumps");
         Directory.CreateDirectory(dumpDir);
-        var zipPath = Path.Combine(dumpDir, $"{filePrefix}_{timestamp}.zip");
+        var (zipPath, newZip) = NewZip(dumpDir, $"{filePrefix}_{timestamp}");
 
-        using var zipStream = File.Create(zipPath);
+        using var zipStream = newZip;
         using var archive = new ZipArchive(zipStream, ZipArchiveMode.Create);
 
         // 1-5c. The live parts, as captured.
@@ -218,7 +294,13 @@ public class DebugDumpService
             var fieldDir = snapshot.FieldDirectory;
             if (!string.IsNullOrEmpty(fieldDir) && Directory.Exists(fieldDir))
             {
-                foreach (var file in Directory.GetFiles(fieldDir))
+                var files = Directory.GetFiles(fieldDir);
+                var names = files.Select(f => Path.GetFileName(f)).ToList();
+                var background = BackgroundImageOf(fieldDir, out bool placementKnown);
+                var backgroundFile = FileOnDisk(fieldDir, names, background);
+                var defaultFile = FileOnDisk(fieldDir, names, FieldBackground.DefaultImageFile);
+                var leftOut = new StringBuilder();
+                foreach (var file in files)
                 {
                     var fileName = Path.GetFileName(file);
                     // Skip large binary files
@@ -226,7 +308,24 @@ public class DebugDumpService
                     if (ext == ".bin" && new FileInfo(file).Length > 5_000_000)
                         continue;
 
+                    if (!includeBackgroundImage
+                        && (string.Equals(fileName, defaultFile, StringComparison.Ordinal)
+                            || string.Equals(fileName, backgroundFile, StringComparison.Ordinal)
+                            || (!placementKnown && ImageExtensions.Contains(ext))))
+                    {
+                        var mb = new FileInfo(file).Length / 1048576.0;
+                        leftOut.Append(string.Create(CultureInfo.InvariantCulture,
+                            $"field/{fileName} ({mb:0.0} MB) was left out: \"Include the field's background image\" was off.\n"));
+                        continue;
+                    }
+
                     AddFileEntry(archive, $"field/{fileName}", file);
+                }
+                if (leftOut.Length > 0)
+                {
+                    if (!placementKnown)
+                        leftOut.Append("field.geojson is not there or did not read, so which image is the background could not be told: every image of the field's folder was left out.\n");
+                    AddTextEntry(archive, "field_background_left_out.txt", leftOut.ToString());
                 }
             }
         }
@@ -302,6 +401,13 @@ public class DebugDumpService
             }
         }
 
+        // 11. What the caller adds (fork only: the whole day's logs).
+        if (moreParts != null)
+        {
+            try { moreParts(archive, () => zipStream.Position); }
+            catch (Exception ex) { AddTextEntry(archive, "more_parts_error.txt", ex.ToString()); }
+        }
+
         return zipPath;
     }
 
@@ -365,9 +471,27 @@ public class DebugDumpService
         return finalPath;
     }
 
+    // A file of its own for each dump: two reports of one name in the same second (Create pressed twice) were written
+    // to one path from two threads, and the second wrote over the first or failed (Sourcery on fork #618; official
+    // develop the same). CreateNew fails when the file is there, so taking a name and making the file are one step:
+    // the second is <name>_2.zip, and so on. Every name taken is a file there, so the next is tried however many there
+    // are (Sourcery on fork #618: it stopped at the hundredth and the report was not written); a name that fails for
+    // another reason (the folder refused) is the error it is.
+    internal static (string Path, FileStream Stream) NewZip(string dir, string name)
+    {
+        for (var n = 1; ; n++)
+        {
+            var path = Path.Combine(dir, n == 1 ? name + ".zip" : name + "_" + n.ToString(CultureInfo.InvariantCulture) + ".zip");
+            try { return (path, new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)); }
+            catch (IOException) when (File.Exists(path)) { /* taken: the next name */ }
+        }
+    }
+
     private static string BuildSystemInfo(string? ntripSummary, string? browsersSummary = null, double? displayQuality = null,
-        string? dataQualityReport = null, ISteerMachineLoopService? controlLoop = null,
-        string? passiveImplementSteerReport = null)
+        IReadOnlyList<AgOpenWeb.Models.State.SecondLink>? secondLinks = null,
+        string? dataQualityReport = null, string? forkExtras = null,
+        ISteerMachineLoopService? controlLoop = null, string? machinePictures = null, string? installerLock = null,
+        string? restorePoints = null)
     {
         var sb = new StringBuilder();
 
@@ -412,19 +536,22 @@ public class DebugDumpService
                 $"Control loop: {loop.MeasuredHz:0.0} Hz (requested {loop.FrequencyHz:0.#} Hz, worst tick gap {loop.WorstTickMs:0.0} ms)");
         // No line before the first second has been measured: nothing to report yet, not a fault.
         if (!string.IsNullOrEmpty(ntripSummary)) sb.AppendLine(inv, $"NTRIP: {ntripSummary}");
+        if (!string.IsNullOrEmpty(forkExtras)) sb.AppendLine(inv, $"Fork extras: {forkExtras}");
+        // The machine pictures users imported (fork only): name, author, kind and size of each, never the pictures.
+        if (!string.IsNullOrEmpty(machinePictures)) sb.AppendLine(inv, $"Machine pictures: {machinePictures}");
+        // The installer lock (fork only): whether a PIN is set and what it locks, never the PIN.
+        if (!string.IsNullOrEmpty(installerLock)) sb.AppendLine(inv, $"Installer lock: {installerLock}");
+        // The restore points (fork only): how many, the installer's setup, the newest; never their settings.
+        if (!string.IsNullOrEmpty(restorePoints)) sb.AppendLine(restorePoints);
+        // A module found on two network links: nothing from it was used while it was.
+        foreach (var link in secondLinks ?? Array.Empty<AgOpenWeb.Models.State.SecondLink>())
+            sb.AppendLine(inv, $"Two network links: {link}");
         // How the modules' data arrived (gaps, bursts): a faulty link is told apart from a slow
         // app at a glance.
         if (!string.IsNullOrEmpty(dataQualityReport))
         {
             sb.AppendLine();
             sb.Append(dataQualityReport);
-        }
-        // Passive implement steering diagnostics: receiver, roll source transitions,
-        // solver timing, working-point residuals, and disengage history.
-        if (!string.IsNullOrEmpty(passiveImplementSteerReport))
-        {
-            sb.AppendLine();
-            sb.Append(passiveImplementSteerReport);
         }
         // How each browser draws the map (GPU or software, frame rate): a slow map on a weak
         // tablet is told apart from a slow app at a glance.
@@ -477,14 +604,17 @@ public class DebugDumpService
                 store.Tool.SlowSpeedCutoff,
                 store.Tool.CoverageMargin,
                 store.Tool.MinCoverage,
-                // Passive implement steering geometry & safety limits.
-                store.Tool.IsPassiveSteerEnabled,
-                store.Tool.TankRearHitchLength,
-                store.Tool.ImplementAntennaHeight,
-                store.Tool.ImplementAntennaBehindAxle,
-                store.Tool.ImplementAntennaOffset,
-                store.Tool.MaxWorkingPointErrorM,
-                store.Tool.MaxArticulationAngleDeg
+                // A trailed implement's largest angle to the tractor (0: none, it springs back behind at 109°), its
+                // length, and the work switch (fork only: a report of the drill drawn round to 107° and back could
+                // not say whether the angle was set, nor one of paint gaps how the work switch was set).
+                store.Tool.TrailingMaxAngle,
+                store.Tool.Length,
+                store.Tool.IsWorkSwitchEnabled,
+                store.Tool.IsWorkSwitchActiveLow,
+                store.Tool.IsWorkSwitchManualSections,
+                // The steer angle the implement needs in work, added while the work switch says in work (fork only).
+                store.Tool.SteerTrimInWork,
+                store.Tool.RowsPerSection
             },
             Guidance = new
             {
@@ -495,9 +625,20 @@ public class DebugDumpService
                 store.Guidance.UTurnRadius,
                 store.Guidance.UTurnExtension,
                 store.Guidance.UTurnDistanceFromBoundary,
+                store.Guidance.UTurnCrossGap,
+                store.Guidance.LineEntryMode,
+                store.Guidance.LineEntryStraight,
+                store.Guidance.UTurnForFrontTool,
+                store.Guidance.UTurnForTrailedTool,
+                store.Guidance.UTurnTrailedOpen,
+                store.Guidance.DeadEndWay,
+                store.Guidance.UTurnTeardrop,
+                store.Guidance.UTurnNearCrop,
                 store.Guidance.UTurnStyle,
                 store.Guidance.UTurnSmoothing,
                 store.Guidance.UTurnCompensation,
+                store.Guidance.GoAroundRadius,
+                store.Guidance.GoAroundMargin,
                 store.Guidance.MaxTurnLength
             },
             // GPS / dual-antenna / heading settings (#157: a heading bug report had none of
@@ -520,10 +661,9 @@ public class DebugDumpService
                 store.Connections.MinFixQuality,
                 store.Connections.RtkLostAlarm,
                 store.Connections.RtkLostAction,
+                store.Connections.RtkHold,
                 store.Connections.MaxDifferentialAge,
-                store.Connections.MaxHdop,
-                store.Connections.ImplementReceiverSource,
-                store.Connections.ImplementReceiverPort
+                store.Connections.MaxHdop
             },
             Ahrs = store.Ahrs,
             AutoSteer = store.AutoSteer,
@@ -567,8 +707,8 @@ public class DebugDumpService
         var entries = LogStore.Instance.GetSnapshot();
         foreach (var entry in entries)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture,
-                $"[{entry.Timestamp:HH:mm:ss.fff}] [{entry.Level}] {entry.Category}: {entry.Message}");
+            entry.AppendTo(sb);
+            sb.AppendLine();
         }
         return sb.ToString();
     }

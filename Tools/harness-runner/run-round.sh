@@ -14,7 +14,7 @@
 # base commit; GITHUB_BASES="vehicle-tool=<branch>@<shas> ..." gives a workflow a base of its own).
 # The host runs the rest, every comparison at once, each container waiting for room under the
 # host's thread budget (runner-compare.sh): the job harness in the nightly's groups, one container
-# per job (careful J1-J7, careless C1-C16, rig J8-J20, path P1-P7, turn T1-T12, imperial U0-U2),
+# per job (careful J1-J7, careless C1-C16, rig J8-J23, path P1-P7, turn T1-T12, imperial U0-U2),
 # the others one container a side; a base already run is taken from the host's cache.
 # Each host comparison writes <out>/<name>.log and its reports to <out>/<name>/, the GitHub part
 # <out>/github.log and <out>/github/; the summary at the end lists, per comparison, findings new,

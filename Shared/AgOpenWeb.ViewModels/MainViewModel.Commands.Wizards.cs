@@ -7,6 +7,7 @@ using System.Windows.Input;
 using AgOpenWeb.ViewModels.Wizards;
 using AgOpenWeb.ViewModels.Wizards.SteerWizard;
 using CommunityToolkit.Mvvm.Input;
+using Microsoft.Extensions.Logging;
 
 using CommunityToolkit.Mvvm.ComponentModel;
 
@@ -38,10 +39,21 @@ public partial class MainViewModel
     /// </summary>
     public bool IsSteerWizardOpen => SteerWizardViewModel != null;
 
+    /// <summary>
+    /// A fresh steer wizard whose tests write what they found to the log as "[Steer wizard] ..."
+    /// lines. A bug report otherwise shows only the settings changing: the readings behind
+    /// them (first movement, wheel speed per PWM, the locks reached) were on the page alone.
+    /// </summary>
+    private SteerWizardViewModel NewSteerWizard() =>
+        new(_configurationService, _dispatcher, _autoSteerService)
+        {
+            Log = line => _logger.LogInformation("[Steer wizard] {Line}", line),
+        };
+
     private void ShowSteerWizard()
     {
         // Create a new instance of the wizard
-        SteerWizardViewModel = new SteerWizardViewModel(_configurationService, _dispatcher, _autoSteerService);
+        SteerWizardViewModel = NewSteerWizard();
         DisengageForSteerWizard();
 
         // Handle wizard close
@@ -59,7 +71,7 @@ public partial class MainViewModel
     public void StartRemoteSteerWizard()
     {
         EndRemoteSteerWizard(); // a reopen replaces the wizard; stop its test first
-        SteerWizardViewModel = new SteerWizardViewModel(_configurationService, _dispatcher, _autoSteerService);
+        SteerWizardViewModel = NewSteerWizard();
         DisengageForSteerWizard();
     }
 
@@ -97,6 +109,7 @@ public partial class MainViewModel
     /// </summary>
     public void OnBrowserControlEnded(string offReason, bool involuntary = false)
     {
+        _lineTuneViewModel?.OnControlEnded();
         var off = new List<string>();
         if (IsAutoSteerEngaged && ToggleAutoSteerCommand?.CanExecute(offReason) == true)
         {
@@ -129,11 +142,23 @@ public partial class MainViewModel
         }
         if (IsSteerWizardOpen)
         {
+            // A tuning run's values, found and not taken yet, go with the wizard: in the log,
+            // so a bug report has them.
+            if (SteerWizardViewModel?.CurrentStep is TuneSteeringStepViewModel { Stage: TuneStage.Result, TuneCompleted: true } tune)
+                _logger.LogWarning(
+                    "[Steer wizard] Closed with the tuning values found and not taken: {MinToMove}, Max Limit {Max}, Proportional Gain {Kp}{Balance}",
+                    TuneSteeringStepViewModel.MinText(tune.FoundMinPwm, tune.FoundSideMinExtra), tune.FoundMaxPwm, tune.FoundKp, TuneSteeringStepViewModel.BalanceText(tune.FoundSideBalance));
             EndRemoteSteerWizard();
             SteerWizardClosedByHost = true;
             StatusMessage = "Steer wizard closed: " + offReason;
             off.Add("the steer wizard");
         }
+        // In the log, and so in a bug report: why the screen lost control was written nowhere, and
+        // a wizard that closed by itself or AutoSteer that went off could not be explained (a
+        // tester's steer wizard, closed under his page with a tuning run's values on it).
+        _logger.Log(involuntary ? LogLevel.Warning : LogLevel.Information,
+            "[Control] The screen in control is gone ({Reason}); turned off: {Off}",
+            offReason, off.Count > 0 ? JoinAnd(off) : "nothing");
         // The screen that comes back (or the next one to take control) is told why, once:
         // otherwise AutoSteer and the sections are just off, and the reason only in the log.
         if (involuntary && off.Count > 0)

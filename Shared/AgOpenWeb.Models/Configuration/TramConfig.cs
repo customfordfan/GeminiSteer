@@ -106,6 +106,30 @@ public class TramConfig : SettingsObject
     }
 
     /// <summary>
+    /// Fork only: the map highlights every Nth pass in orange, N the tram width over the pass width (the implement's
+    /// width less its overlap) to the nearest whole number, counted from <see cref="HighlightFirstPass"/>
+    /// (<see cref="AgOpenWeb.Models.Tram.TramPassRule"/>). Off by definition. Saved with the tool profile. Drawing only:
+    /// the tram systems, the tram lights and the sections are as before.
+    /// </summary>
+    private bool _highlightPasses;
+    public bool HighlightPasses
+    {
+        get => _highlightPasses;
+        set => SetProperty(ref _highlightPasses, value);
+    }
+
+    /// <summary>
+    /// Fork only: one tram pass the highlight counts from, as the pass label counts on the right of the line
+    /// (1 = 1R); it goes on across the line, so the passes highlighted are as far apart on both sides.
+    /// </summary>
+    private int _highlightFirstPass = 1;
+    public int HighlightFirstPass
+    {
+        get => _highlightFirstPass;
+        set => Set(ref _highlightFirstPass, value);
+    }
+
+    /// <summary>
     /// Collection of tram systems. Each system generates its own set of tram lines.
     /// </summary>
     public ObservableCollection<TramSystem> Systems { get; } = new();

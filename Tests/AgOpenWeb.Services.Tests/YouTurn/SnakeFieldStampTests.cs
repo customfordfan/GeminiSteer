@@ -14,7 +14,8 @@ namespace AgOpenWeb.Services.Tests.YouTurn;
 /// <summary>
 /// The snake order is planned again when the field changes (<see cref="YouTurnStateMachine.SnakeFieldStamp"/>).
 /// The stamp read the point counts and four points of the headland line and of the outer boundary,
-/// so a corner moved anywhere else, the count the same, kept the order planned for the old field.
+/// so a corner moved anywhere else, the count the same, kept the order planned for the old field: the
+/// obstacles' stamp had the same fault with two points (Sourcery's review of official #613).
 /// </summary>
 [TestFixture]
 public class SnakeFieldStampTests

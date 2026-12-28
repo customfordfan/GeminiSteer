@@ -318,16 +318,40 @@ public class CodePathContinuityTests
         "appsettings.json", "appstate.json", "configuration.json", "runtime_state.json",
         "active_profile_name.txt", "user_notes.txt", "agshare.txt", "turn_path.json",
         "TramSystems.json", "TramConfig.json", "HeadlandSegments.json",
+        "UTurnSkip.json", // a field's U-turn skip mode and row count, kept after the app is closed
+        "elevation.bin", // a field's ground points, a tenth of elevation.csv's size and saved as they are driven (T, 23 Dec 2026, Docs/FIELD_FILE_FORMATS.md)
+        "elevation-unread.bin", // what was kept of a ground file whose middle did not read
+        "PerImplement.json", // each implement's own headland in a field, and whose the field's files hold (fork only)
         "window.json", // the desktop window's size, place and maximized state, as AgOpenGPS keeps them (#571)
+        "pack.json", // the guided hand tests' pack, in the data folder's HandTests/ (fork only, Docs/HAND_TESTS.md)
+        "handtest.json", // marks a field folder as a hand test's copy, made by the app, so a field of the operator's is never written (fork only, Docs/HAND_TESTS.md)
+        "handtest-building.json", // marks a hand test's copy while it is built, so a folder of the operator's of that name is never deleted (fork only, Sourcery on #405)
+        "putback.json", // the profiles to put back while a hand test that loaded others runs, kept for an app stopped during it (fork only, Sourcery on #406)
+        "sync.json", // the hand tests' shared folder, a cloud drive's folder where the pack is put and the results written back (fork only)
+        "renames-not-made.json", // a vehicle's calibration history the disk refused to move at a profile rename, tried again at the next start (fork only, Sourcery on #492)
+        "picture.png", "machine.json", // a machine picture pack's two files, in <data>/MachinePictures/<id>/ and in its .zip (fork only, Docs/MACHINE_PICTURES.md)
+        "agopenweb-win-x64.zip", // the Windows release file Check for Updates downloads, in a temporary folder (fork only, Docs/UPDATES.md)
+        "source.txt", // where Check for Updates takes its releases from, Claudesteer or GeminiSteer (fork only, Docs/UPDATES.md)
+        "update.log", // what the update script did, kept in the update's temporary folder (fork only, Docs/UPDATES.md)
+        "restore-point.json", // a restore point's manifest: what it holds and each file's SHA-256, in <data>/RestorePoints/<id>/ (fork only, CLAUDE.md "Restore points")
+        "InstallerLock.json", // the installer lock: the parts it locks and the PIN's salt and hash, never the PIN, in the data folder (fork only, CLAUDE.md "The installer lock")
         ".AutoSteer.json", ".tool.xml", ".env.xml",
         // Bug report dump
         "gps_data_log.csv", "logs.txt", "system_info.txt", "ntrip_rtcm.txt",
         "ntrip_session.txt", // what the NTRIP connection did and why it failed (Plans/Completed/NTRIP_MAIN_FALLBACK_PLAN.md, Phase 2)
         "contact.txt", // the reporter's email, maintainers only (#407 follow-up)
+        "field_background_left_out.txt", // the background image was left out of the report (Bug Report panel box off)
         "device_info.txt", // the device, its networks and USB devices (#922: the dump could not say how the modules were connected)
+        "hand_tests.txt", // the guided hand tests: the pack, the test being done, the last results (fork only, Docs/HAND_TESTS.md)
+        "calibrations.txt", // every value the calibrations measured on the vehicle profile in use, and when (fork only)
+        "implement_gps_log.csv", // the implement's GPS file, its last 5 minutes (fork only: the drill's real place, angle and WORK input)
+        "sent.txt", // the whole day's logs: how far each kind of file the reports sent took (fork only, DayLogService)
+        "ranges.txt", "README.txt", // a report's day_logs/: the parts of each day's file it holds, and what they are (fork only, DayLogService)
+        "more_parts_error.txt", // a part the caller adds to a report (the whole day's logs) that failed (fork only)
         "appsettings_error.txt", "configuration_error.txt", "field_error.txt", "job_error.txt",
         "logs_error.txt", "save_error.txt", "screenshot_error.txt", "state_error.txt",
         "turn_path_error.txt", "gps_data_log_error.txt",
+        "temporary-tuning.json", "temporary-live-feed.json", // TEMPORARY (fork only, Docs/TEMPORARY_TUNING.md), in the data folder's ImplementSteer/
         // AgOpenGPS formats, imported once and deleted
         "Field.txt", "Boundary.txt", "Sections.txt", "RecPath.txt", "Elevation.txt", "Contour.txt",
         "TramLines.txt", "TrackLines.txt", "Headlines.txt", "Headland.txt", "Flags.txt",

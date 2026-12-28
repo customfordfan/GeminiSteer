@@ -368,7 +368,19 @@ public partial class LoadVehicleToolDialogViewModel : ObservableObject
             return;
         }
         var oldName = SelectedVehicle;
-        if (_configurationService.RenameVehicleProfile(oldName, newName))
+        bool renamed;
+        try
+        {
+            renamed = _configurationService.RenameVehicleProfile(oldName, newName);
+        }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException)
+        {
+            // What the disk refused, not "collision" (Sourcery on fork #513).
+            StatusMessage = $"Cannot rename '{oldName}': {ex.Message}";
+            Refresh();
+            return;
+        }
+        if (renamed)
         {
             StatusMessage = $"Renamed '{oldName}' → '{newName}'";
             Refresh();

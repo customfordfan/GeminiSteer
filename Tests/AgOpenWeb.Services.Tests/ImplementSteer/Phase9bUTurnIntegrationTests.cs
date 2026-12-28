@@ -249,7 +249,7 @@ public class Phase9bUTurnIntegrationTests
         // Build a complete turn path with realistic entry leg + fence-safe S-turn + exit leg
         var turnPath = new List<Vec3>();
         for (int i = 0; i < 40; i++) turnPath.Add(new Vec3(pass0E, 60.0 + i * 0.5, 0.0));
-        var arc = SagittaTurnGeometry.BuildFenceSafeSTurn(new Vec3(pass0E, 80.0, 0.0), 0.0, isTurningRight: true, turningRadius: 12.0, lateral: 8.0);
+        var arc = SagittaTurnGeometry.BuildKeyhole(new Vec3(pass0E, 80.0, 0.0), 0.0, isTurningRight: true, turningRadius: 12.0, lateral: 8.0);
         turnPath.AddRange(arc);
         var arcEnd = arc[^1];
         for (int i = 1; i <= 50; i++) turnPath.Add(new Vec3(arcEnd.Easting, arcEnd.Northing - i * 0.5, Math.PI));
@@ -431,7 +431,7 @@ public class Phase9bUTurnIntegrationTests
         var abTrack = TrackModel.FromABLine("NorthAB", new Vec3(0.0, 0.0, 0.0), new Vec3(0.0, 260.0, 0.0));
         var turnPath = new List<Vec3>();
         for (int i = 0; i < 40; i++) turnPath.Add(new Vec3(4.0, 60.0 + i * 0.5, 0.0));
-        turnPath.AddRange(SagittaTurnGeometry.BuildFenceSafeSTurn(new Vec3(4.0, 80.0, 0.0), 0.0, true, 12.0, 8.0));
+        turnPath.AddRange(SagittaTurnGeometry.BuildKeyhole(new Vec3(4.0, 80.0, 0.0), 0.0, true, 12.0, 8.0));
 
         var chain = new SlidingKinematicChain(rig.PassiveSteer.ChainConfig);
         chain.Reset(4.0, 62.0, 0.0);
@@ -629,7 +629,7 @@ public class Phase9bUTurnIntegrationTests
         var abTrack = TrackModel.FromABLine("NorthAB", new Vec3(0.0, 0.0, 0.0), new Vec3(0.0, 260.0, 0.0));
         var turnPath = new List<Vec3>();
         for (int i = 0; i < 40; i++) turnPath.Add(new Vec3(4.0, 60.0 + i * 0.5, 0.0));
-        turnPath.AddRange(SagittaTurnGeometry.BuildFenceSafeSTurn(new Vec3(4.0, 80.0, 0.0), 0.0, true, 12.0, 8.0));
+        turnPath.AddRange(SagittaTurnGeometry.BuildKeyhole(new Vec3(4.0, 80.0, 0.0), 0.0, true, 12.0, 8.0));
 
         var chain = new SlidingKinematicChain(rig.PassiveSteer.ChainConfig);
         chain.Reset(4.0, 62.0, 0.0);

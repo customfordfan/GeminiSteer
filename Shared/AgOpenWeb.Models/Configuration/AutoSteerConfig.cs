@@ -132,6 +132,97 @@ public class AutoSteerConfig : SettingsObject
         set => Set(ref _minPwm, value);
     }
 
+    /// <summary>The most either left / right value can be, either way (the firmware holds them there too).</summary>
+    public const int SideLimit = 50;
+
+    private int _sideBalance;
+    /// <summary>
+    /// Left / right balance, for steering that turns faster one way at the same PWM (a single-rod
+    /// cylinder). +n: the drive to the right above its Minimum To Move is (100 - n) %; -n: the
+    /// same for the left. -50 to 50, 0 = both sides the same. Sent in PGN 251 byte 10 (fork; the
+    /// AiO_WEB Teensy firmware of 30 Nov 2026 reads it, AgOpenGPS sends 0 there). Found by the
+    /// steer wizard's Tune the Wheel Response step.
+    /// </summary>
+    public int SideBalance
+    {
+        get => _sideBalance;
+        set => Set(ref _sideBalance, value);
+    }
+
+    private int _sideMinExtra;
+    /// <summary>
+    /// Minimum To Move of one side above the other's, for a valve that needs more to start one
+    /// way. +n: the right side's Minimum To Move is <see cref="MinPwm"/> + n; -n: the left side's.
+    /// -50 to 50, 0 = both sides the same. Sent in PGN 251 byte 11 (fork, as <see cref="SideBalance"/>).
+    /// </summary>
+    public int SideMinExtra
+    {
+        get => _sideMinExtra;
+        set => Set(ref _sideMinExtra, value);
+    }
+
+    /// <summary>The most the wheel speed can be set to, °/s.</summary>
+    public const double MaxWheelSpeedDegS = 90;
+
+    private double _wheelSpeedDegS;
+    /// <summary>
+    /// How fast the steering turns the wheels, °/s (fork only): measured by the steer wizard's Tune the Wheel
+    /// Response step and saved with "Use these values", or typed. 0 = not measured. Nothing is sent to the
+    /// module: the warning to slow down before a U-turn (<c>UTurnSpeedWarning</c>) drives the turn in a model
+    /// with the wheels at this speed, a slow 15°/s when it is 0.
+    /// </summary>
+    public double WheelSpeedDegS
+    {
+        get => _wheelSpeedDegS;
+        set => Set(ref _wheelSpeedDegS, value);
+    }
+
+    /// <summary>One side's Minimum To Move from the lower one and the extra: <paramref name="minPwm"/>, plus <paramref name="extra"/> when it is that side's (+ right, - left).</summary>
+    public static int SideMinPwm(int minPwm, int extra, bool right) => right ? minPwm + Math.Max(extra, 0) : minPwm - Math.Min(extra, 0);
+
+    /// <summary>The Minimum To Move to the right, as the Gain tab shows it (<see cref="SideMinPwm"/>).</summary>
+    public int MinPwmRight => SideMinPwm(MinPwm, SideMinExtra, right: true);
+
+    /// <summary>The Minimum To Move to the left, as <see cref="MinPwmRight"/>.</summary>
+    public int MinPwmLeft => SideMinPwm(MinPwm, SideMinExtra, right: false);
+
+    /// <summary>The most the lower side's Minimum To Move can be: Min PWM's own range (PGN 252, AgOpenGPS's 0 to 200).</summary>
+    public const int MaxLowerSideMinPwm = 200;
+
+    /// <summary>
+    /// The values one side's Minimum To Move can take beside the other side's <paramref name="other"/>:
+    /// within <see cref="SideLimit"/> of it, at least 1, and the lower of the two never above
+    /// <see cref="MaxLowerSideMinPwm"/>. So the side that needs more goes up to 250 (the tune step finds
+    /// one when a steering starts only above 200 one way), and is kept when either side is changed. The
+    /// Gain tab's sliders take this range too (<c>cfgSideRange</c> in <c>js/cfg-controls.js</c>), so a
+    /// slider never asks for a value the host would not keep. The other side is first held to what a
+    /// side can be (1 to 250): a Min PWM written above that by hand in a profile file gave a lowest
+    /// value above the highest, and setting a side threw (Sourcery on the review copy of official #1007).
+    /// </summary>
+    public static (int Min, int Max) SideMinPwmRange(int other)
+    {
+        other = HeldSide(other);
+        return (Math.Max(1, other - SideLimit), other <= MaxLowerSideMinPwm ? other + SideLimit : MaxLowerSideMinPwm);
+    }
+
+    /// <summary>One side's Minimum To Move held to what a side can be: 1 to <see cref="MaxLowerSideMinPwm"/> + <see cref="SideLimit"/>.</summary>
+    private static int HeldSide(int value) => Math.Clamp(value, 1, MaxLowerSideMinPwm + SideLimit);
+
+    /// <summary>
+    /// Sets one side's Minimum To Move and keeps the other's (the Gain tab's two sliders). The lower of
+    /// the two is <see cref="MinPwm"/>, which PGN 252 carries and a module that does not read PGN 251
+    /// byte 11 uses for both sides; the difference is <see cref="SideMinExtra"/>. The side set is held
+    /// to <see cref="SideMinPwmRange"/>.
+    /// </summary>
+    public void SetSideMinPwm(bool right, int value)
+    {
+        int other = HeldSide(right ? MinPwmLeft : MinPwmRight);
+        var (lo, hi) = SideMinPwmRange(other);
+        int v = Math.Clamp(value, lo, hi);
+        MinPwm = Math.Min(v, other);
+        SideMinExtra = right ? v - other : other - v;
+    }
+
     // ============================================
     // Tab 5: Turn Sensors
     // ============================================
@@ -451,6 +542,36 @@ public class AutoSteerConfig : SettingsObject
         set => SetProperty(ref _guidanceBarOn, value);
     }
 
+    /// <summary>The most the XTE display filter's minimum deviation can be set to, cm.</summary>
+    public const double MaxXteFilterMinCm = 5;
+
+    /// <summary>The most the XTE display filter's deviation duration can be set to, s.</summary>
+    public const double MaxXteFilterSeconds = 5;
+
+    private double _xteFilterMinCm = 1.5;
+    /// <summary>
+    /// The XTE display filter's minimum deviation, cm (fork only, Fork Extras › <i>XTE display filter</i>): a distance
+    /// from the line under this is shown on the light bar as 0 until it has lasted <see cref="XteFilterSeconds"/> on one
+    /// side; one this far or further is shown at once. The page only (<c>js/xte-filter.js</c>): nothing steered, sent
+    /// or recorded changes. 0 = no filtering. Kept with the vehicle, beside the light bar's own settings.
+    /// </summary>
+    public double XteFilterMinCm
+    {
+        get => _xteFilterMinCm;
+        set => Set(ref _xteFilterMinCm, value);
+    }
+
+    private double _xteFilterSeconds = 2.0;
+    /// <summary>
+    /// The XTE display filter's deviation duration, s (fork only): how long a distance under
+    /// <see cref="XteFilterMinCm"/> must stay on one side of the line before the light bar shows it. 0 = no filtering.
+    /// </summary>
+    public double XteFilterSeconds
+    {
+        get => _xteFilterSeconds;
+        set => Set(ref _xteFilterSeconds, value);
+    }
+
     // ============================================
     // PGN 251 Bitfield Helpers
     // ============================================
@@ -540,6 +661,9 @@ public class AutoSteerConfig : SettingsObject
             ProportionalGain = ProportionalGain,
             MaxPwm = MaxPwm,
             MinPwm = MinPwm,
+            SideBalance = SideBalance,
+            SideMinExtra = SideMinExtra,
+            WheelSpeedDegS = WheelSpeedDegS,
             TurnSensorEnabled = TurnSensorEnabled,
             PressureSensorEnabled = PressureSensorEnabled,
             CurrentSensorEnabled = CurrentSensorEnabled,
@@ -567,7 +691,9 @@ public class AutoSteerConfig : SettingsObject
             CmPerPixel = CmPerPixel,
             LightbarEnabled = LightbarEnabled,
             SteerBarEnabled = SteerBarEnabled,
-            GuidanceBarOn = GuidanceBarOn
+            GuidanceBarOn = GuidanceBarOn,
+            XteFilterMinCm = XteFilterMinCm,
+            XteFilterSeconds = XteFilterSeconds
         };
     }
 
@@ -585,6 +711,9 @@ public class AutoSteerConfig : SettingsObject
         ProportionalGain = dto.ProportionalGain;
         MaxPwm = dto.MaxPwm;
         MinPwm = dto.MinPwm;
+        SideBalance = dto.SideBalance;
+        SideMinExtra = dto.SideMinExtra;
+        WheelSpeedDegS = dto.WheelSpeedDegS;
         TurnSensorEnabled = dto.TurnSensorEnabled;
         PressureSensorEnabled = dto.PressureSensorEnabled;
         CurrentSensorEnabled = dto.CurrentSensorEnabled;
@@ -613,6 +742,8 @@ public class AutoSteerConfig : SettingsObject
         LightbarEnabled = dto.LightbarEnabled;
         SteerBarEnabled = dto.SteerBarEnabled;
         GuidanceBarOn = dto.GuidanceBarOn;
+        XteFilterMinCm = dto.XteFilterMinCm;
+        XteFilterSeconds = dto.XteFilterSeconds;
     }
 
     // ============================================
@@ -640,6 +771,9 @@ public class AutoSteerConfig : SettingsObject
         ProportionalGain = 50;
         MaxPwm = 180;
         MinPwm = 25;
+        SideBalance = 0;
+        SideMinExtra = 0;
+        WheelSpeedDegS = 0;
 
         // Tab 5: Turn Sensors
         TurnSensorEnabled = false;
@@ -654,8 +788,11 @@ public class AutoSteerConfig : SettingsObject
         InvertWas = false;
         InvertMotor = false;
         InvertRelays = false;
-        MotorDriver = 0;
-        AdConverter = 0;
+        // AgOpenGPS's setArdSteer_setting0 = 56: Cytron and a single A/D input, as a fresh store starts. Its steer
+        // switch (0x20) is not taken: with no switch wired the module never steers, so a new steering starts with
+        // none, as a fresh store does.
+        MotorDriver = 1;
+        AdConverter = 1;
         ImuAxisSwap = 0;
         ExternalEnable = 0;
 
@@ -678,6 +815,8 @@ public class AutoSteerConfig : SettingsObject
         LightbarEnabled = true;
         SteerBarEnabled = false;
         GuidanceBarOn = true;
+        XteFilterMinCm = 1.5;
+        XteFilterSeconds = 2.0;
     }
 }
 
@@ -700,6 +839,12 @@ public record AutoSteerConfigDto
     public int ProportionalGain { get; init; } = 50;
     public int MaxPwm { get; init; } = 180;
     public int MinPwm { get; init; } = 25;
+    /// <summary>Fork: left / right balance (<see cref="AutoSteerConfig.SideBalance"/>); 0 in a file saved before it.</summary>
+    public int SideBalance { get; init; }
+    /// <summary>Fork: one side's extra Minimum To Move (<see cref="AutoSteerConfig.SideMinExtra"/>); 0 in a file saved before it.</summary>
+    public int SideMinExtra { get; init; }
+    /// <summary>Fork: how fast the steering turns the wheels, °/s (<see cref="AutoSteerConfig.WheelSpeedDegS"/>); 0 (not measured) in a file saved before it.</summary>
+    public double WheelSpeedDegS { get; init; }
 
     // Tab 5: Turn Sensors
     public bool TurnSensorEnabled { get; init; } = false;
@@ -714,8 +859,8 @@ public record AutoSteerConfigDto
     public bool InvertWas { get; init; } = false;
     public bool InvertMotor { get; init; } = false;
     public bool InvertRelays { get; init; } = false;
-    public int MotorDriver { get; init; } = 0;
-    public int AdConverter { get; init; } = 0;
+    public int MotorDriver { get; init; } = 1;
+    public int AdConverter { get; init; } = 1;
     public int ImuAxisSwap { get; init; } = 0;
     public int ExternalEnable { get; init; } = 0;
 
@@ -738,4 +883,8 @@ public record AutoSteerConfigDto
     public bool LightbarEnabled { get; init; } = true;
     public bool SteerBarEnabled { get; init; } = false;
     public bool GuidanceBarOn { get; init; } = true;
+    /// <summary>Fork: the XTE display filter's minimum deviation, cm (<see cref="AutoSteerConfig.XteFilterMinCm"/>); 1.5 in a file saved before it.</summary>
+    public double XteFilterMinCm { get; init; } = 1.5;
+    /// <summary>Fork: the XTE display filter's deviation duration, s (<see cref="AutoSteerConfig.XteFilterSeconds"/>); 2 in a file saved before it.</summary>
+    public double XteFilterSeconds { get; init; } = 2.0;
 }

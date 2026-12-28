@@ -612,7 +612,7 @@ public static class RestarterOperator
                 if (aogLeft.Count > 0) sc.Note(Kit.F($"'{f.Name}': AgOpenGPS files still in the AgOpenWeb copy after the import: {string.Join(", ", aogLeft)}"));
                 if (other.Count > 0) sc.Note(Kit.F($"'{f.Name}': left as they are (not AgOpenGPS field data this build reads): {string.Join(", ", other)}"));
                 if (f != aog.FullField) continue;
-                foreach (var (src, dst) in new[] { ("Contour.txt", "contours.geojson"), ("RecPath.txt", "recorded-paths.geojson"), ("Elevation.txt", "elevation.csv"), ("BackPic.Txt + BackPic.png", "background.png") })
+                foreach (var (src, dst) in new[] { ("Contour.txt", "contours.geojson"), ("RecPath.txt", "recorded-paths.geojson"), ("Elevation.txt", "elevation.bin"), ("BackPic.Txt + BackPic.png", "background.png") })
                 {
                     if (fr.Files.Contains(dst)) sc.Ok(Kit.F($"'{f.Name}': {src} imported as {dst}"));
                     else sc.Problem(Severity.DataLoss, "AOG-SIDECAR-NOT-IMPORTED", Kit.F($"'{f.Name}': {src} was not imported as {dst} (files: {string.Join(", ", fr.Files)})"));

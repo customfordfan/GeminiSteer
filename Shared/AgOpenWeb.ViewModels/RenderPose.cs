@@ -121,7 +121,10 @@ public sealed class RenderPose
         // Capture the instant this pose is dead-reckoned to, so the web Tick can stamp the
         // pose with ITS compute time (consistent value↔timestamp) rather than the later
         // broadcast time — see VehicleState.RenderPoseMs.
-        long renderTs = Clock.Current.GetTimestamp();
+        // The pose at "now" on the motion clock (the simulator's time-lapse runs it faster);
+        // the web client's timeline stays real time (RenderPoseMs below). Fork only.
+        long realTs = Clock.Current.GetTimestamp();
+        long renderTs = MotionClock.FromReal(realTs);
         var p = _positionEstimator.GetPose(renderTs);
 
         var tool = ConfigStore.Tool;
@@ -177,7 +180,7 @@ public sealed class RenderPose
         vs.RenderSpeed = p.SpeedMps;
         vs.RenderPoseValid = true;
         // Stopwatch-basis ms of this pose's compute instant (matches the web HostMs basis).
-        vs.RenderPoseMs = renderTs * 1000.0 / Clock.Current.Frequency;
+        vs.RenderPoseMs = realTs * 1000.0 / Clock.Current.Frequency;
 
         if (sm)
         {
