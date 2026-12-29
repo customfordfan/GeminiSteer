@@ -117,4 +117,13 @@ public class UpdateRulesTests
         Assert.That(t, Does.Contain("Copy-Tree $Backup $AppDir -Mirror"));
         Assert.That(t, Does.Contain("Old version started again"));
     }
+
+    [Test]
+    public void The_helper_script_mirrors_the_staged_folder_and_de_elevates_relaunch()
+    {
+        var t = UpdateScript.Text;
+        Assert.That(t, Does.Contain("Copy-Tree $Staged $AppDir -Mirror"));
+        Assert.That(t, Does.Contain("explorer.exe"));
+        Assert.That(t, Does.Contain("WindowsBuiltInRole]::Administrator"));
+    }
 }

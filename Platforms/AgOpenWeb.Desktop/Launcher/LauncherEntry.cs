@@ -4,6 +4,8 @@
 
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.IO;
 using System.Threading.Tasks;
 using Photino.NET;
 
@@ -27,7 +29,20 @@ internal static class LauncherEntry
     public static void Run(string[] args)
     {
         bool console = Array.IndexOf(args, "--console") >= 0;
-        var window = new PhotinoWindow()
+        var window = new PhotinoWindow();
+        if (OperatingSystem.IsWindows())
+        {
+            if (!WindowsWebViewCheck.IsWebView2RuntimeInstalled())
+            {
+                RunInBrowserFallback(args);
+                return;
+            }
+            var webViewData = AgOpenWeb.Services.WebViewUserDataPath.ForCurrentUser(WindowsWebViewCheck.IsElevated());
+            try { Directory.CreateDirectory(webViewData); } catch { /* best effort */ }
+            Environment.SetEnvironmentVariable("WEBVIEW2_USER_DATA_FOLDER", webViewData);
+            window.SetTemporaryFilesPath(webViewData);
+        }
+        window
             .SetTitle(WindowTitle)
             .SetUseOsDefaultLocation(false)
             .SetUseOsDefaultSize(false)
@@ -38,6 +53,23 @@ internal static class LauncherEntry
         if (console) new ConsolePage(window, args).Show();
         else new WebViewLauncher(window, args).Show();
         window.WaitForClose();
+    }
+
+    private static void RunInBrowserFallback(string[] args)
+    {
+        var backend = new BackendHost();
+        backend.StartAsync(args).GetAwaiter().GetResult();
+        var port = (backend.Server?.Port ?? 5174).ToString(CultureInfo.InvariantCulture);
+        var url = $"http://localhost:{port}/";
+        OpenUrl(url);
+        StartupMessage.Show(
+            "The Microsoft Edge WebView2 Runtime is not installed on this PC, so AgOpenWeb opened in your web browser instead:\n\n" +
+            $"{url}\n\n" +
+            "To use the built-in AgOpenWeb window next time, install the Microsoft Edge WebView2 Runtime from:\n" +
+            "https://developer.microsoft.com/microsoft-edge/webview2/",
+            error: false);
+        backend.WaitForShutdownAsync().GetAwaiter().GetResult();
+        backend.StopAsync().GetAwaiter().GetResult();
     }
 
     /// <summary>The window icon file, next to the executable (Windows and Linux; the macOS

@@ -8,9 +8,11 @@ namespace AgOpenWeb.Services.Update;
 /// The helper that swaps the program's files once the program has closed (Windows, PowerShell, which
 /// every Windows 10 and 11 has). A running program cannot replace its own files, so the program
 /// writes this script beside the new files, starts it hidden and exits. The script:
-/// waits for the program to end; copies the program's whole folder to a backup; lays the new files
-/// over it (nothing else in the folder is deleted); starts the new program and waits for its page to
-/// answer; and if any of that fails puts the backup back and starts the old program again.
+/// waits for the program to end; copies the program's whole folder to a backup; mirrors the new
+/// files into the program folder (clearing stale files from old versions and any leftover
+/// <c>EBWebView</c> folder); starts the new program (de-elevating through Explorer if the helper
+/// ran as Administrator) and waits for its page to answer; and if any of that fails puts the backup
+/// back and starts the old program again.
 /// Everything it does is written to <c>update.log</c> in the updates folder.
 /// Thread: none of ours; it is its own process, and the program never reads from it.
 /// </summary>
@@ -28,12 +30,20 @@ public static class UpdateScript
 $ErrorActionPreference = 'Stop'
 function Say($m) { Add-Content -LiteralPath $Log -Value (""{0:u} {1}"" -f (Get-Date), $m) }
 function Copy-Tree($from, $to, [switch]$Mirror) {
-  $opts = @('/E', '/R:3', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
-  if ($Mirror) { $opts = @('/MIR', '/R:3', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') }
+  $opts = @('/E', '/R:5', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+  if ($Mirror) { $opts = @('/MIR', '/R:5', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') }
   & robocopy $from $to @opts | Out-Null
   if ($LASTEXITCODE -ge 8) { throw ""robocopy failed ($LASTEXITCODE) copying $from to $to"" }
 }
-function Start-App { Start-Process -FilePath (Join-Path $AppDir $ExeName) -WorkingDirectory $AppDir }
+function Start-App {
+  $exePath = Join-Path $AppDir $ExeName
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if ($isAdmin) {
+    Start-Process -FilePath 'explorer.exe' -ArgumentList ('""' + $exePath + '""')
+  } else {
+    Start-Process -FilePath $exePath -WorkingDirectory $AppDir
+  }
+}
 function Page-Answers {
   for ($i = 0; $i -lt 40; $i++) {
     Start-Sleep -Seconds 1
@@ -49,15 +59,15 @@ try {
   $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
   if ($p) { if (-not $p.WaitForExit(60000)) { Say 'The program did not close within 60 s; nothing was changed.'; exit 1 } }
 } catch { }
-Start-Sleep -Seconds 1
+Start-Sleep -Seconds 2
 $swapped = $false
 try {
   if (Test-Path -LiteralPath $Backup) { Remove-Item -LiteralPath $Backup -Recurse -Force }
   Say ""Backing up $AppDir to $Backup""
   Copy-Tree $AppDir $Backup
   $swapped = $true
-  Say 'Laying the new files over the program folder'
-  Copy-Tree $Staged $AppDir
+  Say 'Replacing the program folder with the new version'
+  Copy-Tree $Staged $AppDir -Mirror
   Say 'Starting the new version'
   Start-App
   if (Page-Answers) {

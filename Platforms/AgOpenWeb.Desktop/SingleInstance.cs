@@ -20,14 +20,21 @@ static class SingleInstance
     /// <summary>The held mutex, or null when another copy holds it.</summary>
     public static Mutex? TryAcquire()
     {
-        var m = new Mutex(false, Name);
+        Mutex? m = null;
         try
         {
+            m = new Mutex(false, Name);
             if (m.WaitOne(0)) return m;
         }
         catch (AbandonedMutexException)
         {
             return m; // the last holder died without releasing; it's ours now
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Held by a service (LocalSystem) or an elevated copy; report as already running.
+            m?.Dispose();
+            return null;
         }
         m.Dispose();
         return null;
