@@ -682,10 +682,19 @@ public sealed class ImplementLineMpcController
         double eta = Math.Clamp(snapshot.SteeringEfficiencyEta, 0.25, 1.35);
         double rawMaxSteerDeg = Math.Max(2.0, _config.MaxSteerAngleDeg);
         // Prevent plowing past peak Pacejka front-tire lateral grip on guidance lines (U-turns keep full lock)
-        double firmCap = _config.LinkageType == ImplementLinkageType.TowBetweenTractor ? 24.5 : 30.0;
+        double capDeg;
+        if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor)
+        {
+            capDeg = eta < 0.85 ? 22.5 : 24.5;
+        }
+        else
+        {
+            double gripFrac = Math.Clamp((eta - 0.50) / (0.72 - 0.50), 0.0, 1.0);
+            capDeg = 22.5 + 7.5 * gripFrac; // 22.5 deg at eta<=0.50 -> 30.0 deg at eta>=0.72
+        }
         double maxSteerDegForMode = isTurnPath
             ? rawMaxSteerDeg
-            : Math.Min(rawMaxSteerDeg, eta < 0.85 ? 22.5 : firmCap);
+            : Math.Min(rawMaxSteerDeg, capDeg);
         double maxSteerRad = maxSteerDegForMode * DegToRad;
         double wheelbase = Math.Max(0.20, _config.Wheelbase);
         double effKappaNow = tractorProj0.CurvatureInvM + leadInT0.CurvatureInvM;
@@ -766,6 +775,14 @@ public sealed class ImplementLineMpcController
         bool usedMapPreview = false;
         double currentMeritCost = 0.0;
         double previewMaxAbsKappa = Math.Abs(tractorProj0.CurvatureInvM);
+        double curveKappaForBlend = Math.Max(
+            previewMaxAbsKappa,
+            _hasWarmStart ? _prevPreviewMaxAbsKappa : 0.0);
+        double tightCurveBlend = (!isTurnPath
+            && !leadInNow.IsAcquiring
+            && _config.LinkageType != ImplementLinkageType.TowBetweenTractor)
+            ? Math.Clamp((curveKappaForBlend - 0.028) / (0.055 - 0.028), 0.0, 1.0)
+            : 0.0;
         int executedIters = 0;
         bool finalTrajectoryValid = false;
 
@@ -792,6 +809,7 @@ public sealed class ImplementLineMpcController
                 isNominal: true,
                 isTurnPath,
                 useMonotonicProjection,
+                tightCurveBlend,
                 _nomWpErr,
                 _nomTractorErr,
                 _nomHitchExcess,
@@ -811,7 +829,8 @@ public sealed class ImplementLineMpcController
                 currentWpTrackErrM,
                 stepDt,
                 dtCycle,
-                isTurnPath);
+                isTurnPath,
+                tightCurveBlend);
 
             // 2. Sensitivity Jacobian rollouts across M move-blocked knots
             for (int j = 0; j < KnotCount; j++)
@@ -840,6 +859,7 @@ public sealed class ImplementLineMpcController
                     isNominal: false,
                     isTurnPath,
                     useMonotonicProjection,
+                    tightCurveBlend,
                     _pertWpErr,
                     _pertTractorErr,
                     _pertHitchExcess,
@@ -860,7 +880,7 @@ public sealed class ImplementLineMpcController
             ExpandKnotsToSchedule(_zKnotsRad, _uScheduleRad);
 
             // 3. Assemble Gauss-Newton Hessian and gradient
-            AssembleGaussNewtonSystem(currentWpTrackErrM, snapshot.GroundSpeedMs, stepDt, dtCycle, isTurnPath);
+            AssembleGaussNewtonSystem(currentWpTrackErrM, snapshot.GroundSpeedMs, stepDt, dtCycle, isTurnPath, tightCurveBlend);
 
             // 4. Box bounds on deltaZ (max steering angle + physical command slew rate)
             bool hasCommandAnchor = _hasWarmStart || _hasPrevCommand;
@@ -931,6 +951,7 @@ public sealed class ImplementLineMpcController
                 isNominal: false,
                 isTurnPath,
                 useMonotonicProjection,
+                tightCurveBlend,
                 _pertWpErr,
                 _pertTractorErr,
                 _pertHitchExcess,
@@ -946,7 +967,8 @@ public sealed class ImplementLineMpcController
                 currentWpTrackErrM,
                 stepDt,
                 dtCycle,
-                isTurnPath);
+                isTurnPath,
+                tightCurveBlend);
 
             if (candMerit <= currentMeritCost + 1e-4)
             {
@@ -995,6 +1017,7 @@ public sealed class ImplementLineMpcController
                 isNominal: false,
                 isTurnPath,
                 useMonotonicProjection,
+                tightCurveBlend,
                 _nomWpErr,
                 _nomTractorErr,
                 _nomHitchExcess,
@@ -1300,6 +1323,7 @@ public sealed class ImplementLineMpcController
         bool isNominal,
         bool isTurnPath,
         bool useMonotonicProjection,
+        double tightCurveBlend,
         Span<double> outWpErr,
         Span<double> outTractorErr,
         Span<double> outHitchExcess,
@@ -1368,6 +1392,7 @@ public sealed class ImplementLineMpcController
         var mapOpts = _options.MapPreviewOptions;
         bool useTrGp = _activeTractorGp is { IsGateEligibleFast: true };
         bool useImGp = _activeImplementGp is { IsGateEligibleFast: true };
+        double midAlpha = 0.5 * tightCurveBlend;
 
         for (int k = 0; k < _nSteps; k++)
         {
@@ -1514,21 +1539,34 @@ public sealed class ImplementLineMpcController
                 }
                 double betaR = Math.Clamp(betaRLin + trGpRes + dBetaRK, -0.785398, 0.785398);
 
-                double travelDir = tractorHeading + betaR;
-                double vE = speed * Math.Sin(travelDir);
-                double vN = speed * Math.Cos(travelDir);
+                double travelHeading = midAlpha > 0.0
+                    ? tractorHeading + midAlpha * tractorYawRate * subDt
+                    : tractorHeading;
+                double travelDir = travelHeading + betaR;
+                (double sinTravel, double cosTravel) = Math.SinCos(travelDir);
+                double vE = speed * sinTravel;
+                double vN = speed * cosTravel;
 
                 tractorE += vE * subDt;
                 tractorN += vN * subDt;
                 tractorHeading = ImplementJointGeometry.NormalizeAngle(tractorHeading + tractorYawRate * subDt);
 
-                double sinTh = Math.Sin(tractorHeading);
-                double cosTh = Math.Cos(tractorHeading);
+                (double sinTh, double cosTh) = Math.SinCos(tractorHeading);
                 double hitchE = tractorE - sinTh * _config.TractorHitchLength;
                 double hitchN = tractorN - cosTh * _config.TractorHitchLength;
 
-                double vHitchE = vE - _config.TractorHitchLength * tractorYawRate * cosTh;
-                double vHitchN = vN + _config.TractorHitchLength * tractorYawRate * sinTh;
+                double sinHitch, cosHitch;
+                if (midAlpha > 0.0)
+                {
+                    (sinHitch, cosHitch) = Math.SinCos(travelHeading);
+                }
+                else
+                {
+                    sinHitch = sinTh;
+                    cosHitch = cosTh;
+                }
+                double vHitchE = vE - _config.TractorHitchLength * tractorYawRate * cosHitch;
+                double vHitchN = vN + _config.TractorHitchLength * tractorYawRate * sinHitch;
                 double vHitch = Math.Sqrt(vHitchE * vHitchE + vHitchN * vHitchN);
                 double thetaHitch = Math.Atan2(vHitchE, vHitchN);
 
@@ -1567,6 +1605,10 @@ public sealed class ImplementLineMpcController
 
                         double b = Math.Max(0.1, _config.ImplementHitchLength);
                         double dotPsi = (vHitch / b) * Math.Sin(thetaHitch - psiImpl - betaI);
+                        if (midAlpha > 0.0)
+                        {
+                            dotPsi = (vHitch / b) * Math.Sin(thetaHitch - (psiImpl + midAlpha * dotPsi * subDt) - betaI);
+                        }
                         implYawRate = dotPsi;
                         psiImpl = ImplementJointGeometry.NormalizeAngle(psiImpl + dotPsi * subDt);
 
@@ -1588,8 +1630,7 @@ public sealed class ImplementLineMpcController
                         double dotPsiTank = (vHitch / bTank) * Math.Sin(thetaHitch - psiTank - betaTank);
                         psiTank = ImplementJointGeometry.NormalizeAngle(psiTank + dotPsiTank * subDt);
 
-                        double sinTank = Math.Sin(psiTank);
-                        double cosTank = Math.Cos(psiTank);
+                        (double sinTank, double cosTank) = Math.SinCos(psiTank);
                         tankAxleE = hitchE - sinTank * bTank;
                         tankAxleN = hitchN - cosTank * bTank;
                         double hitch2E = tankAxleE - sinTank * _config.TankRearHitch;
@@ -1786,18 +1827,23 @@ public sealed class ImplementLineMpcController
         double speedMs,
         double stepDt,
         double dtCycle,
-        bool isTurnPath)
+        bool isTurnPath,
+        double tightCurveBlend)
     {
         Array.Clear(_hessian, 0, _hessian.Length);
         Array.Clear(_gradient, 0, _gradient.Length);
 
         double invDt = 1.0 / stepDt;
-        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
-        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
+        double wpErrScale = 1.0 + 1.8 * tightCurveBlend;
+        double wpRateScale = 1.0 + 0.35 * tightCurveBlend;
+        double steerRateScale = 1.0 - 0.60 * tightCurveBlend;
+        double ffRegScale = 1.0 - 0.65 * tightCurveBlend;
+        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * wpErrScale * stepDt;
+        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * wpRateScale * stepDt;
         double wTractorNom = isTurnPath ? 0.0 : Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
-        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt * (isTurnPath ? 0.35 : 1.0);
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * ffRegScale * stepDt * (isTurnPath ? 0.35 : 1.0);
         double tbtRateScale = _config.LinkageType == ImplementLinkageType.TowBetweenTractor ? 0.12 : 1.0;
-        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) * steerRateScale / stepDt * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
         const double wHitchJackknife = 2500.0;
 
         Span<double> rowJ = stackalloc double[KnotCount];
@@ -1864,7 +1910,7 @@ public sealed class ImplementLineMpcController
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
-            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
+            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
             double rImm = _zKnotsRad[0] - _prevCommandRad;
             _gradient[0] += wImm * rImm;
             _hessian[0] += wImm;
@@ -1906,15 +1952,20 @@ public sealed class ImplementLineMpcController
         double currentWpErrM,
         double stepDt,
         double dtCycle,
-        bool isTurnPath)
+        bool isTurnPath,
+        double tightCurveBlend)
     {
         double invDt = 1.0 / stepDt;
-        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * stepDt;
-        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * stepDt;
+        double wpErrScale = 1.0 + 1.8 * tightCurveBlend;
+        double wpRateScale = 1.0 + 0.35 * tightCurveBlend;
+        double steerRateScale = 1.0 - 0.60 * tightCurveBlend;
+        double ffRegScale = 1.0 - 0.65 * tightCurveBlend;
+        double wWpBase = Math.Max(1.0, _options.WorkingPointErrorWeight) * wpErrScale * stepDt;
+        double wWpRate = Math.Max(0.0, _options.WorkingPointLateralRateWeight) * wpRateScale * stepDt;
         double wTractorNom = isTurnPath ? 0.0 : Math.Max(0.0, _options.TractorNominalOffsetWeight) * stepDt;
-        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * stepDt * (isTurnPath ? 0.35 : 1.0);
+        double wFfReg = Math.Max(1e-4, _options.SteerFeedforwardRegWeight) * ffRegScale * stepDt * (isTurnPath ? 0.35 : 1.0);
         double tbtRateScale = _config.LinkageType == ImplementLinkageType.TowBetweenTractor ? 0.12 : 1.0;
-        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) / stepDt * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
+        double wRate = Math.Max(0.0, _options.SteerHorizonRateWeight) * steerRateScale / stepDt * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
 
         double cost = 0.0;
         for (int k = 0; k < _nSteps; k++)
@@ -1953,7 +2004,7 @@ public sealed class ImplementLineMpcController
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
-            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
+            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
             double dImm = uScheduleRad[0] - _prevCommandRad;
             cost += 0.5 * wImm * dImm * dImm;
         }

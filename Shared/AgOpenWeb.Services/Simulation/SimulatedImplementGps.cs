@@ -79,13 +79,20 @@ public sealed class SimulatedImplementGps
             _placed = false;
         }
 
-        double lat = Math.Round(pivot.Latitude, 2), lon = Math.Round(pivot.Longitude, 2);
-        if (_plane is null || _plane.Origin.Latitude != lat || _plane.Origin.Longitude != lon)
+        if (_plane is null)
         {
+            double lat = Math.Round(pivot.Latitude, 2), lon = Math.Round(pivot.Longitude, 2);
             _plane = new LocalPlane(new Wgs84(lat, lon), new SharedFieldProperties());
             _placed = false;
         }
         var p = _plane.ConvertWgs84ToGeoCoord(pivot);
+        if (Math.Abs(p.Easting) > RealisticSimulation.ReanchorM || Math.Abs(p.Northing) > RealisticSimulation.ReanchorM)
+        {
+            double lat = Math.Round(pivot.Latitude, 2), lon = Math.Round(pivot.Longitude, 2);
+            _plane = new LocalPlane(new Wgs84(lat, lon), new SharedFieldProperties());
+            p = _plane.ConvertWgs84ToGeoCoord(pivot);
+            _placed = false;
+        }
 
         if (_placed && Math.Sqrt((p.Easting - _s.E) * (p.Easting - _s.E) + (p.Northing - _s.N) * (p.Northing - _s.N)) > JumpM + Math.Abs(speedMs) * dtSeconds)
             _placed = false;
