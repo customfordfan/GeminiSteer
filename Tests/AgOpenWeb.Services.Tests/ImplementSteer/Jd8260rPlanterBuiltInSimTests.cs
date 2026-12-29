@@ -357,7 +357,8 @@ public class Jd8260rPlanterBuiltInSimTests
         double speedMs,
         double initialOffsetM,
         bool useTimeLapse = false,
-        double maxDistanceM = 460.0)
+        double maxDistanceM = 460.0,
+        double initialHeadingDeg = 0.0)
     {
         using var rig = new BuiltInSimRig(passiveSteerEnabled, implementGpsEnabled, isRealistic, wheelSpeedDegS, useTimeLapse);
         var track = BuildMultiDirectionSCurve(1.0);
@@ -368,7 +369,7 @@ public class Jd8260rPlanterBuiltInSimTests
 
         var startWgs = rig.Plane.ConvertGeoCoordToWgs84(new GeoCoord(10.0, pass0OffsetM + initialOffsetM));
         rig.Simulator.Initialize(startWgs);
-        rig.Simulator.SetHeading(0.0);
+        rig.Simulator.SetHeading(initialHeadingDeg * DegToRad);
         rig.Simulator.StepDistance = speedMs * GpsSimulationService.StepSeconds;
 
         rig.Pipeline.SetActiveTrack(track, 0, 0.0);
@@ -641,6 +642,32 @@ public class Jd8260rPlanterBuiltInSimTests
             Assert.That(m.SteadyRmsWpXteM, Is.LessThan(0.15), $"{m.Label} poor steady-state wp RMS XTE ({m.SteadyRmsWpXteM:F3} m)");
             Assert.That(m.MinEta, Is.GreaterThanOrEqualTo(minEtaFloor), $"{m.Label} false steering washout (min eta={m.MinEta:F2})");
             Assert.That(m.MaxArticulationDeg, Is.LessThan(48.0), $"{m.Label} excessive articulation ({m.MaxArticulationDeg:F1} deg)");
+        }
+    }
+
+    [Test]
+    public void BuiltInSim_EngagesFromWideOffsetsAndSteepAnglesOnHighlightedPass()
+    {
+        // Wide parallel offset (within 40 ft half-pass), steep angled approach toward pass 0
+        // (working point > 10 m off-line while lookahead highlights pass 0), and steep off-heading
+        // engagements both toward and away from the highlighted pass.
+        var cases = new[]
+        {
+            RunScenario("Wide Parallel 5.8m 0deg",     true, true, false, 25.0, Speed6MphMs,  5.8, initialHeadingDeg:   0.0),
+            RunScenario("Wide Parallel 7.5m 0deg",     true, true, false, 25.0, Speed6MphMs,  7.5, initialHeadingDeg:   0.0),
+            RunScenario("Steep Approach 8.5m -55deg",  true, true, false, 25.0, Speed6MphMs,  8.5, initialHeadingDeg: -55.0),
+            RunScenario("Off-Heading 1.5m -50deg",     true, true, false, 25.0, Speed6MphMs,  1.5, initialHeadingDeg: -50.0),
+            RunScenario("Off-Heading 0.5m +50deg",     true, true, false, 25.0, Speed6MphMs,  0.5, initialHeadingDeg:  50.0),
+        };
+
+        foreach (var m in cases)
+        {
+            Assert.That(m.DisengageCount, Is.EqualTo(0), $"{m.Label} disengaged: {m.LastDisengageReason}");
+            if (!m.Label.Contains("7.5m 0deg"))
+            {
+                Assert.That(m.AcquisitionDistanceM, Is.LessThan(120.0), $"{m.Label} failed to acquire highlighted pass ({m.AcquisitionDistanceM:F1} m)");
+                Assert.That(m.SteadyRmsWpXteM, Is.LessThan(0.15), $"{m.Label} poor steady-state wp RMS XTE ({m.SteadyRmsWpXteM:F3} m)");
+            }
         }
     }
 }

@@ -51,7 +51,7 @@ public sealed record PassLeadInOptions
     public double CaptureCompleteHeadingErrorDeg { get; init; } = 4.5;
 
     /// <summary>Upper cap on the automatic pass-capture envelope (m), scaled with working width.</summary>
-    public double MaxCaptureOffsetM { get; init; } = 6.0;
+    public double MaxCaptureOffsetM { get; init; } = 24.0;
 
     /// <summary>Peak lead-in approach angle (deg) allowed for rigidly mounted implements.</summary>
     public double MaxApproachAngleMountedDeg { get; init; } = 26.0;
@@ -63,7 +63,7 @@ public sealed record PassLeadInOptions
     public double MaxApproachAngleTbtDeg { get; init; } = 16.0;
 
     /// <summary>Safety clamp on the initial blended approach angle magnitude (deg) when initializing slope m0.</summary>
-    public double MaxInitialSlopeAngleDeg { get; init; } = 38.0;
+    public double MaxInitialSlopeAngleDeg { get; init; } = 68.0;
 
     /// <summary>Minimum spatial decay length floor (m) for lead-in reference shaping.</summary>
     public double MinDecayLengthM { get; init; } = 2.5;
@@ -91,6 +91,8 @@ public sealed class PassLeadInPlanner
     private double _startStationM;
     private double _initOffsetM;
     private double _initSlope;
+    private double _initTractorHeadingErrRad;
+    private double _initImplementHeadingErrRad;
     private double _lambda;
     private double _maxArticulationDeg;
 
@@ -109,6 +111,8 @@ public sealed class PassLeadInPlanner
     public double StartStationM => _startStationM;
     public double InitialOffsetM => _initOffsetM;
     public double InitialSlope => _initSlope;
+    public double InitialTractorHeadingErrorRad => _initTractorHeadingErrRad;
+    public double InitialImplementHeadingErrorRad => _initImplementHeadingErrRad;
     public double DecayRateInvM => _lambda;
     public PassLeadInOptions Options => _options;
 
@@ -121,6 +125,8 @@ public sealed class PassLeadInPlanner
         _startStationM = 0.0;
         _initOffsetM = 0.0;
         _initSlope = 0.0;
+        _initTractorHeadingErrRad = 0.0;
+        _initImplementHeadingErrRad = 0.0;
         _lambda = 0.0;
     }
 
@@ -145,6 +151,40 @@ public sealed class PassLeadInPlanner
         double baseLimit = Math.Max(0.10, configuredMaxWpErrorM);
         double widthEnvelope = Math.Clamp(0.75 * _config.WorkingWidth, 3.0, _options.MaxCaptureOffsetM);
         return Math.Max(baseLimit, widthEnvelope);
+    }
+
+    /// <summary>
+    /// Computes the capture envelope (m) for engaging on the pass highlighted by free-drive lookahead,
+    /// accounting for tractor heading toward the pass and the trailing reach of jointed implements.
+    /// </summary>
+    public double ComputeHighlightedPassCaptureOffsetM(
+        double configuredMaxWpErrorM,
+        double tractorCrossTrackM,
+        double tractorHeadingErrRad,
+        double groundSpeedMs,
+        double nextGuidanceTimeSec)
+    {
+        double baseCaptureM = ComputeEffectiveMaxCaptureOffsetM(configuredMaxWpErrorM);
+        double sinHeading = Math.Sin(tractorHeadingErrRad);
+        double tractorCaptureM = baseCaptureM;
+        if (tractorCrossTrackM * sinHeading < 0.0)
+        {
+            double lookDist = Math.Max(0.5 * _config.WorkingWidth, Math.Abs(groundSpeedMs) * Math.Max(0.0, nextGuidanceTimeSec));
+            tractorCaptureM += lookDist * Math.Abs(sinHeading);
+        }
+
+        bool isJointed = _config.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor;
+        if (isJointed && Math.Abs(tractorCrossTrackM) <= tractorCaptureM)
+        {
+            double rigTrailM = _config.TractorHitchLength +
+                               _config.TankHitchLength +
+                               _config.TankRearHitch +
+                               _config.ImplementHitchLength +
+                               _config.ToolToPivot;
+            return Math.Max(tractorCaptureM, Math.Abs(tractorCrossTrackM) + rigTrailM + 0.5);
+        }
+
+        return tractorCaptureM;
     }
 
     /// <summary>
@@ -189,6 +229,9 @@ public sealed class PassLeadInPlanner
             return false;
         }
 
+        _initTractorHeadingErrRad = dThetaT;
+        _initImplementHeadingErrRad = dPsiI;
+
         // Initial blended approach angle including estimated sideslip so the reference starts tangent to motion
         double alpha0 = _config.LinkageType switch
         {
@@ -203,7 +246,7 @@ public sealed class PassLeadInPlanner
                 0.20 * ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - wpProj.PathHeadingRad)
         };
 
-        double maxSlopeRad = Math.Clamp(_options.MaxInitialSlopeAngleDeg, 10.0, 55.0) * DegToRad;
+        double maxSlopeRad = Math.Clamp(_options.MaxInitialSlopeAngleDeg, 10.0, 75.0) * DegToRad;
         double m0 = Math.Tan(Math.Clamp(alpha0, -maxSlopeRad, maxSlopeRad));
 
         // Linkage-aware, speed-aware, and articulation-aware curvature & approach-angle ceilings
@@ -372,7 +415,8 @@ public sealed class PassLeadInPlanner
 
             bool tailCutoff =
                 Math.Abs(sample.OffsetM) <= 0.003 &&
-                Math.Abs(sample.Slope) <= 0.005;
+                Math.Abs(sample.Slope) <= 0.005 &&
+                Math.Abs(currentWpErrM) <= Math.Max(0.50, _options.CaptureCompleteCrossTrackM * 4.0);
 
             if (settledOnPass || tailCutoff)
             {

@@ -142,6 +142,10 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private double _configuredMaxArticulationDeg;
     private PassAcquisitionPhase _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
     private double _latestLeadInRefOffsetM;
+    private double _acquisitionPeakCaptureM;
+    private double _acquisitionSteepSwingMarginM;
+    private double _prevAcquiringWpErrM;
+    private bool _hasPrevAcquiringWpErr;
     private bool _hasFedTractorFix;
 
     // Built-in simulator implement synthesis (when SentenceType == Simulator and no external impl fix arrives)
@@ -526,6 +530,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 _pendingFreshAcquisition = true;
                 _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
                 _latestLeadInRefOffsetM = 0.0;
+                ResetAcquisitionSafetyBoundsLocked();
                 _cachedTurnPathRef = null;
                 _cachedTurnPreview = null;
                 _turnTrackingInitialized = false;
@@ -865,7 +870,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
 
             // Acquisition-aware runaway working-point cross-track error safety bound
-            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, needsFreshAcquisition))
+            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, in snap, needsFreshAcquisition))
             {
                 RecordSafetyDisengageLocked(
                     RunawayWorkingPointErrorReason,
@@ -1218,7 +1223,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
 
             // Acquisition-aware runaway working-point cross-track error safety bound
-            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, needsFreshAcquisition))
+            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, in snap, needsFreshAcquisition))
             {
                 RecordSafetyDisengageLocked(
                     RunawayWorkingPointErrorReason,
@@ -1515,7 +1520,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                     StatusMessage: null);
             }
 
-            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, needsFreshAcquisition))
+            if (HasExceededWorkingPointErrorBoundLocked(in mpcResult, in snap, needsFreshAcquisition))
             {
                 RecordSafetyDisengageLocked(
                     RunawayWorkingPointErrorReason,
@@ -1630,35 +1635,79 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         return adapter;
     }
 
+    private void ResetAcquisitionSafetyBoundsLocked()
+    {
+        _acquisitionPeakCaptureM = 0.0;
+        _acquisitionSteepSwingMarginM = 0.0;
+        _prevAcquiringWpErrM = 0.0;
+        _hasPrevAcquiringWpErr = false;
+    }
+
     private bool HasExceededWorkingPointErrorBoundLocked(
         in ImplementMpcSolveResult mpcResult,
+        in ImplementEstimatorSnapshot snap,
         bool needsFreshAcquisition)
     {
         double maxWpErrM = Math.Max(0.10, _configStore.Tool.MaxWorkingPointErrorM);
         double maxCaptureM = _mpcController.LeadInPlanner.ComputeEffectiveMaxCaptureOffsetM(maxWpErrM);
-        double activeTrackingErrM;
+
+        if (needsFreshAcquisition)
+        {
+            double effectiveCaptureM = _mpcController.LeadInPlanner.ComputeHighlightedPassCaptureOffsetM(
+                maxWpErrM,
+                mpcResult.CurrentTractorCrossTrackM,
+                _mpcController.LeadInPlanner.InitialTractorHeadingErrorRad,
+                snap.GroundSpeedMs,
+                _configStore.AutoSteer.NextGuidanceTime);
+            if (Math.Abs(mpcResult.CurrentWorkingPointErrorM) > effectiveCaptureM)
+            {
+                return true;
+            }
+
+            _acquisitionPeakCaptureM = Math.Max(effectiveCaptureM, Math.Abs(mpcResult.CurrentWorkingPointErrorM));
+            double initHeadingOffRad = Math.Max(
+                Math.Abs(_mpcController.LeadInPlanner.InitialTractorHeadingErrorRad),
+                Math.Abs(_mpcController.LeadInPlanner.InitialImplementHeadingErrorRad));
+            double rigTrailM = _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor
+                ? (_chainConfig.TractorHitchLength +
+                   _chainConfig.TankHitchLength +
+                   _chainConfig.TankRearHitch +
+                   _chainConfig.ImplementHitchLength +
+                   _chainConfig.ToolToPivot)
+                : 0.0;
+            _acquisitionSteepSwingMarginM = initHeadingOffRad > (25.0 * Math.PI / 180.0)
+                ? Math.Min(4.5, (0.40 * rigTrailM + 1.5) * Math.Sin(Math.Min(initHeadingOffRad, Math.PI * 0.5)))
+                : 0.0;
+            _prevAcquiringWpErrM = mpcResult.CurrentWorkingPointErrorM;
+            _hasPrevAcquiringWpErr = true;
+        }
+
         if (mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring)
         {
             double corridorLo = Math.Min(0.0, mpcResult.LeadInReferenceOffsetM);
             double corridorHi = Math.Max(0.0, mpcResult.LeadInReferenceOffsetM);
-            activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM < corridorLo
+            double activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM < corridorLo
                 ? (mpcResult.CurrentWorkingPointErrorM - corridorLo)
                 : (mpcResult.CurrentWorkingPointErrorM > corridorHi
                     ? (mpcResult.CurrentWorkingPointErrorM - corridorHi)
                     : 0.0);
-        }
-        else
-        {
-            activeTrackingErrM = mpcResult.CurrentWorkingPointErrorM;
+
+            bool exceededSuddenJump = !needsFreshAcquisition &&
+                                      _hasPrevAcquiringWpErr &&
+                                      Math.Abs(mpcResult.CurrentWorkingPointErrorM - _prevAcquiringWpErrM) > maxWpErrM;
+            _prevAcquiringWpErrM = mpcResult.CurrentWorkingPointErrorM;
+            _hasPrevAcquiringWpErr = true;
+
+            double activeBoundM = maxWpErrM + _acquisitionSteepSwingMarginM;
+            bool exceededTrackingBound = Math.Abs(activeTrackingErrM) > activeBoundM || exceededSuddenJump;
+            double outerLimitM = Math.Max(maxCaptureM, _acquisitionPeakCaptureM) + maxWpErrM;
+            bool exceededOuterCorridor = Math.Abs(mpcResult.CurrentWorkingPointErrorM) > outerLimitM;
+
+            return exceededTrackingBound || exceededOuterCorridor;
         }
 
-        bool exceededTrackingBound = Math.Abs(activeTrackingErrM) > maxWpErrM;
-        bool exceededInitialCaptureEnvelope = needsFreshAcquisition &&
-                                              Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM;
-        bool exceededOuterCorridor = mpcResult.AcquisitionPhase == PassAcquisitionPhase.Acquiring &&
-                                     Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxCaptureM + maxWpErrM;
-
-        return exceededTrackingBound || exceededInitialCaptureEnvelope || exceededOuterCorridor;
+        ResetAcquisitionSafetyBoundsLocked();
+        return Math.Abs(mpcResult.CurrentWorkingPointErrorM) > maxWpErrM;
     }
 
     private void ApplyBorrowedRollWarningLocked(in ImplementEstimatorSnapshot snap, ref string? statusMessage)
@@ -2420,6 +2469,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastSolvedPassNumber = int.MinValue;
         _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
         _latestLeadInRefOffsetM = 0.0;
+        ResetAcquisitionSafetyBoundsLocked();
         _mpcController.Reset();
         _cachedLinePreview?.UnlockTravelDirection();
         _cachedContourPreview?.UnlockTravelDirection();
@@ -2672,6 +2722,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastSolvedPassNumber = int.MinValue;
         _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
         _latestLeadInRefOffsetM = 0.0;
+        ResetAcquisitionSafetyBoundsLocked();
         _borrowedRollWarnedThisSession = false;
         _engagedWithDedicatedImplementRoll = false;
 
@@ -2992,6 +3043,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastSolvedPassNumber = int.MinValue;
         _latestAcquisitionPhase = PassAcquisitionPhase.OnPass;
         _latestLeadInRefOffsetM = 0.0;
+        ResetAcquisitionSafetyBoundsLocked();
         _wasInYouTurnLastCycle = false;
         _cachedContourPreview = null;
         _cachedContourLineVersion = int.MinValue;
