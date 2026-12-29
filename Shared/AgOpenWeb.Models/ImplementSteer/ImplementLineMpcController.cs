@@ -682,9 +682,10 @@ public sealed class ImplementLineMpcController
         double eta = Math.Clamp(snapshot.SteeringEfficiencyEta, 0.25, 1.35);
         double rawMaxSteerDeg = Math.Max(2.0, _config.MaxSteerAngleDeg);
         // Prevent plowing past peak Pacejka front-tire lateral grip on guidance lines (U-turns keep full lock)
+        double firmCap = _config.LinkageType == ImplementLinkageType.TowBetweenTractor ? 24.5 : 30.0;
         double maxSteerDegForMode = isTurnPath
             ? rawMaxSteerDeg
-            : Math.Min(rawMaxSteerDeg, eta < 0.85 ? 22.5 : 24.5);
+            : Math.Min(rawMaxSteerDeg, eta < 0.85 ? 22.5 : firmCap);
         double maxSteerRad = maxSteerDegForMode * DegToRad;
         double wheelbase = Math.Max(0.20, _config.Wheelbase);
         double effKappaNow = tractorProj0.CurvatureInvM + leadInT0.CurvatureInvM;
@@ -756,7 +757,7 @@ public sealed class ImplementLineMpcController
         int maxAllowedIters = _hasWarmStart
             ? Math.Max(baseIters, 2)
             : ((leadInNow.IsAcquiring || isTurnPath) ? Math.Max(baseIters, 3) : baseIters);
-        if ((isTurnPath || (_hasWarmStart && _prevPreviewMaxAbsKappa > 0.012)) && baseIters < 2)
+        if ((isTurnPath || leadInNow.IsAcquiring || curvatureTransition || (_hasWarmStart && _prevPreviewMaxAbsKappa > 0.012)) && baseIters < 2)
         {
             baseIters = 2;
         }
@@ -1667,8 +1668,8 @@ public sealed class ImplementLineMpcController
                 }
                 else
                 {
-                    tProj = path.Project(tractorE, tractorN, segHintT, localWindowSegments: 6);
-                    wProj = path.Project(wpE, wpN, segHintW, localWindowSegments: 6);
+                    tProj = path.Project(tractorE, tractorN, segHintT, localWindowSegments: 16);
+                    wProj = path.Project(wpE, wpN, segHintW, localWindowSegments: 16);
                 }
 
                 segHintT = tProj.SegmentIndex;
@@ -1862,7 +1863,8 @@ public sealed class ImplementLineMpcController
         // 7. Rate-invariant immediate command smoothness relative to previous cycle's command
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
-            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle) * tbtRateScale;
+            double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
+            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
             double rImm = _zKnotsRad[0] - _prevCommandRad;
             _gradient[0] += wImm * rImm;
             _hessian[0] += wImm;
@@ -1950,7 +1952,8 @@ public sealed class ImplementLineMpcController
 
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
-            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(0.015, dtCycle) * tbtRateScale;
+            double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
+            double wImm = _options.ImmediateCommandSmoothnessWeight / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
             double dImm = uScheduleRad[0] - _prevCommandRad;
             cost += 0.5 * wImm * dImm * dImm;
         }

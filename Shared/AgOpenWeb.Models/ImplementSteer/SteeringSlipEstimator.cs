@@ -188,7 +188,7 @@ public sealed class SteeringSlipEstimator
         _timeSinceLastEtaUpdateSec = 0.0;
         _initialized = false;
         _updateCount = 0;
-        _effectiveSteerRateDegS = Math.Clamp(_chainConfig.SteerRateLimitDegS, 18.0, 60.0);
+        _effectiveSteerRateDegS = Math.Clamp(_chainConfig.SteerRateLimitDegS, 10.0, 60.0);
         _effectiveSteerLagSec = Math.Clamp(_chainConfig.SteerLagSeconds, 0.05, 0.25);
         _prevCommandedSteerDeg = _estimatedWheelAngleDeg;
         _lastEstimate = BuildEstimate(0.0, isUpdating: false);
@@ -293,11 +293,11 @@ public sealed class SteeringSlipEstimator
             if (Math.Abs(errDeg) >= 5.0 && movedDeg * errDeg > 0.0)
             {
                 double obsRate = Math.Abs(movedDeg) / dtSec;
-                if (obsRate >= 12.0 && obsRate <= 75.0)
+                if (obsRate >= 8.0 && obsRate <= 75.0)
                 {
                     _effectiveSteerRateDegS = Math.Clamp(
                         _effectiveSteerRateDegS + 0.15 * (obsRate - _effectiveSteerRateDegS),
-                        18.0,
+                        10.0,
                         60.0);
                 }
             }

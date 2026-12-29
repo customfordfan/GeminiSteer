@@ -94,6 +94,9 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private long _tractorNmeaDayBaseEpochMs;
     private int _lastTractorNmeaTimeOfDayMs = -1;
     private bool _hasTractorNmeaDayBase;
+    private bool _hasMotionTimeAnchor;
+    private long _anchorMotionTicks;
+    private long _anchorMotionEpochMs;
 
     private KinematicChainConfig _chainConfig;
     private ImplementEstimatorOptions _estimatorOptions;
@@ -304,6 +307,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _configStore.ProfileSaved += OnStoreProfileLoadedOrSaved;
         _configStore.Vehicle.PropertyChanged += OnRigGeometryPropertyChanged;
         _configStore.Tool.PropertyChanged += OnRigGeometryPropertyChanged;
+        _configStore.AutoSteer.PropertyChanged += OnRigControlPropertyChanged;
+        _configStore.Simulator.PropertyChanged += OnRigControlPropertyChanged;
         _configStore.Connections.PropertyChanged += OnConnectionPropertyChanged;
         _fieldService.ActiveFieldChanged += OnActiveFieldChanged;
 
@@ -595,6 +600,10 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             }
 
             bool isSimulator = tractorData.SentenceType == GpsSentenceType.Simulator;
+            if (isSimulator && wasAngleDeg == null && double.IsFinite(tractorData.SimulatorWheelDeg))
+            {
+                wasAngleDeg = tractorData.SimulatorWheelDeg;
+            }
             _simImplActiveThisCycle = false;
 
             bool rxEnabled = _implementReceiverService.ActiveSourceMode != ImplementReceiverSourceMode.Disabled;
@@ -637,6 +646,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             // without a second physical receiver or UDP stream.
             if (isSimulator &&
                 implCount == 0 &&
+                (!rxEnabled || !_implementReceiverService.IsConnected) &&
                 _tractorRtkValidThisCycle &&
                 _chainConfig.LinkageType is ImplementLinkageType.Trailing or ImplementLinkageType.TowBetweenTractor)
             {
@@ -2549,6 +2559,19 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         {
             epochMs = data.UtcEpochMs;
         }
+        else if (data.MotionTimestamp > 0)
+        {
+            if (!_hasMotionTimeAnchor || data.MotionTimestamp < _anchorMotionTicks)
+            {
+                _hasMotionTimeAnchor = true;
+                _anchorMotionTicks = data.MotionTimestamp;
+                _anchorMotionEpochMs = _lastTractorEpochMs > 0
+                    ? _lastTractorEpochMs
+                    : _anchorUtcEpochMs + (long)Math.Round(Stopwatch.GetElapsedTime(_anchorStopwatchTicks).TotalMilliseconds);
+            }
+            long deltaMs = (long)Math.Round((data.MotionTimestamp - _anchorMotionTicks) * 1000.0 / Stopwatch.Frequency);
+            epochMs = _anchorMotionEpochMs + deltaMs;
+        }
         else
         {
             long elapsedMs = (long)Math.Round(Stopwatch.GetElapsedTime(_anchorStopwatchTicks).TotalMilliseconds);
@@ -2621,6 +2644,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _simImplInitialized = false;
         _hasTractorNmeaDayBase = false;
         _lastTractorNmeaTimeOfDayMs = -1;
+        _hasMotionTimeAnchor = false;
         _learner = new RigSlipLearner(_chainConfig, _learnerOptionsOverride);
         Volatile.Write(ref _gpWorkerLearner, _learner);
         _mpcController = new ImplementLineMpcController(_chainConfig, BuildMpcOptions(_configStore));
@@ -2728,6 +2752,10 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             ? Math.Max(0.0, v.FrontHitchLength + t.WorkingPointFromHitch)
             : Math.Max(0.0, v.FrontHitchLength);
 
+        double steerRateDegS = double.IsFinite(store.AutoSteer.WheelSpeedDegS) && store.AutoSteer.WheelSpeedDegS > 0
+            ? Math.Clamp(store.AutoSteer.WheelSpeedDegS, 10.0, 75.0)
+            : (store.Simulator.Enabled ? GpsSimulationService.WheelSpeed(0) : 45.0);
+
         return new KinematicChainConfig
         {
             LinkageType = linkage,
@@ -2738,6 +2766,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             TractorAntennaOffset = v.AntennaOffset,
             TractorAntennaHeight = Math.Max(0.0, v.AntennaHeight),
             MaxSteerAngleDeg = Math.Clamp(v.MaxSteerAngle, 5.0, 75.0),
+            SteerRateLimitDegS = steerRateDegS,
             ImplementHitchLength = implHitchLen,
             ToolToPivot = t.TrailingToolToPivotLength,
             ImplementOffset = t.Offset,
@@ -2865,6 +2894,21 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         FlushEvictedPairingIfAny();
     }
 
+    private void OnRigControlPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AutoSteerConfig.WheelSpeedDegS)
+            or nameof(SimulatorConfig.Enabled))
+        {
+            _rigConfigDirty = true;
+            lock (_syncLock)
+            {
+                EnsureRigConfiguredLocked();
+                PublishLocked();
+            }
+            FlushEvictedPairingIfAny();
+        }
+    }
+
     private void OnConnectionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ConnectionConfig.ImplementReceiverSource)
@@ -2940,6 +2984,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _lastTractorEpochMs = 0;
         _hasTractorNmeaDayBase = false;
         _lastTractorNmeaTimeOfDayMs = -1;
+        _hasMotionTimeAnchor = false;
         _latestWorkingPointErrorM = 0.0;
         _latestTractorCrossTrackM = 0.0;
         _pendingFreshAcquisition = true;
@@ -3071,6 +3116,8 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         _configStore.ProfileSaved -= OnStoreProfileLoadedOrSaved;
         _configStore.Vehicle.PropertyChanged -= OnRigGeometryPropertyChanged;
         _configStore.Tool.PropertyChanged -= OnRigGeometryPropertyChanged;
+        _configStore.AutoSteer.PropertyChanged -= OnRigControlPropertyChanged;
+        _configStore.Simulator.PropertyChanged -= OnRigControlPropertyChanged;
         _configStore.Connections.PropertyChanged -= OnConnectionPropertyChanged;
         _fieldService.ActiveFieldChanged -= OnActiveFieldChanged;
 

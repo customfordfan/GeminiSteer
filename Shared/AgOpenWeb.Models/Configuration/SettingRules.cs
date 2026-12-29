@@ -260,6 +260,13 @@ public static class SettingRules
         // 0 is no limit; an edit above 0 and under ToolConfig.MinTrailingMaxAngle is refused by VehicleToolLimits.
         R<ToolConfig>(nameof(ToolConfig.TrailingMaxAngle), "tool.trailingMaxAngle", "Largest angle to the tractor", 0, ToolConfig.MaxTrailingMaxAngle, SettingUnit.Degree),
         R<ToolConfig>(nameof(ToolConfig.SteerTrimInWork), "tool.steerTrimInWork", "Steer angle in work", -ToolConfig.MaxSteerTrimInWork, ToolConfig.MaxSteerTrimInWork, SettingUnit.Degree),
+        // Passive implement steering (ToolConfig).
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaHeight), null, "Implement antenna height", 0, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaBehindAxle), null, "Implement antenna behind axle", -10, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.ImplementAntennaOffset), null, "Implement antenna offset", -10, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.TankRearHitchLength), null, "Tank rear hitch", 0, 15, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.MaxWorkingPointErrorM), null, "Max working point error", 0.1, 10, SettingUnit.Metre),
+        R<ToolConfig>(nameof(ToolConfig.MaxArticulationAngleDeg), null, "Max articulation angle", 15, 85, SettingUnit.Degree),
         // The U-turn tab's extras and Go around (saved with the tool profile).
         R<GuidanceConfig>(nameof(GuidanceConfig.GoAroundRadius), "uturn.goAroundRadius", "Go around curve radius", GuidanceConfig.MinGoAroundRadius, GuidanceConfig.MaxGoAroundRadius, SettingUnit.Metre),
         R<GuidanceConfig>(nameof(GuidanceConfig.GoAroundMargin), "uturn.goAroundMargin", "Go around safety margin", GuidanceConfig.MinGoAroundMargin, GuidanceConfig.MaxGoAroundMargin, SettingUnit.Metre),
@@ -274,6 +281,8 @@ public static class SettingRules
         R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsAntennaBehindHitch), "conn.implementGpsAntennaBehindHitch", "Implement antenna behind the hitch", 0, 30, SettingUnit.Metre),
         R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsAntennaRight), "conn.implementGpsAntennaRight", "Implement antenna right of centre", -10, 10, SettingUnit.Metre),
         R<ConnectionConfig>(nameof(ConnectionConfig.ImplementGpsRollZero), "conn.implementGpsRollZero", "Implement roll zero", -20, 20, SettingUnit.Degree),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverSource), null, "Implement receiver source", 0, 3, whole: true),
+        R<ConnectionConfig>(nameof(ConnectionConfig.ImplementReceiverPort), null, "Implement receiver port", 1, 65535, whole: true),
         // The left / right values (PGN 251 bytes 10 and 11) and the wheel speed the U-turn speed warning drives with.
         // Each side's Minimum To Move is checked by VehicleToolLimits (autosteer.minPwmRight / minPwmLeft).
         R<AutoSteerConfig>(nameof(AutoSteerConfig.SideBalance), "autosteer.sideBalance", "Left / right balance", -AutoSteerConfig.SideLimit, AutoSteerConfig.SideLimit, whole: true),

@@ -57,7 +57,7 @@ public sealed record PassLeadInOptions
     public double MaxApproachAngleMountedDeg { get; init; } = 26.0;
 
     /// <summary>Peak lead-in approach angle (deg) allowed for single-joint trailing implements.</summary>
-    public double MaxApproachAngleTrailingDeg { get; init; } = 20.0;
+    public double MaxApproachAngleTrailingDeg { get; init; } = 28.0;
 
     /// <summary>Peak lead-in approach angle (deg) allowed for two-joint tow-between-tractor implements.</summary>
     public double MaxApproachAngleTbtDeg { get; init; } = 16.0;
@@ -208,7 +208,7 @@ public sealed class PassLeadInPlanner
 
         // Linkage-aware, speed-aware, and articulation-aware curvature & approach-angle ceilings
         double artLimitDeg = _maxArticulationDeg;
-        double artScale = Math.Clamp((artLimitDeg - 15.0) / 40.0, 0.45, 1.10);
+        double artScale = Math.Clamp((artLimitDeg - 15.0) / 35.0, 0.45, 1.15);
         double artHeadroom = isJointed
             ? Math.Clamp(1.0 - maxJointDeg / Math.Max(20.0, artLimitDeg), 0.35, 1.0)
             : 1.0;
@@ -237,14 +237,14 @@ public sealed class PassLeadInPlanner
 
             case ImplementLinkageType.Trailing:
             {
-                double kappaArt = (0.40 * artLimitDeg * DegToRad) /
+                double kappaArt = (0.45 * artLimitDeg * DegToRad) /
                                   Math.Max(1.5, _config.ImplementHitchLength + 0.5 * _config.TractorHitchLength);
                 kappaBase = Math.Min(
-                    Math.Min(0.35 * tractorKappaMax, kappaArt),
-                    Math.Min(0.055 * artScale, 1.00 / vSq));
+                    Math.Min(0.45 * tractorKappaMax, kappaArt),
+                    Math.Min(0.090 * artScale, 1.70 / vSq));
                 mMax = Math.Tan(_options.MaxApproachAngleTrailingDeg * Math.Min(1.0, artScale) * DegToRad);
                 double rigLen = _config.TractorHitchLength + _config.ImplementHitchLength + _config.ToolToPivot;
-                minDecayLen = Math.Max(_options.MinDecayLengthM, Math.Max(4.5, 0.85 * rigLen));
+                minDecayLen = Math.Max(_options.MinDecayLengthM, Math.Max(2.8, 0.45 * rigLen));
                 break;
             }
 
@@ -265,7 +265,7 @@ public sealed class PassLeadInPlanner
         double kappaMax = kappaBase * (0.55 + 0.45 * artHeadroom);
         if (Math.Abs(tractorProj.CurvatureInvM) > 0.01)
         {
-            kappaMax *= 0.80;
+            kappaMax *= 0.90;
         }
         kappaMax = Math.Max(0.012, kappaMax);
 
