@@ -519,7 +519,7 @@ public sealed class PassLeadInPlanner
             double invXMid = 1.0 / xMid;
             double invBLag0 = 1.0 / bStart;
             double r0Init = Math.Sqrt(1.0 + m0 * m0) * invBLag0;
-            double eTr = e0 + Math.Clamp(m0 / r0Init, -2.5, 2.5);
+            double eTr = e0 + Math.Clamp(m0 / r0Init, -bStart, bStart);
             double mTr = m0;
             double eIm = e0;
 
@@ -665,6 +665,51 @@ public sealed class PassLeadInPlanner
         double tailCurv = d2 / denom;
 
         return new PassLeadInSample(true, tailOff, tailSlp, tailCurv);
+    }
+
+    /// <summary>
+    /// Advances the spatial lookup table origin forward when the actual implement is already on the
+    /// same side of zero and closer to the line than the lead-in reference (e.g., on inside curves or
+    /// steep approaches), preventing the controller from steering away from the target pass.
+    /// Zero heap allocations.
+    /// </summary>
+    public void AdvanceToProgress(double wpStationM, double currentWpErrM)
+    {
+        if (_phase != PassAcquisitionPhase.Acquiring || _useAnalyticExponential)
+        {
+            return;
+        }
+
+        var cur = Evaluate(wpStationM);
+        if (currentWpErrM * cur.OffsetM <= 0.0 || Math.Abs(currentWpErrM) >= Math.Abs(cur.OffsetM) - 0.05)
+        {
+            return;
+        }
+
+        double refSign = cur.OffsetM >= 0.0 ? 1.0 : -1.0;
+        double targetAbs = Math.Abs(currentWpErrM);
+        double xNow = Math.Max(0.0, wpStationM - _startStationM);
+        int startIdx = Math.Clamp((int)(xNow / TableStepM), 0, TablePoints - 2);
+
+        double xMatch = TableMaxM;
+        for (int i = startIdx + 1; i < TablePoints; i++)
+        {
+            double offI = _tableOffset[i];
+            if (offI * refSign <= 0.0 || Math.Abs(offI) <= targetAbs)
+            {
+                double offPrev = _tableOffset[i - 1];
+                double signedPrev = offPrev * refSign;
+                double signedCurr = offI * refSign;
+                double denom = signedPrev - signedCurr;
+                double frac = denom > 1e-9
+                    ? Math.Clamp((signedPrev - targetAbs) / denom, 0.0, 1.0)
+                    : 1.0;
+                xMatch = (i - 1 + frac) * TableStepM;
+                break;
+            }
+        }
+
+        _startStationM = wpStationM - xMatch;
     }
 
     /// <summary>

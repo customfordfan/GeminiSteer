@@ -655,6 +655,10 @@ public sealed class ImplementLineMpcController
         }
         else
         {
+            if (_leadInPlanner.IsAcquiring)
+            {
+                _leadInPlanner.AdvanceToProgress(wpProj0.StationM, currentWpErrM);
+            }
             double tractorHeadingErrRad = ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad - tractorProj0.PathHeadingRad);
             double implHeadingErrRad = ImplementJointGeometry.WrapPi(snapshot.WorkingPointHeadingRad - wpProj0.PathHeadingRad);
             leadInNow = _leadInPlanner.UpdateCompletion(
@@ -701,7 +705,10 @@ public sealed class ImplementLineMpcController
             : Math.Min(rawMaxSteerDeg, capDeg);
         double maxSteerRad = maxSteerDegForMode * DegToRad;
         double wheelbase = Math.Max(0.20, _config.Wheelbase);
-        double effKappaNow = tractorProj0.CurvatureInvM + leadInT0.CurvatureInvM;
+        bool suppressTrailingLeadInFf = _config.LinkageType == ImplementLinkageType.Trailing && leadInNow.IsAcquiring;
+        double effKappaNow = suppressTrailingLeadInFf
+            ? tractorProj0.CurvatureInvM
+            : tractorProj0.CurvatureInvM + leadInT0.CurvatureInvM;
         double ffNowRad = Math.Clamp(
             Math.Atan((wheelbase * effKappaNow) / eta),
             -maxSteerRad,
@@ -1759,13 +1766,36 @@ public sealed class ImplementLineMpcController
                 double refSlopeW = 0.0;
                 if (!isTurnPath)
                 {
-                    var leadT = _leadInPlanner.Evaluate(tProj.StationM);
+                    bool isTrailingAcq = _config.LinkageType == ImplementLinkageType.Trailing &&
+                                         _leadInPlanner.IsAcquiring;
                     var leadW = _leadInPlanner.Evaluate(wProj.StationM);
-                    refOffT = leadT.OffsetM;
-                    refSlopeT = leadT.Slope;
-                    refKappaT = leadT.CurvatureInvM;
                     refOffW = leadW.OffsetM;
                     refSlopeW = leadW.Slope;
+
+                    if (isTrailingAcq)
+                    {
+                        double speedTaperDirect = Math.Clamp((Math.Abs(speed) - 1.5) / (2.7 - 1.5), 0.0, 1.0);
+                        double directBandM = 2.4 - 2.0 * speedTaperDirect;
+                        double r = refOffW;
+                        double r2 = r * r;
+                        double r4 = r2 * r2;
+                        double b2 = directBandM * directBandM;
+                        double b4 = b2 * b2;
+                        double denom = r4 + b4;
+                        if (denom > 1e-12)
+                        {
+                            refOffW = (r * r4) / denom;
+                            double gPrime = (r4 * (r4 + 5.0 * b4)) / (denom * denom);
+                            refSlopeW *= gPrime;
+                        }
+                    }
+                    else
+                    {
+                        var leadT = _leadInPlanner.Evaluate(tProj.StationM);
+                        refOffT = leadT.OffsetM;
+                        refSlopeT = leadT.Slope;
+                        refKappaT = leadT.CurvatureInvM;
+                    }
                 }
                 _nomRefOffsetT[k] = refOffT;
                 _nomRefSlopeT[k] = refSlopeT;

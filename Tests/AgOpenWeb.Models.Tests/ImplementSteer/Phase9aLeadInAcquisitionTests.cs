@@ -327,6 +327,148 @@ public class Phase9aLeadInAcquisitionTests
             $"Expected 12 mph approach angle <= {pFast.Options.MaxApproachAngleTrailingDeg}°, got {maxAngleFastDeg:F2}°");
     }
 
+    [Test]
+    public void Planner_SteepApproachTowardLine_PreservesInitialSlopeWithoutTruncation()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing) with
+        {
+            Wheelbase = 3.05,
+            TractorHitchLength = 1.40,
+            ImplementHitchLength = 5.0,
+            ToolToPivot = 0.80,
+            MaxSteerAngleDeg = 38.0,
+            WorkingWidth = 12.192
+        };
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        var snap = MakeSyntheticSnapshot(
+            cfg,
+            tractorE: 14.5,
+            tractorN: 0.0,
+            tractorH: -55.0 * DegToRad,
+            implH: -55.0 * DegToRad,
+            speedMs: 1.12);
+
+        var planner = new PassLeadInPlanner(cfg);
+        var wpProj = path.Project(snap.WorkingPointE, snap.WorkingPointN);
+        bool activated = planner.BeginAcquisition(
+            in snap,
+            path.Project(snap.TractorAxleE, snap.TractorAxleN),
+            wpProj,
+            maxArticulationDeg: 60.0);
+
+        Assert.That(activated, Is.True);
+        var s0 = planner.Evaluate(wpProj.StationM);
+        double initAngleDeg = Math.Atan(Math.Abs(s0.Slope)) * RadToDeg;
+        Assert.That(initAngleDeg, Is.GreaterThan(45.0),
+            $"Expected steep -55° approach to preserve |atan(s0.Slope)| > 45°, got {initAngleDeg:F2}°");
+    }
+
+    [Test]
+    public void Planner_AdvanceToProgress_ShiftsForwardWithoutSteerAwayOrAllocations()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing) with
+        {
+            Wheelbase = 3.05,
+            TractorHitchLength = 1.40,
+            ImplementHitchLength = 5.0,
+            ToolToPivot = 0.80,
+            MaxSteerAngleDeg = 38.0,
+            WorkingWidth = 12.192
+        };
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        var snap = MakeSyntheticSnapshot(cfg, tractorE: 10.0, tractorN: 0.0, tractorH: 0.0, implH: 0.0, speedMs: 1.5);
+
+        var planner = new PassLeadInPlanner(cfg);
+        var wpProj = path.Project(snap.WorkingPointE, snap.WorkingPointN);
+        Assert.That(planner.BeginAcquisition(in snap, path.Project(snap.TractorAxleE, snap.TractorAxleN), wpProj, maxArticulationDeg: 55.0), Is.True);
+
+        // Warm up JIT
+        planner.AdvanceToProgress(wpProj.StationM + 2.0, 6.0);
+        var afterWarm = planner.Evaluate(wpProj.StationM + 2.0);
+        Assert.That(afterWarm.OffsetM, Is.EqualTo(6.0).Within(0.05));
+
+        double prev = afterWarm.OffsetM;
+        for (double ds = 0.5; ds <= 60.0; ds += 0.5)
+        {
+            var s = planner.Evaluate(wpProj.StationM + 2.0 + ds);
+            Assert.That(s.OffsetM, Is.LessThanOrEqualTo(prev + 1e-6));
+            prev = s.OffsetM;
+        }
+
+        // Verify zero heap allocations
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; i++)
+        {
+            planner.AdvanceToProgress(wpProj.StationM + 2.0 + i * 0.01, 4.0);
+        }
+        long allocBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.That(allocBytes, Is.EqualTo(0), $"AdvanceToProgress allocated {allocBytes} bytes");
+    }
+
+    [Test]
+    public void TrailingCapture_SlowSpeed_TractorOvershootsLineToPullImplementOnFaster()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing);
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        var terrain = FlatTerrainSurface.Instance;
+        var chain = new SlidingKinematicChain(cfg);
+        PlaceArticulatedChain(chain, cfg, tractorE: 5.0, tractorN: 0.0, 0.0, 0.0, 0.0);
+
+        var sim = new MultiRateReceiverSimulator(cfg, updateRateHz: 20);
+        var estimator = new ImplementStateEstimator(cfg, new ImplementEstimatorOptions { HasDedicatedImplementRoll = true });
+        var mpc = new ImplementLineMpcController(cfg, new ImplementMpcOptions { MaxHitchArticulationDeg = 55.0 });
+
+        const double dt = 0.05;
+        const double speedMs = 2.0;
+        ImplementEstimatorSnapshot lastSnap = default;
+        for (int init = 0; init < 2; init++)
+        {
+            var ts = terrain.GetSlopeAt(chain.State.TractorE, chain.State.TractorN, chain.State.TractorHeadingRad);
+            var islp = terrain.GetSlopeAt(chain.State.ImplementAxleE, chain.State.ImplementAxleN, chain.State.ImplementHeadingRad);
+            chain.Step(dt, 0.0, speedMs, ts, islp);
+            var (tf, imf) = sim.GenerateFixes(chain, terrain);
+            lastSnap = estimator.Update(tf, imf, 0.0);
+        }
+
+        mpc.BeginPassAcquisition(lastSnap, path, 55.0);
+        double maxTractorOvershootM = 0.0;
+        double maxWpOvershootM = 0.0;
+        double finalWpErrM = 99.0;
+
+        int totalSteps = (int)Math.Ceiling(25.0 / dt);
+        for (int step = 0; step < totalSteps; step++)
+        {
+            var res = mpc.Solve(lastSnap, path, dt, estimator.TrackMemory);
+            var ts = terrain.GetSlopeAt(chain.State.TractorE, chain.State.TractorN, chain.State.TractorHeadingRad);
+            var islp = terrain.GetSlopeAt(chain.State.ImplementAxleE, chain.State.ImplementAxleN, chain.State.ImplementHeadingRad);
+            chain.Step(dt, res.CommandedSteerAngleDeg, speedMs, ts, islp);
+            var (tf, imf) = sim.GenerateFixes(chain, terrain);
+            lastSnap = estimator.Update(tf, imf, res.CommandedSteerAngleDeg);
+
+            var trProj = path.Project(chain.State.TractorE, chain.State.TractorN);
+            if (trProj.SignedCrossTrackM < 0.0)
+            {
+                maxTractorOvershootM = Math.Max(maxTractorOvershootM, -trProj.SignedCrossTrackM);
+            }
+            var wpProj = path.Project(chain.State.WorkingPointE, chain.State.WorkingPointN);
+            if (wpProj.SignedCrossTrackM < 0.0)
+            {
+                maxWpOvershootM = Math.Max(maxWpOvershootM, -wpProj.SignedCrossTrackM);
+            }
+            if (step >= totalSteps - 20)
+            {
+                finalWpErrM = Math.Max(finalWpErrM == 99.0 ? 0.0 : finalWpErrM, Math.Abs(wpProj.SignedCrossTrackM));
+            }
+        }
+
+        Assert.That(maxTractorOvershootM, Is.GreaterThan(0.15),
+            $"Expected tractor to overshoot past 0 to pull trailing implement on faster, got {maxTractorOvershootM:F3} m");
+        Assert.That(maxWpOvershootM, Is.LessThanOrEqualTo(0.25),
+            $"Implement working-point overshoot {maxWpOvershootM:F3} m exceeded 0.25 m");
+        Assert.That(finalWpErrM, Is.LessThanOrEqualTo(0.08),
+            $"Final implement error {finalWpErrM:F3} m exceeded 0.08 m");
+    }
+
     // =========================================================================
     // 2. Closed-Loop Lateral Offset Capture (All 4 Types × 10/20/50 Hz, Flat + Side Hill)
     // =========================================================================

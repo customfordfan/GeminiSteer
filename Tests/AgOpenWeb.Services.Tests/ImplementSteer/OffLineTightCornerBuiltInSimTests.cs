@@ -74,6 +74,7 @@ public class OffLineTightCornerBuiltInSimTests
         double MaxOutwardExcursionIn,
         double SteerAwayDurationSec,
         double MaxOvershootPastZeroIn,
+        double MaxTractorOvershootPastZeroIn,
         double MaxArticulationDeg,
         double CornerExitPctWithin2In,
         double CornerExitPctWithin3In,
@@ -587,6 +588,7 @@ public class OffLineTightCornerBuiltInSimTests
         double totalDist = 0.0;
         double maxOutwardExcursionM = 0.0;
         double maxOvershootM = 0.0;
+        double maxTractorOvershootM = 0.0;
         double steerAwayTimeSec = 0.0;
         double? prevE = null, prevN = null;
         int segHintW = -1, segHintT = -1;
@@ -705,6 +707,11 @@ public class OffLineTightCornerBuiltInSimTests
             {
                 maxOvershootM = Math.Abs(signedAlongInit);
             }
+            double trSignedAlongInit = trXteSigned * initSign;
+            if (trSignedAlongInit < 0.0 && Math.Abs(trSignedAlongInit) > maxTractorOvershootM)
+            {
+                maxTractorOvershootM = Math.Abs(trSignedAlongInit);
+            }
             // Steering away means commanding steer in same sign as cross-track (right=+ for right-of-line)
             if (signedAlongInit > 0.30 && (steerCmdDeg * initSign) > 2.0)
             {
@@ -820,6 +827,7 @@ public class OffLineTightCornerBuiltInSimTests
             MaxOutwardExcursionIn: maxOutwardExcursionM / MetersPerInch,
             SteerAwayDurationSec: steerAwayTimeSec,
             MaxOvershootPastZeroIn: maxOvershootM / MetersPerInch,
+            MaxTractorOvershootPastZeroIn: maxTractorOvershootM / MetersPerInch,
             MaxArticulationDeg: maxArtDeg,
             CornerExitPctWithin2In: pct2,
             CornerExitPctWithin3In: pct3,
@@ -842,7 +850,7 @@ public class OffLineTightCornerBuiltInSimTests
 
         TestContext.Out.WriteLine(string.Create(
             CultureInfo.InvariantCulture,
-            $"[SIM] {m.Label,-36} | acq4={m.AcqDist4InM,5:F1}m/{m.AcqTime4InSec,4:F1}s acq2={m.AcqDist2InM,5:F1}m | exc={m.MaxOutwardExcursionIn,4:F1}in away={m.SteerAwayDurationSec,4:F1}s ov={m.MaxOvershootPastZeroIn,4:F1}in | CE: <=2in={m.CornerExitPctWithin2In,5:F1}% <=3in={m.CornerExitPctWithin3In,5:F1}% rms={m.CornerExitRmsWpXteIn,4:F2}in p95={m.CornerExitP95WpXteIn,4:F2}in max={m.CornerExitMaxWpXteIn,5:F2}in@{m.CornerExitMaxStationM:F0}m | tail={m.ExitTailMeanWpXteIn,4:F2}/{m.ExitTailMaxWpXteIn,4:F2}in | cmd={m.MaxCmdDeg,4:F1} whl={m.MaxWheelDeg,4:F1} art={m.MaxArticulationDeg,4:F1} eta={m.MinEta:F2}->{m.FinalEta:F2} solve={m.MeanSolveMs:F2}/{m.MaxSolveMs:F2}ms dis={m.DisengageCount}"));
+            $"[SIM] {m.Label,-36} | acq4={m.AcqDist4InM,5:F1}m/{m.AcqTime4InSec,4:F1}s acq2={m.AcqDist2InM,5:F1}m | exc={m.MaxOutwardExcursionIn,4:F1}in away={m.SteerAwayDurationSec,4:F1}s ov={m.MaxOvershootPastZeroIn,4:F1}in trOv={m.MaxTractorOvershootPastZeroIn,5:F1}in | CE: <=2in={m.CornerExitPctWithin2In,5:F1}% <=3in={m.CornerExitPctWithin3In,5:F1}% rms={m.CornerExitRmsWpXteIn,4:F2}in p95={m.CornerExitP95WpXteIn,4:F2}in max={m.CornerExitMaxWpXteIn,5:F2}in@{m.CornerExitMaxStationM:F0}m | tail={m.ExitTailMeanWpXteIn,4:F2}/{m.ExitTailMaxWpXteIn,4:F2}in | cmd={m.MaxCmdDeg,4:F1} whl={m.MaxWheelDeg,4:F1} art={m.MaxArticulationDeg,4:F1} eta={m.MinEta:F2}->{m.FinalEta:F2} solve={m.MeanSolveMs:F2}/{m.MaxSolveMs:F2}ms dis={m.DisengageCount}"));
 
         return m;
     }
@@ -912,6 +920,11 @@ public class OffLineTightCornerBuiltInSimTests
                 isRealistic: true, wheelSpeedDegS: 25.0, initialLateralOffsetM: -5.5, initialHeadingOffsetDeg: 0.0,
                 preArticulateRight: false, rampSpeedLikeVideo: false, steadySpeedMs: Speed4MphMs,
                 driveReverseAlongTrack: true),
+
+            // 5. Steep approach toward Cu166 Pass 2R (-5.5 m off-line, angled +50° toward the line, 2.5 -> 4.3 mph)
+            RunTrackScenario("Cu166 Pass2R Steep -5.5m +50deg", cu166, 2, 560.0, 740.0, 620.0, 690.0,
+                isRealistic: true, wheelSpeedDegS: 25.0, initialLateralOffsetM: -5.5, initialHeadingOffsetDeg: 50.0,
+                preArticulateRight: false, rampSpeedLikeVideo: true, steadySpeedMs: 1.922, printTrace: true),
         };
 
         // Tighten assertions matching measured closed-loop performance with clean headroom
@@ -922,6 +935,19 @@ public class OffLineTightCornerBuiltInSimTests
             Assert.That(m.MeanSolveMs, Is.LessThan(2.0), $"{m.Label} mean solve time {m.MeanSolveMs:F2} ms exceeded 2.0 ms");
             Assert.That(m.ExitTailMeanWpXteIn, Is.LessThanOrEqualTo(1.50),
                 $"{m.Label} exit tail mean XTE {m.ExitTailMeanWpXteIn:F2} in exceeded 1.50 in");
+
+            if (m.Label.Contains("Cu166 Pass2R Steep"))
+            {
+                Assert.That(m.MaxOutwardExcursionIn, Is.LessThan(2.0),
+                    $"{m.Label} outward excursion {m.MaxOutwardExcursionIn:F1} in too large");
+                Assert.That(m.AcqDist4InM, Is.LessThanOrEqualTo(32.0),
+                    $"{m.Label} acquisition to 4 in took {m.AcqDist4InM:F1} m");
+                Assert.That(m.MaxTractorOvershootPastZeroIn, Is.GreaterThan(4.0),
+                    $"{m.Label} tractor overshoot {m.MaxTractorOvershootPastZeroIn:F1} in too small");
+                Assert.That(m.CornerExitRmsWpXteIn, Is.LessThanOrEqualTo(2.0),
+                    $"{m.Label} RMS {m.CornerExitRmsWpXteIn:F2} in");
+                continue;
+            }
 
             if (!m.Label.StartsWith("OnLine", StringComparison.Ordinal))
             {
