@@ -224,7 +224,7 @@ internal sealed class BackendService : Service
             : new Notification.Builder(this);
         // Fork only: the host's notification says it is Renato's fork, as the app's name does
         // (MainActivity's Label). At a sync keep the fork's.
-        builder.SetContentTitle("AgOpenWeb (fork)")
+        builder.SetContentTitle("AgOpenWeb - GeminiSteer")
             .SetContentText("Guidance host running — open the app or browse to this device on :5174")
             .SetSmallIcon(Resource.Drawable.ic_start_agopenweb)
             .SetCategory(Notification.CategoryService)
@@ -239,7 +239,7 @@ internal sealed class BackendService : Service
         if (manager == null) return;
         // Drop the old badged channel so it doesn't linger in the app's notification settings.
         manager.DeleteNotificationChannel(OldChannelId);
-        var channel = new NotificationChannel(ChannelId, "AgOpenWeb (fork) host", NotificationImportance.Low)
+        var channel = new NotificationChannel(ChannelId, "AgOpenWeb - GeminiSteer host", NotificationImportance.Low)
         {
             Description = "Keeps the guidance host running in the background.",
         };

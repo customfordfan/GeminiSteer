@@ -152,7 +152,7 @@ public class ImplementRollGaugeTests
         try
         {
             // The path as one argument, so a temporary folder with spaces in its name is one too (Sourcery on fork #648).
-            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             start.ArgumentList.Add(path);
             Process p;
             try { p = Process.Start(start)!; }

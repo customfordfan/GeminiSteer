@@ -38,7 +38,7 @@ public class Phase9bUTurnAndSTurnTests
     {
         var start = new Vec3(10.0, 20.0, 0.0);
         double theta = 0.25; // rotated heading verifies full 2D frame invariance
-        var pts = SagittaTurnGeometry.BuildKeyhole(start, theta, turnRight, radius, lateral);
+        var pts = SagittaTurnGeometry.BuildFenceSafeSTurn(start, theta, turnRight, radius, lateral);
 
         Assert.That(pts.Count, Is.GreaterThan(10));
 
@@ -96,10 +96,10 @@ public class Phase9bUTurnAndSTurnTests
     public void BuildFenceSafeSTurn_RejectsInvalidInputs()
     {
         var start = new Vec3(0, 0, 0);
-        Assert.That(SagittaTurnGeometry.BuildKeyhole(start, 0, true, 0, 6), Is.Empty);
-        Assert.That(SagittaTurnGeometry.BuildKeyhole(start, 0, true, 8, 0), Is.Empty);
-        Assert.That(SagittaTurnGeometry.BuildKeyhole(start, 0, true, 8, 16), Is.Empty);
-        Assert.That(SagittaTurnGeometry.BuildKeyhole(start, 0, true, 8, 20), Is.Empty);
+        Assert.That(SagittaTurnGeometry.BuildFenceSafeSTurn(start, 0, true, 0, 6), Is.Empty);
+        Assert.That(SagittaTurnGeometry.BuildFenceSafeSTurn(start, 0, true, 8, 0), Is.Empty);
+        Assert.That(SagittaTurnGeometry.BuildFenceSafeSTurn(start, 0, true, 8, 16), Is.Empty);
+        Assert.That(SagittaTurnGeometry.BuildFenceSafeSTurn(start, 0, true, 8, 20), Is.Empty);
     }
 
     // =========================================================================
@@ -480,7 +480,7 @@ public class Phase9bUTurnAndSTurnTests
 
         var arcStart = new Vec3(0.0, entryLen, 0.0);
         List<Vec3> arc = useSTurn
-            ? SagittaTurnGeometry.BuildKeyhole(arcStart, 0.0, turnRight, radius, lateral)
+            ? SagittaTurnGeometry.BuildFenceSafeSTurn(arcStart, 0.0, turnRight, radius, lateral)
             : SagittaTurnGeometry.BuildOffsetArc(arcStart, 0.0, turnRight, radius, Math.Max(0.0, 2.0 * radius - lateral), Math.PI);
 
         pts.AddRange(arc);

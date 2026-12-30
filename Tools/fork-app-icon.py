@@ -15,7 +15,7 @@ From the official logo (by definition the iOS icon on origin/develop, which mirr
 it writes:
 
   iOS      Platforms/AgOpenWeb.iOS/Assets.xcassets/AppIcon.appiconset/appicon-1024.png
-  Windows  Platforms/AgOpenWeb.Desktop/Assets/agopenweb.ico     16 to 256 px, on the white square
+  Windows  Platforms/AgOpenWeb.Desktop/Assets/agopenweb.ico     16 to 256 px, the logo alone
 
 then runs Tools/app-icons.py, which makes the Android, macOS, Linux and web app icons from the iOS one.
 
@@ -23,6 +23,7 @@ Usage: Tools/fork-app-icon.py [--official <the official 1024 px logo>]    (needs
 """
 import argparse
 import colorsys
+import importlib.util
 import io
 import os
 import subprocess
@@ -36,6 +37,7 @@ IOS_REL = "Platforms/AgOpenWeb.iOS/Assets.xcassets/AppIcon.appiconset/appicon-10
 IOS = os.path.join(ROOT, *IOS_REL.split("/"))
 ICO = os.path.join(ROOT, "Platforms", "AgOpenWeb.Desktop", "Assets", "agopenweb.ico")
 ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+ICO_PX, ICO_SHARE = 256, 0.96
 
 CASE_RED = (0xA6, 0x19, 0x2E)
 DISK_CENTRE = (512, 496)   # the white disk the fields are drawn in, on the 1024 px logo
@@ -73,7 +75,11 @@ def main():
     args = ap.parse_args()
     icon = red_pin(official_logo(args.official))
     icon.save(IOS, optimize=True)
-    icon.convert("RGBA").save(ICO, sizes=ICO_SIZES)
+    spec = importlib.util.spec_from_file_location("app_icons", os.path.join(ROOT, "Tools", "app-icons.py"))
+    app_icons = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(app_icons)
+    logo = app_icons.cut_out(IOS)
+    app_icons.placed(logo, ICO_PX, ICO_PX * ICO_SHARE / max(logo.size)).save(ICO, sizes=ICO_SIZES)
     print("wrote", os.path.relpath(IOS, ROOT), "and", os.path.relpath(ICO, ROOT))
     subprocess.run([sys.executable, os.path.join(ROOT, "Tools", "app-icons.py")], check=True)
 

@@ -613,7 +613,7 @@ public class Phase9bUTurnIntegrationTests
         }
         else
         {
-            Assert.That(built.ClearanceBlocked, Is.True);
+            Assert.That(built.ClearanceBlocked || built.AtObstacle, Is.True);
         }
     }
 

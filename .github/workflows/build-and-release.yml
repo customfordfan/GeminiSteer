@@ -156,7 +156,7 @@ jobs:
         run: node --test Tools/bugreport-worker/test/*.test.js
 
       - name: Run Model Tests
-        run: dotnet test Tests/AgOpenWeb.Models.Tests/ --verbosity normal
+        run: dotnet test Tests/AgOpenWeb.Models.Tests/ -c Release --verbosity normal
 
       # The hot-path budgets run in their own job (below), in Release. The U-turn planner's whole-corpus
       # sweeps and the tests on its whole fields (Category Corpus, some 20 minutes) run nightly (corpus-nightly.yml): a planner PR runs them before

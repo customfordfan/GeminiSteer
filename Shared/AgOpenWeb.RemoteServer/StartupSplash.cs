@@ -11,7 +11,7 @@ namespace AgOpenWeb.RemoteServer;
 
 /// <summary>
 /// What every head shows while the backend starts and the page loads: the app's logo above a line of
-/// text ("Starting AgOpenWeb (fork)…", or why it could not start), on the page's dark blue. It was the line of
+/// text ("Starting AgOpenWeb - GeminiSteer…", or why it could not start), on the page's dark blue. It was the line of
 /// text alone, on Android, iOS and the desktop window alike, where AgOpenGPS's Android app shows its
 /// logo while it loads.
 /// The logo is the app icon's, with its pin whole (<c>wwwroot/icons/startup-logo.png</c>: the icon's
@@ -30,7 +30,7 @@ public static class StartupSplash
     public const string Background = "#0b1020";
 
     /// <summary>The line under the logo while the app starts.</summary>
-    public const string StartingText = "Starting AgOpenWeb (fork)…";
+    public const string StartingText = "Starting AgOpenWeb - GeminiSteer…";
 
     /// <summary>The logo's width and height on the screen: dp on Android, points on iOS, CSS px on the desktop.</summary>
     public const int LogoSize = 240;

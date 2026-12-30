@@ -176,7 +176,7 @@ public class MachinePictureInfoTests
             Is.EqualTo("machine.json has \"workWidth\", which a tractor picture does not have."));
         Assert.That(Refusal(Drill.Replace("\"version\": 1,", "\"version\": 1, \"script\": \"alert(1)\",")),
             Is.EqualTo("machine.json has \"script\", which a trailed picture does not have."));
-        Assert.That(Refusal(Tractor.Replace("  \"frontAxle\": [200, 330]\n", "").Replace("\"rearAxle\": [200, 600],", "\"rearAxle\": [200, 600]")),
+        Assert.That(Refusal(Tractor.Replace("\r\n", "\n").Replace("  \"frontAxle\": [200, 330]\n", "").Replace("\"rearAxle\": [200, 600],", "\"rearAxle\": [200, 600]")),
             Is.EqualTo("machine.json has no \"frontAxle\"."));
     }
 

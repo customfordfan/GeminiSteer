@@ -38,8 +38,8 @@ public class ElevationMapTractorOnlyTests
     [Test]
     public void Elevation_rows_are_written_only_from_the_tractor_cycle()
     {
-        var files = FilesCalling(RepoRoot(), "_elevationLogService.LogPoint(");
-        Assert.That(files, Is.EqualTo(new[] { "Shared/AgOpenWeb.ViewModels/MainViewModel.GpsHandling.cs" }),
+        var files = FilesCalling(RepoRoot(), "ElevationLogService.Row(");
+        Assert.That(files, Is.EqualTo(new[] { "Shared/AgOpenWeb.Services/Fields/GroundExport.cs" }),
             "elevation.csv rows must come from the tractor's position only; check what now writes them.");
     }
 

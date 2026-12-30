@@ -201,6 +201,29 @@ namespace AgOpenWeb.Models.YouTurn
         }
 
         /// <summary>
+        /// Builds a fence-safe two-arc S-turn onto a parallel pass <paramref name="lateral"/>
+        /// metres to the side with zero outward kick toward the side fence and headland depth
+        /// exactly <paramref name="turningRadius"/>.
+        /// Valid for <c>turningRadius &gt; 0</c> and <c>0 &lt; lateral &lt; 2 * turningRadius</c>.
+        /// </summary>
+        public static List<Vec3> BuildFenceSafeSTurn(Vec3 start, double theta, bool isTurningRight,
+            double turningRadius, double lateral)
+        {
+            var points = new List<Vec3>();
+            if (turningRadius <= 0 || lateral <= 0 || lateral >= 2.0 * turningRadius)
+                return points;
+
+            double alpha = Math.Acos(lateral / (2.0 * turningRadius));
+            var pos = new Vec3(start.Easting, start.Northing, theta);
+            points.Add(pos);
+
+            AddArc(ref pos, ref theta, points, (Math.PI + alpha) * turningRadius, isTurningRight, turningRadius);
+            AddArc(ref pos, ref theta, points, alpha * turningRadius, !isTurningRight, turningRadius);
+
+            return points;
+        }
+
+        /// <summary>
         /// Appends points along a constant-radius arc of the given <paramref name="length"/>,
         /// advancing <paramref name="pos"/> and <paramref name="theta"/> by reference.
         /// </summary>

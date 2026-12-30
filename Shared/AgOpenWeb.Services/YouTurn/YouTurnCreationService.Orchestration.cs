@@ -10,6 +10,7 @@ using AgOpenWeb.Models;
 using AgOpenWeb.Models.Base;
 using AgOpenWeb.Models.Configuration;
 using AgOpenWeb.Models.Guidance;
+using AgOpenWeb.Models.ImplementSteer;
 using AgOpenWeb.Models.Pipeline;
 using AgOpenWeb.Models.State;
 using AgOpenWeb.Models.Tool;
@@ -550,6 +551,8 @@ public partial class YouTurnCreationService
             }
             _logger.Log(refused, "[YouTurn] Seated back {S:F1} m along the pass to keep the implement clear of the hard boundary, no turn is built ({Reason}); not engaging.",
                 extraSetback, why);
+            if (hardOuter && TryBuildFenceSafeSTurnForHardOuter(currentPosition, headingRadians, turnLeft, boundary, outerPolygon, headlandLine, config, turn, uTurnSkipRows, clearanceMargin) is { } sTurn)
+                return sTurn;
             return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true };
         }
 
@@ -900,6 +903,11 @@ public partial class YouTurnCreationService
                         {
                             _logger.Log(refused, "[YouTurn] Seated back {S:F1} m along the pass the implement is still {I:F2} m inside the hard boundary's margin (a fence beside the pass); not engaging.",
                                 extraSetback, clearance.MaxIntrusion);
+                            if (hardOuter && TryBuildFenceSafeSTurnForHardOuter(currentPosition, headingRadians, turnLeft, boundary, outerPolygon, headlandLine, config, turn, uTurnSkipRows, clearanceMargin) is { } sTurn)
+                            {
+                                yield return sTurn;
+                                yield break;
+                            }
                             yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle };
                             yield break;
                         }
@@ -914,6 +922,11 @@ public partial class YouTurnCreationService
 
                         _logger.Log(refused, "[YouTurn] No forward turn keeps the implement clear of the hard boundary (intrusion {I:F2}m); not engaging.",
                             clearance.MaxIntrusion);
+                        if (hardOuter && TryBuildFenceSafeSTurnForHardOuter(currentPosition, headingRadians, turnLeft, boundary, outerPolygon, headlandLine, config, turn, uTurnSkipRows, clearanceMargin) is { } sTurnEnd)
+                        {
+                            yield return sTurnEnd;
+                            yield break;
+                        }
                         yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle };
                         yield break;
                     }
@@ -945,6 +958,12 @@ public partial class YouTurnCreationService
                                     extraSetback, MinArcStartAhead - arcAhead);
                             // An obstacle seated it back: the operator is told it is the obstacle, as
                             // with a soft fence (below), not that the implement would swing into the fence.
+                            if (hardOuter && !atObstacle && !obstacleSetback &&
+                                TryBuildFenceSafeSTurnForHardOuter(currentPosition, headingRadians, turnLeft, boundary, outerPolygon, headlandLine, config, turn, uTurnSkipRows, clearanceMargin) is { } sTurnAhead)
+                            {
+                                yield return sTurnAhead;
+                                yield break;
+                            }
                             yield return new TurnPathResult(null, UsedFallback: false) { ClearanceBlocked = true, AtObstacle = atObstacle || obstacleSetback };
                             yield break;
                         }
@@ -1085,6 +1104,11 @@ public partial class YouTurnCreationService
             if (alongPass) { yield return RefusedSeatedBack(output.FailureReason ?? "unknown"); yield break; }
             if (hardOuter)
             {
+                if (TryBuildFenceSafeSTurnForHardOuter(currentPosition, headingRadians, turnLeft, boundary, outerPolygon, headlandLine, config, turn, uTurnSkipRows, clearanceMargin) is { } sTurnFail)
+                {
+                    yield return sTurnFail;
+                    yield break;
+                }
                 _logger.Log(refused, "[YouTurn] Turn creation failed near a hard boundary ({Reason}); not engaging.",
                     output.FailureReason ?? "unknown");
                 yield return new TurnPathResult(null, UsedFallback: false)
@@ -1115,6 +1139,124 @@ public partial class YouTurnCreationService
             yield return FallbackResult(fallbackPath, boundary, config, input, turnAreaAsItIs);
             yield break;
         }
+    }
+
+    /// <summary>
+    /// Tries a fence-safe two-arc S-turn when a passive-steer turn near a hard outer boundary
+    /// would otherwise be blocked by Sagitta/Keyhole outward kick into a fence beside the pass.
+    /// </summary>
+    private TurnPathResult? TryBuildFenceSafeSTurnForHardOuter(
+        Position currentPosition,
+        double headingRadians,
+        bool turnLeft,
+        Boundary? boundary,
+        List<Vec2>? outerPolygon,
+        IReadOnlyList<Vec3>? headlandLine,
+        ConfigurationStore config,
+        YouTurnWorkingState turn,
+        int uTurnSkipRows,
+        double clearanceMargin)
+    {
+        if (outerPolygon == null || outerPolygon.Count < 3 || headlandLine == null || headlandLine.Count < 3)
+            return null;
+        if (!config.Connections.ImplementSteerEnabled && !config.Tool.IsPassiveSteerEnabled)
+            return null;
+
+        double radius = config.Guidance.UTurnRadius;
+        double lateral = Math.Abs(PlannedTurnOffset(config, turn.NextTrackTurnOffset, uTurnSkipRows));
+        if (radius <= 0.1 || lateral <= 0.1 || lateral >= 2.0 * radius)
+            return null;
+
+        double sinH = Math.Sin(headingRadians);
+        double cosH = Math.Cos(headingRadians);
+        double tHead = double.PositiveInfinity;
+        for (int i = 0; i < headlandLine.Count; i++)
+        {
+            var a = headlandLine[i];
+            var b = headlandLine[(i + 1) % headlandLine.Count];
+            double dx = b.Easting - a.Easting;
+            double dy = b.Northing - a.Northing;
+            double denom = sinH * dy - cosH * dx;
+            if (Math.Abs(denom) < 1e-9) continue;
+            double ox = a.Easting - currentPosition.Easting;
+            double oy = a.Northing - currentPosition.Northing;
+            double t = (ox * dy - oy * dx) / denom;
+            double u = (ox * cosH - oy * sinH) / denom;
+            if (t > 0.0 && u >= -1e-6 && u <= 1.0 + 1e-6 && t < tHead)
+                tHead = t;
+        }
+        if (!double.IsFinite(tHead))
+            return null;
+
+        List<IReadOnlyList<Vec2>>? innerObstaclePolygons = null;
+        if (boundary?.InnerBoundaries is { Count: > 0 } inners)
+        {
+            foreach (var inner in inners)
+            {
+                if (!inner.IsDriveThrough && inner.IsValid)
+                {
+                    innerObstaclePolygons ??= new List<IReadOnlyList<Vec2>>();
+                    innerObstaclePolygons.Add(inner.Points.Select(p => new Vec2(p.Easting, p.Northing)).ToList());
+                }
+            }
+        }
+
+        var toolGeom = BuildToolGeometry(config);
+        bool isTurningRight = !turnLeft;
+        double maxStartT = tHead - radius;
+        const double MinStartAhead = 2.0;
+        const double Step = 0.5;
+        const double LegStep = 0.5;
+        const double EntryLen = 10.0;
+        const double ExitLen = 12.0;
+
+        for (double setback = 0.0; setback <= MaxExtraSetback; setback += Step)
+        {
+            double tStart = maxStartT - setback;
+            if (tStart < MinStartAhead) break;
+
+            var arcStart = new Vec3(
+                currentPosition.Easting + sinH * tStart,
+                currentPosition.Northing + cosH * tStart,
+                headingRadians);
+            var arc = SagittaTurnGeometry.BuildFenceSafeSTurn(arcStart, headingRadians, isTurningRight, radius, lateral);
+            if (arc.Count < 2) return null;
+
+            double entryDist = Math.Min(EntryLen, tStart);
+            int nEntry = Math.Max(1, (int)Math.Round(entryDist / LegStep));
+            int nExit = Math.Max(1, (int)Math.Round(ExitLen / LegStep));
+            var candidate = new List<Vec3>(nEntry + arc.Count + nExit);
+            for (int i = nEntry; i >= 1; i--)
+            {
+                double d = (entryDist * i) / nEntry;
+                candidate.Add(new Vec3(arcStart.Easting - sinH * d, arcStart.Northing - cosH * d, headingRadians));
+            }
+            candidate.AddRange(arc);
+            var arcEnd = arc[^1];
+            double exitHeading = headingRadians + Math.PI;
+            for (int i = 1; i <= nExit; i++)
+            {
+                double d = (ExitLen * i) / nExit;
+                candidate.Add(new Vec3(arcEnd.Easting - sinH * d, arcEnd.Northing - cosH * d, exitHeading));
+            }
+
+            var clearance = ImplementTurnClearance.Evaluate(
+                candidate,
+                toolGeom,
+                config.Vehicle.TrackWidth,
+                config.Vehicle.Wheelbase,
+                passiveSteerEnabled: true,
+                outerPolygon,
+                innerObstaclePolygons,
+                clearanceMargin);
+            if (clearance.IsClear)
+            {
+                _logger.LogDebug("[YouTurn][HardBoundary] Rescued with fence-safe S-turn (setback {S:F1} m)", setback);
+                return new TurnPathResult(candidate, UsedFallback: false) { ArcStart = arcStart };
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

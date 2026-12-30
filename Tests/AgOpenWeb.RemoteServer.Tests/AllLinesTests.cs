@@ -140,7 +140,7 @@ public class AllLinesTests
         try
         {
             System.Diagnostics.Process p;
-            try { p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node", file) { RedirectStandardOutput = true, RedirectStandardError = true })!; }
+            try { p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("node", file) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 })!; }
             catch (System.ComponentModel.Win32Exception) { Assert.Ignore("node is not installed"); throw; }
             var stdout = p.StandardOutput.ReadToEndAsync();
             var stderr = p.StandardError.ReadToEnd();

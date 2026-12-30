@@ -23,7 +23,7 @@ public class MapPinchZoomPageTests
     {
         var harness = Path.Combine(AppContext.BaseDirectory, "Fixtures", "pinch-harness.js");
         var page = Path.Combine(WwwRoot(), "js", "map-input.js");
-        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+        var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
         start.ArgumentList.Add(harness);
         start.ArgumentList.Add(page);
         Process p;

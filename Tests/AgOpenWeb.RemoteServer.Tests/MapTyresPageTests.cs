@@ -206,7 +206,7 @@ public class MapTyresPageTests
         {
             // The path as an argument of its own (a temporary folder with a space in it), both streams read as they come
             // and node stopped at the time limit, so a script that hangs fails the test instead of holding the run.
-            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             start.ArgumentList.Add(path);
             Process p;
             try { p = Process.Start(start)!; }

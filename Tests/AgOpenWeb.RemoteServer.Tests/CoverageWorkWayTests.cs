@@ -114,7 +114,7 @@ public class CoverageWorkWayTests
         File.WriteAllText(path, script.ToString());
         try
         {
-            var start = new ProcessStartInfo("node", path) { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node", path) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             Process p;
             try { p = Process.Start(start)!; }
             catch (System.ComponentModel.Win32Exception) { Assert.Ignore("node is not installed"); throw; }

@@ -11,7 +11,7 @@
     <ApplicationId>com.agopenweb.ios</ApplicationId>
     <!-- Fork only: the app's name says it is Renato's fork (renatorgr/AgOpenWeb), as Android's
          and the desktop window's do. At a sync keep the fork's. -->
-    <ApplicationTitle>AgOpenWeb (fork)</ApplicationTitle>
+    <ApplicationTitle>AgOpenWeb - GeminiSteer</ApplicationTitle>
     <!-- CFBundleShortVersionString (marketing) / CFBundleVersion (build). Bump
          ApplicationVersion on every TestFlight upload; it must strictly increase. -->
     <ApplicationDisplayVersion>26.8.1</ApplicationDisplayVersion>

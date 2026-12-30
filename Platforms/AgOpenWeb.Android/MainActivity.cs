@@ -27,7 +27,7 @@ namespace AgOpenWeb.Android;
 // Fork only: the app's name says it is Renato's fork (renatorgr/AgOpenWeb), under its icon and in
 // the recent apps, as the desktop window's title and About do. At a sync keep the fork's.
 [Activity(
-    Label = "AgOpenWeb (fork)",
+    Label = "AgOpenWeb - GeminiSteer",
     Theme = "@style/MyTheme.NoActionBar",
     // The launcher icon: the logo (mipmap-*/icon.png, and over white from Android 8: icon.xml).
     Icon = "@mipmap/icon",

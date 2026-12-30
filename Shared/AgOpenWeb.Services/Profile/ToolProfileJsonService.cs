@@ -172,6 +172,13 @@ public static class ToolProfileJsonService
                 SureTrackAvoidGuessRows = store.Tool.SureTrackAvoidGuessRows,
                 SureTrackRowPhaseShift = store.Tool.SureTrackRowPhaseShift,
                 SureTrackShowGuessRows = store.Tool.SureTrackShowGuessRows,
+                IsPassiveSteerEnabled = store.Tool.IsPassiveSteerEnabled,
+                ImplementAntennaHeight = store.Tool.ImplementAntennaHeight,
+                ImplementAntennaBehindAxle = store.Tool.ImplementAntennaBehindAxle,
+                ImplementAntennaOffset = store.Tool.ImplementAntennaOffset,
+                TankRearHitchLength = store.Tool.TankRearHitchLength,
+                MaxWorkingPointErrorM = store.Tool.MaxWorkingPointErrorM,
+                MaxArticulationAngleDeg = store.Tool.MaxArticulationAngleDeg,
             },
             Sections = new SectionsDto
             {
@@ -301,6 +308,13 @@ public static class ToolProfileJsonService
         store.Tool.SureTrackAvoidGuessRows = dto.Tool?.SureTrackAvoidGuessRows ?? false;
         store.Tool.SureTrackRowPhaseShift = dto.Tool?.SureTrackRowPhaseShift ?? 0;
         store.Tool.SureTrackShowGuessRows = dto.Tool?.SureTrackShowGuessRows ?? true;
+        store.Tool.IsPassiveSteerEnabled = dto.Tool?.IsPassiveSteerEnabled ?? false;
+        store.Tool.ImplementAntennaHeight = dto.Tool?.ImplementAntennaHeight ?? ToolConfig.DefaultImplementAntennaHeight;
+        store.Tool.ImplementAntennaBehindAxle = dto.Tool?.ImplementAntennaBehindAxle ?? 0.0;
+        store.Tool.ImplementAntennaOffset = dto.Tool?.ImplementAntennaOffset ?? 0.0;
+        store.Tool.TankRearHitchLength = dto.Tool?.TankRearHitchLength ?? 0.0;
+        store.Tool.MaxWorkingPointErrorM = dto.Tool?.MaxWorkingPointErrorM ?? ToolConfig.DefaultMaxWorkingPointErrorM;
+        store.Tool.MaxArticulationAngleDeg = dto.Tool?.MaxArticulationAngleDeg ?? ToolConfig.DefaultMaxArticulationAngleDeg;
         // Overlay saved colors onto the full MaxSections-length array so older
         // 16-color profiles keep palette defaults for sections 17–64.
         if (dto.Tool?.SectionColors != null && dto.Tool.SectionColors.Length > 0)
@@ -465,6 +479,13 @@ public static class ToolProfileJsonService
         public bool? SureTrackAvoidGuessRows { get; set; }
         public int? SureTrackRowPhaseShift { get; set; }
         public bool? SureTrackShowGuessRows { get; set; }
+        public bool? IsPassiveSteerEnabled { get; set; }
+        public double? ImplementAntennaHeight { get; set; }
+        public double? ImplementAntennaBehindAxle { get; set; }
+        public double? ImplementAntennaOffset { get; set; }
+        public double? TankRearHitchLength { get; set; }
+        public double? MaxWorkingPointErrorM { get; set; }
+        public double? MaxArticulationAngleDeg { get; set; }
     }
 
     internal class SectionsDto

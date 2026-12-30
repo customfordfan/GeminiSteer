@@ -29,7 +29,7 @@ static class StartupMessage
         {
             if (OperatingSystem.IsWindows())
             {
-                MessageBox(IntPtr.Zero, text, "AgOpenWeb (fork)", Ok | (error ? IconError : IconInformation));
+                MessageBox(IntPtr.Zero, text, "AgOpenWeb - GeminiSteer", Ok | (error ? IconError : IconInformation));
                 return;
             }
         }

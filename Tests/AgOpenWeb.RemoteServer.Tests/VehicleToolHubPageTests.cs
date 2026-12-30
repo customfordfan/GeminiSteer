@@ -303,7 +303,7 @@ public class VehicleToolHubPageTests
         File.WriteAllText(path, script.ToString());
         try
         {
-            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             start.Environment["AOW_I18N"] = Path.Combine(WwwRoot(), "i18n");
             start.ArgumentList.Add(path);   // one argument, whatever the temporary folder's name holds
             Process p;

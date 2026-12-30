@@ -38,7 +38,7 @@ public class RateUnitPageTests
         File.WriteAllText(file, main);
         try
         {
-            var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+            var psi = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8, UseShellExecute = false };
             psi.ArgumentList.Add(file);
             Process p;
             try { p = Process.Start(psi)!; }

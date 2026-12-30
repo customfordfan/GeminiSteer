@@ -67,7 +67,7 @@ public class GuidelinesInFieldTests
         File.WriteAllText(file, script.ToString());
         try
         {
-            var start = new ProcessStartInfo("node", file) { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node", file) { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             Process p;
             try { p = Process.Start(start)!; }
             catch (System.ComponentModel.Win32Exception) { Assert.Ignore("node is not installed"); throw; }

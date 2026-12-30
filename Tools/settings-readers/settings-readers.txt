@@ -217,6 +217,7 @@ autosteer.invertWas
 autosteer.isStanleyMode
   writes   GuidanceConfig.IsPurePursuit
   app      ContourStep.ContourParamsFor  (via GuidanceConfig.IsStanley)
+  app      GpsPipelineService.RunCycle  (via GuidanceConfig.IsStanley)
   app      GuidanceStep.CalculateDisplayGuidance  (via GuidanceConfig.IsStanley)
   app      GuidanceStep.CalculateYouTurnGuidance  (via GuidanceConfig.IsStanley)
   app      GuidanceStep.LineStanley  (via GuidanceConfig.IsStanley)
@@ -301,6 +302,7 @@ autosteer.maxSteerAngle
   app      MaxSteeringAngleStepViewModel.Keep
   app      MaxSteeringAngleStepViewModel.OnEntering
   app      MaxSteeringAngleStepViewModel.RunMaxAngleMeasurementAsync
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -433,6 +435,7 @@ autosteer.motorDriver
 autosteer.nextGuidanceTime
   writes   AutoSteerConfig.NextGuidanceTime
   app      GuidanceStep.Run
+  app      PassiveImplementSteerService.HasExceededWorkingPointErrorBoundLocked
   page     SceneProjector.BuildAutoSteer -> NextGuidanceTime
   page     SceneProjector.ConfigFingerprint
   js       nextGuidanceTime: used by no script; shown in index.html
@@ -652,6 +655,7 @@ autosteer.wheelSpeed
   writes   AutoSteerConfig.WheelSpeedDegS
   app      GpsPipelineService.GuardSteering
   app      GpsSimulationService.Tick
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.MachineStamp
@@ -719,6 +723,7 @@ conn.gpsConfigured
 conn.implementGpsAntennaBehindHitch
   writes   ConnectionConfig.ImplementGpsAntennaBehindHitch
   app      ImplementGpsService.FittingNow
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      ProfileChain.WhyNot
@@ -732,6 +737,7 @@ conn.implementGpsAntennaHeight
   app      ImplementGpsService.FittingNow
   app      ImplementGpsService.PublishView
   app      ImplementGpsService.RollZeroTurn
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
@@ -745,6 +751,7 @@ conn.implementGpsAntennaRight
   app      ImplementGpsService.PublishView
   app      ImplementGpsService.RollZeroTurn
   app      ImplementGpsService.StopTurnIfItsSettingsChanged
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
@@ -753,6 +760,9 @@ conn.implementGpsAntennaRight
 
 conn.implementGpsEnabled
   writes   ConnectionConfig.ImplementGpsEnabled
+  app      ClaudesteerImplementReceiverBridge.ActiveSourceMode
+  app      ClaudesteerImplementReceiverBridge.IsConnected
+  app      ClaudesteerImplementReceiverBridge.RemoteAddress
   app      ImplementGpsService.OwnsWorkSwitch
   app      ImplementGpsService.PublishSectionsView
   app      ImplementGpsService.SectionsOn
@@ -768,6 +778,7 @@ conn.implementGpsEnabled
 
 conn.implementGpsRollInvert
   writes   ConnectionConfig.ImplementGpsRollInvert
+  app      ClaudesteerImplementReceiverBridge.EnqueueFix
   app      ImplementGpsService.FittingNow
   app      ImplementGpsService.PublishView
   app      ImplementGpsService.RollZeroTurn
@@ -778,6 +789,7 @@ conn.implementGpsRollInvert
 
 conn.implementGpsRollZero
   writes   ConnectionConfig.ImplementGpsRollZero
+  app      ClaudesteerImplementReceiverBridge.EnqueueFix
   app      ImplementGpsService.FittingNow
   app      ImplementGpsService.PublishView
   app      ImplementGpsService.RollZeroTurn
@@ -789,7 +801,6 @@ conn.implementGpsRollZero
 
 conn.implementGpsWorkSwitch
   writes   ConnectionConfig.ImplementGpsWorkSwitch
-  app      GpsPipelineService.RunCycle
   app      ImplementGpsService.OwnsWorkSwitch
   app      ImplementGpsService.PublishView
   app      SmartWasCalibrationService.SetupNow
@@ -868,8 +879,6 @@ display.autoSteerSound
 
 display.elevationLogEnabled
   writes   DisplayConfig.ElevationLogEnabled
-  app      TerrainSurfaceService.Leave
-  app      TerrainSurfaceService.Tick
   page     SceneProjector.BuildDisplay -> ElevationLogEnabled
   page     SceneProjector.ConfigFingerprint
   js       elevationLogEnabled: network.js; shown in index.html
@@ -1043,7 +1052,6 @@ gps.dualHeadingOffset
   writes   ConnectionConfig.DualHeadingOffset
   app      GpsHeadingFusionService (initializer)
   app      GpsHeadingFusionService.FuseHeading
-  app      GpsPipelineService.RunCycle
   app      MainViewModel.SteeringGeometry
   app      TractorRollTurnZeroService.Current
   page     SceneProjector.BuildConfig -> DualHeadingOffset
@@ -1095,7 +1103,6 @@ gps.headingFusionWeight
 gps.isDualGps
   writes   ConnectionConfig.IsDualGps
   app      GpsHeadingFusionService.FuseHeading
-  app      GpsPipelineService.RunCycle
   app      MainViewModel.ApplyGpsCycleResult
   app      MainViewModel.SteeringGeometry
   page     SceneProjector.BuildConfig -> IsDualGps
@@ -1513,6 +1520,10 @@ tool.defaultSectionWidth
   app      ModuleCommunicationService.CheckRemoteSwitches  (via ConfigurationStore.NumSections)
   app      PassEnds.RigSides  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PassEnds.RigSides  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.BuildChainConfig  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.BuildChainConfig  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PerImplementService.Offer  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PerImplementService.Offer  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PgnBuilder.BuildSectionDimensionsPgn  (via ToolConfig.GetSectionWidth)
@@ -1709,7 +1720,6 @@ tool.isSteerSwitchManualSections
 
 tool.isWorkSwitchActiveLow
   writes   ToolConfig.IsWorkSwitchActiveLow
-  app      GpsPipelineService.RunCycle
   app      ImplementGpsService.PublishView
   app      ImplementGpsService.WorkSwitchHigh
   app      ModuleCommunicationService.IsWorkSwitchActiveLow
@@ -1892,6 +1902,10 @@ tool.numSections
   app      ModuleCommunicationService.CheckRemoteSwitches
   app      PassEnds.RigSides  (via ConfigurationStore._numSections > ConfigurationStore.ActualToolWidth)
   app      PassEnds.RigSides  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.BuildChainConfig  (via ConfigurationStore._numSections > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.BuildChainConfig  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked  (via ConfigurationStore._numSections > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PerImplementService.Offer  (via ConfigurationStore._numSections > ConfigurationStore.ActualToolWidth)
   app      PerImplementService.Offer  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PgnBuilder.BuildSectionDimensionsPgn  (via ToolConfig._sectionWidths > ToolConfig.GetSectionWidth)
@@ -2023,6 +2037,7 @@ tool.offset
   app      MainViewModel.SteeringGeometry
   app      MainViewModel.UpdateAutoTrackSelection
   app      PassEnds.RigSides
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PlannedDrive.Aim
   app      RigGeometry.Geometry
   app      RigGeometry.Stamp
@@ -2069,6 +2084,7 @@ tool.offsetSide
   app      MainViewModel.SteeringGeometry
   app      MainViewModel.UpdateAutoTrackSelection
   app      PassEnds.RigSides
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PlannedDrive.Aim
   app      RigGeometry.Geometry
   app      RigGeometry.Stamp
@@ -2122,6 +2138,7 @@ tool.overlap
   app      MainViewModel.SyncGuidanceStateToPipeline
   app      MainViewModel.TramValueRefused  (via VehicleToolLimits.Check)
   app      MainViewModel.UpdateAutoTrackSelection
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked
   app      PerImplementService.Offer
   app      PlannedDrive.Aim
   app      PlannedDrive.Complete
@@ -2192,6 +2209,7 @@ tool.overlapSide
   app      MainViewModel.SyncGuidanceStateToPipeline
   app      MainViewModel.TramValueRefused  (via VehicleToolLimits.Check)
   app      MainViewModel.UpdateAutoTrackSelection
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked
   app      PerImplementService.Offer
   app      PlannedDrive.Aim
   app      PlannedDrive.Complete
@@ -2283,6 +2301,7 @@ tool.pivotSide
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
   app      ObstacleDetour.TrailedCutIn
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
   app      RealisticSimulation.MachineStamp
@@ -2367,6 +2386,8 @@ tool.sectionWidth
   app      MainViewModel.TramValueRefused  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth > VehicleToolLimits.Check)
   app      MainViewModel.UpdateAutoTrackSelection  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PassEnds.RigSides  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.BuildChainConfig  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PerImplementService.Offer  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
   app      PgnBuilder.BuildSectionDimensionsPgn  (via ToolConfig.GetSectionWidth)
   app      PlannedDrive.Aim  (via ToolConfig.GetSectionWidth > ConfigurationStore.ActualToolWidth)
@@ -2462,6 +2483,7 @@ tool.tankTrailingHitchLength
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
   app      ObstacleDetour.TrailedCutIn
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      ProfileChain.WhyNot
@@ -2486,6 +2508,7 @@ tool.trailingHitchLength
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
   app      ObstacleDetour.TrailedCutIn
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      ProfileChain.WhyNot
@@ -2507,6 +2530,7 @@ tool.trailingHitchLength
 
 tool.trailingMaxAngle
   writes   ToolConfig.TrailingMaxAngle
+  app      PassiveImplementSteerService.ResolveEffectiveMaxArticulationDeg
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
@@ -2526,6 +2550,7 @@ tool.trailingToolToPivotLength
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
   app      ObstacleDetour.TrailedCutIn
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
   app      RealisticSimulation.MachineStamp
@@ -2558,6 +2583,7 @@ tool.type
   app      GpsPipelineService.PlannerObstacleWithoutTurn  (via ToolConfig.MayPassOverLowObstacles)
   app      GpsPipelineService.RunCycle  (via ToolConfig.MayPassOverLowObstacles)
   app      GpsPipelineService.UpdateHeadlandWay  (via ToolConfig.MayPassOverLowObstacles)
+  app      ImplementLinkageTypeResolver.FromToolConfig
   app      LowObstacleService (initializer)  (via ToolConfig.MayPassOverLowObstacles)
   app      LowObstacleService.Tick  (via ToolConfig.MayPassOverLowObstacles)
   app      MainViewModel.SteeringGeometry
@@ -2584,6 +2610,7 @@ tool.workingPointFromHitch
   writes   ToolConfig.WorkingPointFromHitch
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.Stamp
   app      RealisticSimulation.Implement
   app      RealisticSimulation.MachineStamp
@@ -2864,6 +2891,7 @@ uturn.radius
   app      MainViewModel.LoadDefaultVehicleProfile
   app      MainViewModel.RecalculateDubinsPreview
   app      MainViewModel.StartDrivingRecordedPath
+  app      PassiveImplementSteerService.GetOrBuildPassPreviewLocked
   app      PerImplementService.Offer
   app      PlannedDrive.Trigger
   app      PlannerInputsFromApp.Build
@@ -2883,6 +2911,7 @@ uturn.radius
   app      YouTurnCreationService.TrailedOpenPlanFor
   app      YouTurnCreationService.TrailedOpenRadius
   app      YouTurnCreationService.TrailedSwingStamp
+  app      YouTurnCreationService.TryBuildFenceSafeSTurnForHardOuter
   app      YouTurnStateMachine.EndKey
   app      YouTurnStateMachine.SteeringNow
   app      YouTurnStateMachine.TickCycle
@@ -2960,6 +2989,7 @@ vehicle.antennaHeight
   app      AntennaSetupStepViewModel.ReloadFromStore
   app      AntennaToPivotTransform.Apply
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -2967,8 +2997,6 @@ vehicle.antennaHeight
   app      RealisticSimulation.Tractor
   app      RemoteServerWiring.Wire
   app      SimulatedImplementGps.Step
-  app      TerrainSurfaceService.Follow
-  app      TerrainSurfaceService.OnCycle
   app      TractorRollTurnZeroService.Current
   page     SceneProjector.BuildConfig -> AntennaHeight
   page     SceneProjector.ConfigFingerprint
@@ -2983,6 +3011,7 @@ vehicle.antennaOffset
   app      AntennaToPivotTransform.Apply
   app      GpsSimulationService.Tick
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -3004,6 +3033,7 @@ vehicle.antennaPivot
   app      GpsPipelineService.SendPgns
   app      GpsSimulationService.Tick
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -3023,6 +3053,7 @@ vehicle.antennaSide
   app      AntennaToPivotTransform.Apply
   app      GpsSimulationService.Tick
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -3075,6 +3106,7 @@ vehicle.frontHitchLength
   writes   VehicleConfig.FrontHitchLength
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.MachineStamp
@@ -3099,6 +3131,7 @@ vehicle.hitchLength
   app      GoAroundPasses.Margin
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      ProfileChain.WhyNot
@@ -3159,6 +3192,7 @@ vehicle.threePointHitchLength
   writes   VehicleConfig.ThreePointHitchLength
   app      JobRig.From
   app      MainViewModel.SteeringGeometry
+  app      PassiveImplementSteerService.BuildChainConfig
   app      ProfileChain.From
   app      ProfileChain.Stamp
   app      RealisticSimulation.MachineStamp
@@ -3202,6 +3236,7 @@ vehicle.trackWidth
   app      YouTurnCreationService.OnPassFenceClear
   app      YouTurnCreationService.PrepareHeadlandWay
   app      YouTurnCreationService.RigOverCrop
+  app      YouTurnCreationService.TryBuildFenceSafeSTurnForHardOuter
   app      YouTurnStateMachine.EndKey
   page     SceneProjector.BuildConfig -> TrackWidth
   page     SceneProjector.BuildTick
@@ -3219,6 +3254,7 @@ vehicle.type
   app      GpsPipelineService.PlannerObstacleWithoutTurn  (via ToolConfig.MayPassOverLowObstacles)
   app      GpsPipelineService.RunCycle  (via ToolConfig.MayPassOverLowObstacles)
   app      GpsPipelineService.UpdateHeadlandWay  (via ToolConfig.MayPassOverLowObstacles)
+  app      ImplementLinkageTypeResolver.FromToolConfig
   app      ImplementWorkSide.Shift
   app      JobRig.From
   app      LowObstacleService (initializer)  (via ToolConfig.MayPassOverLowObstacles)
@@ -3272,6 +3308,7 @@ vehicle.wheelbase
   app      MainViewModel.LoadDefaultVehicleProfile
   app      MainViewModel.SteeringGeometry
   app      MainViewModel.UpdateAutoTrackSelection
+  app      PassiveImplementSteerService.BuildChainConfig
   app      PgnBuilder.BuildVehicleGeometryPgn
   app      ProfileChain.From
   app      ProfileChain.Stamp
@@ -3285,6 +3322,7 @@ vehicle.wheelbase
   app      YouTurnCreationService.OnPassFenceClear
   app      YouTurnCreationService.PrepareHeadlandWay
   app      YouTurnCreationService.RigOverCrop
+  app      YouTurnCreationService.TryBuildFenceSafeSTurnForHardOuter
   app      YouTurnStateMachine (initializer)  (via VehicleConfig.MinTurningRadius)
   app      YouTurnStateMachine.EndKey
   app      YouTurnStateMachine.RadiusTighterThanSteered

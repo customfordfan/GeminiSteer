@@ -485,7 +485,7 @@ public class Phase8aSupervisorAndReceiverTests
         }
         Assert.That(healthyRes.IsAutoSteerEngaged, Is.True);
         Assert.That(healthyRes.Guidance!.HasGuidance, Is.True);
-        Assert.That(harness.ToolPosition.IsToolPositionReady, Is.True);
+        Assert.That(healthyRes.IsToolPositionReady, Is.True);
 
         // 3a) Implement GPS fix dropout > 0.30 s -> LostImplementFixReason, zero fallback
         epoch += 400L;

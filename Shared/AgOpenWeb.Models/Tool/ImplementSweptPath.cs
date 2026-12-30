@@ -143,14 +143,17 @@ namespace AgOpenWeb.Models.Tool
                         if (!seeded)
                         {
                             lastTank = Behind(hitch, heading, geom.TankTrailingHitchLength);
-                            lastToolPivot = Behind(lastTank, heading, geom.TrailingHitchLength);
+                            lastToolPivot = Behind(lastTank, heading, geom.TankRearHitchLength + geom.TrailingHitchLength);
                             seeded = true;
                         }
                         double tankHeading = RigGeometry.HoldTrailedAngle(DirectionFrom(lastTank, hitch, heading), heading, geom.MaxAngle);
                         Vec3 tank = Behind(hitch, tankHeading, geom.TankTrailingHitchLength);
-                        toolHeading = DirectionFrom(lastToolPivot, tank, tankHeading);
-                        attachment = Behind(tank, toolHeading, geom.TrailingHitchLength);
-                        toolCenter = Behind(tank, toolHeading, geom.TrailingHitchLength + geom.TrailingToolToPivotLength);
+                        Vec3 secondHitch = geom.TankRearHitchLength > 0.0
+                            ? Behind(tank, tankHeading, geom.TankRearHitchLength)
+                            : tank;
+                        toolHeading = DirectionFrom(lastToolPivot, secondHitch, tankHeading);
+                        attachment = Behind(secondHitch, toolHeading, geom.TrailingHitchLength);
+                        toolCenter = Behind(secondHitch, toolHeading, geom.TrailingHitchLength + geom.TrailingToolToPivotLength);
                         lastTank = tank;
                         lastToolPivot = attachment;
                         break;

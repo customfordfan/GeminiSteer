@@ -1315,7 +1315,7 @@ public class Phase8LineIntegrationTests
                     IsDriveThrough = false,
                     Points = new List<BoundaryPoint>
                     {
-                        new(-10, 15, 0), new(10, 15, 0), new(10, 35, 0), new(-10, 35, 0)
+                        new(-10, 30, 0), new(10, 30, 0), new(10, 50, 0), new(-10, 50, 0)
                     }
                 }
             }
@@ -1326,10 +1326,10 @@ public class Phase8LineIntegrationTests
         SeedHealthyEngagedTrailingRig(rig, out var chain, out var sim);
         Assert.That(rig.LastResult.IsOutOfBounds, Is.False);
 
-        // Drive smoothly from N ≈ 4 m into the inner obstacle polygon (N = 15..35 m)
+        // Drive smoothly from N ≈ 4 m into the inner obstacle polygon (N = 30..50 m)
         double cmdSteer = 0.0;
         bool enteredObstacle = false;
-        for (int step = 0; step < 60; step++)
+        for (int step = 0; step < 100; step++)
         {
             chain.Step(0.10, cmdSteer, 4.0, GroundSlope.Flat, GroundSlope.Flat);
             var (tFix, iFix) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);

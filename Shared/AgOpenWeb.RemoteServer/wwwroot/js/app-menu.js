@@ -63,7 +63,7 @@ function renderStartWithTablet() {
   hint.classList.toggle('warn', on && !allowed);
   hint.textContent = !on ? tr('AgOpenWeb opens by itself when this tablet is switched on. AutoSteer is always off at the start.')
     : allowed ? tr('AgOpenWeb opens when this tablet is switched on. With a PIN or a pattern on the tablet, it opens once the tablet is unlocked.')
-    : tr('Not working yet: in Android, allow AgOpenWeb (fork) to display over other apps. Greyed out there? Android Settings › Apps › AgOpenWeb (fork) › ⋮ › Allow restricted settings, then try again.');
+    : tr('Not working yet: in Android, allow AgOpenWeb - GeminiSteer to display over other apps. Greyed out there? Android Settings › Apps › AgOpenWeb - GeminiSteer › ⋮ › Allow restricted settings, then try again.');
 }
 if (agStart) {
   document.getElementById('as-start-btn').addEventListener('pointerdown', e => {

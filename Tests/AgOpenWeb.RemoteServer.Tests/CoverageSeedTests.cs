@@ -143,7 +143,7 @@ public class CoverageSeedTests
         File.WriteAllText(path, script);
         try
         {
-            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             start.ArgumentList.Add(path);
             Process p;
             try { p = Process.Start(start)!; }

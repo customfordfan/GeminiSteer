@@ -2934,8 +2934,16 @@ public sealed class GpsPipelineService : IGpsPipelineService
         ContourSteer? contourSteer = null;
         Models.Track.Track? contourDisplay = null;
         if (hasActiveField || contourOn)
+        {
+            Vec3? passiveContourWp = (_passiveImplementSteerService != null &&
+                (config.Connections.ImplementSteerEnabled || config.Tool.IsPassiveSteerEnabled) &&
+                _passiveImplementSteerService.CurrentEstimatorSnapshot is { IsValid: true } contourSnap)
+                ? new Vec3(contourSnap.WorkingPointE, contourSnap.WorkingPointN, contourSnap.WorkingPointHeadingRad)
+                : null;
             contourSteer = _contourStep.ProcessContour(contourOn, hasActiveField, driftedEasting, driftedNorthing,
-                headingRad, antennaE, antennaN, pos.Speed * 3.6, autoSteerEngaged, _poseStep.IsReverse, _poseStep.Roll, out contourDisplay);
+                headingRad, antennaE, antennaN, pos.Speed * 3.6, autoSteerEngaged, _poseStep.IsReverse, _poseStep.Roll,
+                out contourDisplay, passiveContourWp);
+        }
 
         // ── Step 11: the guidance (GuidanceStep): the line shown, the steering, free drive ──
         bool engagedBeforeGuidance = autoSteerEngaged;

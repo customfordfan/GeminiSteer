@@ -1401,7 +1401,9 @@ public sealed class ImplementLineMpcController
         var mapOpts = _options.MapPreviewOptions;
         bool useTrGp = _activeTractorGp is { IsGateEligibleFast: true };
         bool useImGp = _activeImplementGp is { IsGateEligibleFast: true };
-        double midAlpha = 0.5 * tightCurveBlend;
+        double midAlpha = (isTurnPath || (_config.LinkageType == ImplementLinkageType.TowBetweenTractor && _prevPreviewMaxAbsKappa > 0.008))
+            ? 0.5
+            : 0.5 * tightCurveBlend;
 
         for (int k = 0; k < _nSteps; k++)
         {
@@ -1637,6 +1639,10 @@ public sealed class ImplementLineMpcController
 
                         double bTank = Math.Max(0.1, _config.TankHitchLength);
                         double dotPsiTank = (vHitch / bTank) * Math.Sin(thetaHitch - psiTank - betaTank);
+                        if (midAlpha > 0.0)
+                        {
+                            dotPsiTank = (vHitch / bTank) * Math.Sin(thetaHitch - (psiTank + midAlpha * dotPsiTank * subDt) - betaTank);
+                        }
                         psiTank = ImplementJointGeometry.NormalizeAngle(psiTank + dotPsiTank * subDt);
 
                         (double sinTank, double cosTank) = Math.SinCos(psiTank);
@@ -1674,6 +1680,10 @@ public sealed class ImplementLineMpcController
 
                         double bImpl = Math.Max(0.1, _config.ImplementHitchLength);
                         double dotPsiImpl = (vHitch2 / bImpl) * Math.Sin(thetaHitch2 - psiImpl - betaI);
+                        if (midAlpha > 0.0)
+                        {
+                            dotPsiImpl = (vHitch2 / bImpl) * Math.Sin(thetaHitch2 - (psiImpl + midAlpha * dotPsiImpl * subDt) - betaI);
+                        }
                         implYawRate = dotPsiImpl;
                         psiImpl = ImplementJointGeometry.NormalizeAngle(psiImpl + dotPsiImpl * subDt);
 
@@ -1919,7 +1929,7 @@ public sealed class ImplementLineMpcController
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
-            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
+            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
             double rImm = _zKnotsRad[0] - _prevCommandRad;
             _gradient[0] += wImm * rImm;
             _hessian[0] += wImm;
@@ -2013,7 +2023,7 @@ public sealed class ImplementLineMpcController
         if ((_hasWarmStart || _hasPrevCommand) && _options.ImmediateCommandSmoothnessWeight > 0.0)
         {
             double immDtFloor = (isTurnPath || _config.LinkageType == ImplementLinkageType.TowBetweenTractor) ? 0.015 : 0.05;
-            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * tbtRateScale;
+            double wImm = _options.ImmediateCommandSmoothnessWeight * steerRateScale / Math.Max(immDtFloor, dtCycle) * (isTurnPath ? 0.5 : 1.0) * tbtRateScale;
             double dImm = uScheduleRad[0] - _prevCommandRad;
             cost += 0.5 * wImm * dImm * dImm;
         }

@@ -191,6 +191,8 @@ public class AppIconTests
             using var image = SKBitmap.Decode(ico.AsSpan(offset, length).ToArray());
             Assert.That(image, Is.Not.Null, $"agopenweb.ico's {size} px picture decodes");
             Assert.That((image!.Width, image.Height), Is.EqualTo((size, size)), $"agopenweb.ico's {size} px picture");
+            Assert.That(image.GetPixel(0, 0).Alpha, Is.EqualTo(0), $"agopenweb.ico, {size} px: the logo cut out of the white");
+            Assert.That(image.GetPixel(size / 2, size / 2).Alpha, Is.EqualTo(255), $"agopenweb.ico, {size} px: the logo itself");
             AssertIsTheLogo(image, $"agopenweb.ico, {size} px");
             sizes.Add(size);
         }

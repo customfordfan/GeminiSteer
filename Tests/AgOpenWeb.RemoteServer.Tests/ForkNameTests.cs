@@ -18,7 +18,7 @@ namespace AgOpenWeb.RemoteServer.Tests;
 /// </summary>
 public class ForkNameTests
 {
-    private const string Name = "AgOpenWeb (fork)";
+    private const string Name = "AgOpenWeb - GeminiSteer";
     private const string ForkUrl = "https://github.com/renatorgr/AgOpenWeb/tree/implements-extras";
 
     [Test]

@@ -190,6 +190,12 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
     private int _cachedContourLineVersion = int.MinValue;
     private int _cachedContourStripNum = -1;
     private int _cachedContourPointCount;
+    private double _cachedContourFirstE;
+    private double _cachedContourFirstN;
+    private double _cachedContourMidE;
+    private double _cachedContourMidN;
+    private double _cachedContourLastE;
+    private double _cachedContourLastN;
     private int _lastSolvedContourStripNum = -1;
     private bool _wasContourModeLastSolve;
 
@@ -1332,10 +1338,22 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             return null;
         }
 
-        if (_cachedContourPreview != null &&
-            _cachedContourLineVersion == contourLineVersion &&
-            _cachedContourStripNum == contourStripNum &&
-            _cachedContourPointCount == contourLine.Count)
+        Vec3 first = contourLine[0];
+        Vec3 mid = contourLine[contourLine.Count / 2];
+        Vec3 last = contourLine[contourLine.Count - 1];
+
+        bool cacheHit = _cachedContourPreview != null &&
+                        _cachedContourPointCount == contourLine.Count &&
+                        (contourLineVersion >= 0
+                            ? _cachedContourLineVersion == contourLineVersion &&
+                              _cachedContourStripNum == contourStripNum
+                            : _cachedContourFirstE == first.Easting &&
+                              _cachedContourFirstN == first.Northing &&
+                              _cachedContourMidE == mid.Easting &&
+                              _cachedContourMidN == mid.Northing &&
+                              _cachedContourLastE == last.Easting &&
+                              _cachedContourLastN == last.Northing);
+        if (cacheHit)
         {
             return _cachedContourPreview;
         }
@@ -1347,6 +1365,12 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             _cachedContourLineVersion = contourLineVersion;
             _cachedContourStripNum = contourStripNum;
             _cachedContourPointCount = contourLine.Count;
+            _cachedContourFirstE = first.Easting;
+            _cachedContourFirstN = first.Northing;
+            _cachedContourMidE = mid.Easting;
+            _cachedContourMidN = mid.Northing;
+            _cachedContourLastE = last.Easting;
+            _cachedContourLastN = last.Northing;
             rebuilt = true;
             return preview;
         }

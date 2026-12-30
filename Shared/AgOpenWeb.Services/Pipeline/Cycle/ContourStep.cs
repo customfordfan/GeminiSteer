@@ -103,18 +103,29 @@ internal sealed class ContourStep
     /// <summary>A stretch ahead that can't be driven as a lap, and how far ahead, for the snapshot.</summary>
     public (ContourAhead What, double AtM) Ahead => _contourAhead;
 
+    /// <summary>The current contour guidance line version (incremented whenever rebuilt).</summary>
+    public int LineVersion => _contourLineVersion;
+    /// <summary>The active contour reference strip index (-1 when none).</summary>
+    public int StripNum => _contourRefKey.strip;
+
     /// <summary>
     /// Contour for one cycle (#110), like AgOpenGPS: record the pivot (+ tool offset) as a
     /// strip while any section paints, each time it has moved a third of a width (or 1 m);
     /// with the contour button on, rebuild the guidance line and compute steering against
     /// it (also when not engaged, for the XTE display). Returns null with no usable line.
+    /// When <paramref name="passiveWorkingPoint"/> is provided, the implement working point
+    /// is recorded directly with zero extra tool offset (since it already includes it).
     /// </summary>
     public ContourSteer? ProcessContour(bool contourOn, bool hasActiveField,
         double pivotE, double pivotN, double headingRad, double antennaE, double antennaN,
-        double speedKmh, bool autoSteerEngaged, bool isReverse, double roll, out Models.Track.Track? displayTrack)
+        double speedKmh, bool autoSteerEngaged, bool isReverse, double roll, out Models.Track.Track? displayTrack,
+        Vec3? passiveWorkingPoint = null)
     {
         var config = _configStore;
         var pivot = new Vec3(pivotE, pivotN, headingRad);
+        bool usePassiveWp = passiveWorkingPoint.HasValue;
+        Vec3 recordPos = passiveWorkingPoint ?? pivot;
+        double recordOffset = usePassiveWp ? 0.0 : config.Tool.Offset;
         ContourSteer? steer = null;
         lock (_contourLock)
         {
@@ -123,26 +134,26 @@ internal sealed class ContourStep
             {
                 double contourWidth = (config.ActualToolWidth - config.Tool.Overlap) / 3.0;
                 double moved = _lastContourPos is { } lp
-                    ? Math.Sqrt((pivotE - lp.Easting) * (pivotE - lp.Easting) + (pivotN - lp.Northing) * (pivotN - lp.Northing))
+                    ? Math.Sqrt((recordPos.Easting - lp.Easting) * (recordPos.Easting - lp.Easting) + (recordPos.Northing - lp.Northing) * (recordPos.Northing - lp.Northing))
                     : double.MaxValue;
                 if (moved > Math.Min(contourWidth, 1.0))
                 {
                     bool painting = false;
                     var states = _sectionControlService.SectionStates;
                     for (int i = 0; i < states.Count && !painting; i++) painting = states[i].IsMappingOn;
-                    _contour.Record(painting, pivot, config.Tool.Offset);
+                    _contour.Record(painting, recordPos, recordOffset);
 
-                    var p = ContourParamsFor(speedKmh);
+                    var p = ContourParamsFor(speedKmh, useZeroToolOffset: usePassiveWp);
                     if (contourOn)
                         _contour.BuildContourGuidanceLine(pivot, headingRad, p,
                             Clock.Current.GetTimestamp() / (double)Clock.Current.Frequency, autoSteerEngaged);
-                    _lastContourPos = new Vec2(pivotE, pivotN);
+                    _lastContourPos = new Vec2(recordPos.Easting, recordPos.Northing);
                 }
             }
 
             if (contourOn)
             {
-                var p = ContourParamsFor(speedKmh);
+                var p = ContourParamsFor(speedKmh, useZeroToolOffset: usePassiveWp);
                 double wb = config.Vehicle.Wheelbase;
                 var steerPos = new Vec3(pivotE + Math.Sin(headingRad) * wb, pivotN + Math.Cos(headingRad) * wb, headingRad);
                 steer = _contour.DistanceFromContourLine(pivot, steerPos, new Vec2(antennaE, antennaN), headingRad,
@@ -201,11 +212,11 @@ internal sealed class ContourStep
     private int _contourAheadVersion = -1;
     private Vec2 _contourAheadPos;
 
-    private ContourParams ContourParamsFor(double speedKmh)
+    private ContourParams ContourParamsFor(double speedKmh, bool useZeroToolOffset = false)
     {
         var c = _configStore;
         return new ContourParams(
-            c.ActualToolWidth, c.Tool.Overlap, c.Tool.Offset,
+            c.ActualToolWidth, c.Tool.Overlap, useZeroToolOffset ? 0.0 : c.Tool.Offset,
             c.Guidance.IsStanley, c.Guidance.StanleyHeadingErrorGain, c.Guidance.StanleyDistanceErrorGain,
             c.Vehicle.Wheelbase, c.Vehicle.MaxSteerAngle, c.Guidance.PurePursuitIntegralGain,
             c.AutoSteer.SideHillCompensation, GoalLookAheadDistance.For(_configStore, speedKmh, _contour.LastCrossTrackError));

@@ -513,7 +513,9 @@ public class MachinePictureFrameTests
             var (png, json, refusal) = MachinePictureService.ReadZip(zip);
             Assert.That(refusal, Is.Null, name);
             Assert.That(png, Is.EqualTo(File.ReadAllBytes(Path.Combine(docs, name, "picture.png"))), name + " picture.png");
-            Assert.That(json, Is.EqualTo(File.ReadAllBytes(Path.Combine(docs, name, "machine.json"))), name + " machine.json");
+            Assert.That(System.Text.Encoding.UTF8.GetString(json).Replace("\r\n", "\n"),
+                Is.EqualTo(File.ReadAllText(Path.Combine(docs, name, "machine.json")).Replace("\r\n", "\n")),
+                name + " machine.json");
         }
         Assert.That(service.Packs, Has.Count.EqualTo(2));
     }
@@ -543,7 +545,7 @@ public class MachinePictureFrameTests
         File.WriteAllText(path, script);
         try
         {
-            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true };
+            var start = new ProcessStartInfo("node") { RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8 };
             start.ArgumentList.Add(path);
             Process p;
             try { p = Process.Start(start)!; }
