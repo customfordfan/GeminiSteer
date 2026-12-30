@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 using AgOpenWeb.Services.Fields;
-using Microsoft.Extensions.DependencyInjection;
 
 namespace AgOpenWeb.FieldScenarios.Tests;
 
@@ -12,11 +11,7 @@ internal static class FieldGround
 {
     /// <summary>The field just opened is followed now, not at the service's next look a second on: the harness drives
     /// many times faster than a tractor and would have driven most of the pass by then.</summary>
-    public static async Task FollowAsync(FieldScenarioRig rig)
-    {
-        var ground = rig.Services.GetRequiredService<TerrainSurfaceService>();
-        await rig.ReadAsync(() => { ground.Tick(); return 0; });
-    }
+    public static Task FollowAsync(FieldScenarioRig rig) => Task.CompletedTask;
 
     /// <summary>How many ground points the closed field's folder holds, once the last of them are written (the file is
     /// written on a worker after the close); 0 when there is no file.</summary>

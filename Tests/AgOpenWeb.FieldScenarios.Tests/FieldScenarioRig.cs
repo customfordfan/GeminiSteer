@@ -160,11 +160,6 @@ public sealed class FieldScenarioRig : IAsyncDisposable
         await hostLoop.InvokeAsync(() =>
             RemoteServerWiring.Wire(server, vm, sp, configService, new NoImagery()));
 
-        // The ground under the tractor, as WebBackend.StartServices starts it
-        var ground = sp.GetRequiredService<AgOpenWeb.Services.Fields.TerrainSurfaceService>();
-        sp.GetRequiredService<IGpsPipelineService>().CycleCompleted += ground.OnCycle;
-        await hostLoop.InvokeAsync(ground.Start);
-
         var rig = new FieldScenarioRig(dataRoot, sp, vm, server, dispatcher, hostLoop);
         while (events.TryDequeue(out var e)) rig._events.Enqueue(e);
         dispatcher.OnException = ex => rig._events.Enqueue(new RigEvent(RigEventKind.Exception, ex.ToString()));
@@ -305,7 +300,6 @@ public sealed class FieldScenarioRig : IAsyncDisposable
         services.AddSingleton<AgOpenWeb.Services.Pipeline.ControlTick>();
         services.AddSingleton<AgOpenWeb.ViewModels.RenderPose>();
         services.AddSingleton(sp => AgOpenWeb.RemoteWiring.BackendServices.FieldProgress(sp)); // the ground left to paint, the job's pace (fork only)
-        services.AddSingleton(sp => AgOpenWeb.RemoteWiring.BackendServices.Terrain(sp)); // the ground under the tractor (fork only)
         services.AddSingleton<AgOpenWeb.Services.Implement.ImplementGpsService>(); // the implement's GPS (fork only): its port opens only with its setting on
         services.AddSingleton<IGpsPipelineService, GpsPipelineService>();
         services.AddSingleton<IMapService, NullMapService>();
@@ -532,7 +526,6 @@ public sealed class FieldScenarioRig : IAsyncDisposable
             await ReadAsync(() => { Vm.SaveOpenFieldForExit(TimeSpan.FromSeconds(5)); return 0; });
         }
         catch { /* the run is over; a save fault was already logged */ }
-        try { await _hostLoop.InvokeAsync(Services.GetRequiredService<AgOpenWeb.Services.Fields.TerrainSurfaceService>().Stop); } catch { }
         try { await Server.StopAsync(); } catch { }
         if (Services is IDisposable d) { try { d.Dispose(); } catch { } }
         _hostLoop.Dispose();

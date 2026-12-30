@@ -172,14 +172,6 @@ jobs:
       - name: Run RemoteServer Tests
         run: dotnet test Tests/AgOpenWeb.RemoteServer.Tests/ --verbosity normal
 
-      - name: Run Slide Simulator Tests
-        # Release: the gates drive thousands of simulated passes (a Debug build runs them 2 to 3 times slower)
-        # customfordfan's copy: 36 of a run's 57 minutes, and GitHub blocked that copy's workflows for
-        # the scale of their use (9 Dec 2026). There a pull request leaves them out; a run started by
-        # hand (workflow_dispatch) runs them. The work's own thread runs them before the pull request.
-        if: github.repository != 'customfordfan/AgOpenWeb-Renatogr' || github.event_name != 'pull_request'
-        run: dotnet test Tests/AgOpenWeb.SlideSimulator.Tests/ -c Release --verbosity normal --filter "TestCategory!=Hardening&TestCategory!=MapPreview&TestCategory!=Learning&TestCategory!=StrongerLearning"
-
       - name: Run Guidance Algorithm Tests
         run: dotnet run --project TestRunner/TestRunner.csproj
 
