@@ -52,9 +52,8 @@ body.fs-on #sb-role { margin-left: 75px; }
 #sb-hz.bad { color: #ef4444; font-weight: 700; }
 .sb-rot { color: #3498DB; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   flex: 1 1 auto; min-width: 0; line-height: 40px; cursor: pointer; }
-.sb-spacer { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
-#sb-fork { color: var(--text-muted); font-size: 13px; font-weight: 700; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; letter-spacing: 0.02em; }
+.sb-spacer { flex: 1; min-width: 0; }
+#sb-fork { flex: 0 0 auto; color: var(--text-muted); font-size: 13px; font-weight: 700; white-space: nowrap; letter-spacing: 0.02em; }
 .sb-mods-wrap { position: relative; }
 #sb-modpop { display: none; position: absolute; top: 36px; left: 0; min-width: 230px;
   background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px;
