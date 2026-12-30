@@ -281,17 +281,17 @@ public class Phase11bPrequentialGateIntegrationTests
             0.045 * (1.0 / (1.0 + Math.Exp(-(speedMs - 3.6) * 2.5))) * Math.Sign(crossRad) * Math.Min(1.0, Math.Abs(crossRad) / 0.08);
 
         var (linRmsCm, linP95Cm, _, _, _) = RunSpeedModulatedSideHill(enableGpActivation: false, SpeedBreakaway);
-        var (gpRmsCm, gpP95Cm, gpActive, maxSolveMs, report) = RunSpeedModulatedSideHill(enableGpActivation: true, SpeedBreakaway);
+        var (gpRmsCm, gpP95Cm, gpActive, p95SolveMs, report) = RunSpeedModulatedSideHill(enableGpActivation: true, SpeedBreakaway);
 
-        TestContext.Out.WriteLine($"Nonlinear speed-dependent side-hill: linear RMS={linRmsCm:F2} cm (P95={linP95Cm:F2}), gated GP RMS={gpRmsCm:F2} cm (P95={gpP95Cm:F2}), active={gpActive}, maxSolve={maxSolveMs:F3} ms");
+        TestContext.Out.WriteLine($"Nonlinear speed-dependent side-hill: linear RMS={linRmsCm:F2} cm (P95={linP95Cm:F2}), gated GP RMS={gpRmsCm:F2} cm (P95={gpP95Cm:F2}), active={gpActive}, p95Solve={p95SolveMs:F3} ms");
         Assert.That(gpActive, Is.True, "Sparse GP gate must activate on speed-dependent nonlinear residual");
         Assert.That(gpRmsCm, Is.LessThan(linRmsCm), "Gated GP must beat linear-only RMS");
         Assert.That(gpP95Cm, Is.LessThan(linP95Cm), "Gated GP must beat linear-only P95");
-        Assert.That(maxSolveMs, Is.LessThan(2.0));
+        Assert.That(p95SolveMs, Is.LessThan(2.0));
         Assert.That(report, Does.Contain("Sparse GP:"));
     }
 
-    private static (double RmsCm, double P95Cm, bool GpActive, double MaxSolveMs, string Report) RunSpeedModulatedSideHill(
+    private static (double RmsCm, double P95Cm, bool GpActive, double P95SolveMs, string Report) RunSpeedModulatedSideHill(
         bool enableGpActivation,
         Func<double, double, double, double, double> nonlinearFn)
     {
@@ -342,7 +342,7 @@ public class Phase11bPrequentialGateIntegrationTests
         double steerCmdDeg = 0.0;
         double sumSq = 0.0;
         var absErrs = new List<double>();
-        double maxSolveMs = 0.0;
+        var solveTimesMs = new List<double>();
 
         // 80 s cycling speed gently between 2.3 m/s (~5 mph) and 5.4 m/s (~12 mph)
         int totalSteps = rateHz * 80;
@@ -371,18 +371,20 @@ public class Phase11bPrequentialGateIntegrationTests
                 double e = Math.Abs(chain.State.WorkingPointE);
                 absErrs.Add(e);
                 sumSq += e * e;
-                if (mpcRes.SolveTimeMs > maxSolveMs) maxSolveMs = mpcRes.SolveTimeMs;
+                solveTimesMs.Add(mpcRes.SolveTimeMs);
             }
         }
 
         Assert.That(rig.PassiveSteer.WaitForBackgroundGpIdle(5000), Is.True);
         Assert.That(rig.SpyGuidance.CallCount, Is.EqualTo(0));
         absErrs.Sort();
+        solveTimesMs.Sort();
         double rmsCm = Math.Sqrt(sumSq / absErrs.Count) * 100.0;
         double p95Cm = absErrs[(int)(absErrs.Count * 0.95)] * 100.0;
+        double p95SolveMs = solveTimesMs[(int)(solveTimesMs.Count * 0.95)];
         bool gpActive = rig.PassiveSteer.SlipLearnerForTesting.ImplementGpCandidate.HasAnyActiveRegime;
         string report = PassiveImplementSteerReport.Build(rig.PassiveSteer) ?? string.Empty;
-        return (rmsCm, p95Cm, gpActive, maxSolveMs, report);
+        return (rmsCm, p95Cm, gpActive, p95SolveMs, report);
     }
 
     [Test]

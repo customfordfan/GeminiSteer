@@ -55,6 +55,7 @@ public class ProfilePersistenceGuardTests
         ["Connections.ImplementGpsRollZero"] = "AppSettings",
         ["Connections.ImplementGpsWorkSwitch"] = "AppSettings",
         ["Connections.ImplementSteerEnabled"] = "AppSettings",
+        ["Connections.ImplementReceiverSource"] = "AppSettings",
         ["Connections.ImplementReceiverPort"] = "AppSettings",
         ["Connections.SendCorrectedPosition"] = "AppSettings",
         ["Connections.NtripEnabled"] = "AppSettings",
@@ -98,7 +99,7 @@ public class ProfilePersistenceGuardTests
             var def = new ConfigurationStore();
             var settings = Settings(src).ToList();
             foreach (var (_, owner, prop) in settings)
-                prop.SetValue(owner, Changed(prop.GetValue(owner), prop.PropertyType));
+                prop.SetValue(owner, Changed(prop.GetValue(owner), prop.PropertyType, prop, owner));
 
             VehicleProfileJsonService.Save(vehicles, "Guard", src);
             ToolProfileJsonService.Save(tools, "Guard", src);
@@ -150,11 +151,21 @@ public class ProfilePersistenceGuardTests
         }
     }
 
-    private static object Changed(object? value, Type type)
+    private static object Changed(object? value, Type type, PropertyInfo prop, object owner)
     {
         if (type == typeof(bool)) return !(bool)value!;
-        if (type == typeof(int)) return (int)value! + 1;
-        if (type == typeof(double)) return (double)value! + 0.25;
+        if (type == typeof(int))
+        {
+            int cur = (int)value!;
+            var rule = SettingRules.For(owner.GetType(), prop.Name);
+            return rule != null && cur + 1 > rule.Max ? cur - 1 : cur + 1;
+        }
+        if (type == typeof(double))
+        {
+            double cur = (double)value!;
+            var rule = SettingRules.For(owner.GetType(), prop.Name);
+            return rule != null && cur + 0.25 > rule.Max ? cur - 0.25 : cur + 0.25;
+        }
         if (type == typeof(string)) return (string?)value + "x";
         var values = Enum.GetValues(type);
         return values.GetValue((Array.IndexOf(values, value) + 1) % values.Length)!;
