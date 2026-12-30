@@ -61,16 +61,18 @@ public sealed record RutField(double Spacing = 1.52, double Offset = 0.3, double
 /// planner is graded on a machine that is not its own model.
 ///
 /// <para><b>The tractor</b> has its mass and its yaw inertia (the mounted implement's added): its lateral velocity and
-/// yaw rate are states, driven by the axles' side forces, gravity across the slope, the soil's hidden pull, the
-/// implement's openers and the drawbar. Each axle's side force is the magic formula on its slip angle, per wheel, with
+/// yaw rate are states, driven by the axles' side forces, gravity across the slope, the soil's hidden pull, and a
+/// mounted implement's openers. Each axle's side force is the magic formula on its slip angle, per wheel, with
 /// the wheel's own load: the load moves across the axle with the slope and the turn, and along the tractor with the
-/// drawbar's pull, and a tyre's stiffness grows less than its load, so a loaded axle grips less per newton. The slip
+/// grade, and a tyre's stiffness grows less than its load, so a loaded axle grips less per newton. The slip
 /// angles build up over the tyres' relaxation length. The steering has dead time, lag, a rate limit and backlash.</para>
 ///
-/// <para><b>A trailed body</b> has its mass and yaw inertia about its pin, which rides the hitch with free play across
-/// (a spring past it): its yaw rate and the pin's place in the play are states, the hitch's acceleration acts on it, and
-/// its wheels and openers saturate as the tractor's do. Its wheels drop into old ruts when there are any. The pull is
-/// passed forward as in <see cref="SlidingRig"/>.</para>
+/// <para><b>A trailed body</b> follows the tractor's hitch one-way without pushing or steering the tractor. It has its
+/// mass and yaw inertia about its pin, which rides the hitch with free play across (a spring past it, falling back to
+/// rigid-pin/kinematic motion at sharp hitch angles or low axial speed so the spring never blows up or freezes): its yaw
+/// rate and the pin's place in the play are states, the hitch's acceleration acts on it, and its wheels and openers
+/// saturate as the tractor's do. Its wheels drop into old ruts when there are any. <see cref="DrawbarPull"/> is still
+/// reported for telemetry, and a tow-between tool's pull is passed forward to its tank.</para>
 ///
 /// <para>Nothing here was fitted to the planner, nor the planner to it. Geometry (lengths, antennas) is the specs'; how
 /// the machine slides is not the planner's. One thread; nothing allocated per step.</para>
@@ -105,7 +107,6 @@ public sealed class DynamicRig : IRig
     private readonly double[] _psi, _omega, _q, _qDot, _alphaB;
     private readonly double[] _hitchVE, _hitchVN;       // last hitch velocity, for its acceleration
     private readonly double[] _nextSideE, _nextSideN;   // force the next body puts on each body's rear hitch
-    private double _pinForceE, _pinForceN;
     private bool _started;
 
     // the tractor and its mounted implement as one rigid body
@@ -158,7 +159,6 @@ public sealed class DynamicRig : IRig
         {
             _psi[i] = Heading; _omega[i] = 0; _q[i] = 0; _qDot[i] = 0; _alphaB[i] = 0; _nextSideE[i] = _nextSideN[i] = 0;
         }
-        _pinForceE = _pinForceN = 0;
         _started = false;
     }
 
@@ -399,13 +399,13 @@ public sealed class DynamicRig : IRig
             var soilR = SoilAt(E, N);
             var soilF = SoilAt(E + f.E * L, N + f.N * L);
 
-            // loads: static with the tongue weight, the drawbar's pull and the grade between the axles, across each axle with the slope
-            // and the turn
+            // loads: static with the tongue weight and the grade between the axles, across each axle with the slope
+            // and the turn (no dynamic drawbar pull or lateral pin reaction fed back into the tractor)
             double tongue = _specs.Length > 0 ? (1 - _specs[0].WheelShare) * _specs[0].Mass * G : 0;
             double xPin = -PinBehind;
             double w = _mass * G * cosRoll;
             // going downhill the tractor's weight leans on its front wheels and off its rear ones
-            double front = (w * _xCg + tongue * xPin) / L - DrawbarPull * World.DrawbarHeight / L
+            double front = (w * _xCg + tongue * xPin) / L
                 - _mass * G * Math.Sin(pitch * Math.PI / 180) * World.CgHeight / L;
             double total = w + tongue;
             front = Math.Clamp(front, 0.08 * total, 0.92 * total);
@@ -447,10 +447,9 @@ public sealed class DynamicRig : IRig
 
             double bias = soilR.BiasEast * r.E + soilR.BiasNorth * r.N;
             double fGrav = _mass * G * (sinRoll + bias);
-            double fPin = _pinForceE * r.E + _pinForceN * r.N;
 
-            double fy = fF * Math.Cos(delta) + fR + fM + fGrav + fPin;
-            double mz = fF * Math.Cos(delta) * (L - _xCg) - fR * _xCg + fM * (xM - _xCg) + fPin * (xPin - _xCg);
+            double fy = fF * Math.Cos(delta) + fR + fM + fGrav;
+            double mz = fF * Math.Cos(delta) * (L - _xCg) - fR * _xCg + fM * (xM - _xCg);
 
             // m (v̇_cg + u r) = Σ F, Iz ṙ = Σ M, with v_cg = v_rear + x_cg r
             double rDot = mz / _iz;
@@ -538,34 +537,54 @@ public sealed class DynamicRig : IRig
             double iCg = s.Mass * kg * kg;
             double iPin = iCg + s.Mass * c * c;
 
-            // the hitch's play: a spring past it, damped
-            double excess = Math.Abs(_q[i]) > World.HitchPlay ? _q[i] - Math.Sign(_q[i]) * World.HitchPlay : 0;
-            double mEff = s.Mass * iCg / iPin;
-            double damp = 2 * 0.7 * Math.Sqrt(World.HitchStiffness * mEff);
-            double fs = -World.HitchStiffness * excess - (excess != 0 ? damp * _qDot[i] : 0.02 * damp * _qDot[i]);
-            // a_pl (m − m²c²/I) = f_s·cab + ΣF + m c M / I; then ω̇, q̈
-            double aPl = (fs * cab + sumF + s.Mass * c * mExt / iPin) / (s.Mass - s.Mass * s.Mass * c * c / iPin);
-            double omegaDot = (mExt + c * s.Mass * aPl) / iPin;
-            double qDdot = (aPl - aHitchLat) / Math.Max(0.3, cab);
+            // the hitch's play: a spring past it, damped, only while axial speed and cab are healthy.
+            // At low axial speed (reversing, creeping, or angle near/past 90°) use kinematic yaw from pin velocity so
+            // the implement swings smoothly back out instead of stalling or freezing play. At sharp angles (cab < 0.3,
+            // > ~72.5°) fall back to rigid-pin dynamics so the play spring never amplifies like 1/cab or flips unstable.
+            double fs;
             if (u <= 0.3)
             {
-                _omega[i] = u > 0.01 ? v / b : 0;
+                double pinSpeedSq = vpe * vpe + vpn * vpn;
+                _omega[i] = pinSpeedSq > 1e-4 ? v / b : 0;
+                _q[i] = 0;
                 _qDot[i] = 0;
+                fs = 0;
+            }
+            else if (cab < 0.3)
+            {
+                _q[i] *= Math.Exp(-h / 0.05);
+                _qDot[i] = 0;
+                double omegaDot = (mExt + c * s.Mass * aHitchLat) / iPin;
+                _omega[i] += omegaDot * h;
+                fs = 0;
             }
             else
             {
+                double excess = Math.Abs(_q[i]) > World.HitchPlay ? _q[i] - Math.Sign(_q[i]) * World.HitchPlay : 0;
+                double mEff = s.Mass * iCg / iPin;
+                double damp = 2 * 0.7 * Math.Sqrt(World.HitchStiffness * mEff);
+                fs = -World.HitchStiffness * excess - (excess != 0 ? damp * _qDot[i] : 0.02 * damp * _qDot[i]);
+                // a_pl (m − m²c²/I) = f_s·cab + ΣF + m c M / I; then ω̇, q̈
+                double aPl = (fs * cab + sumF + s.Mass * c * mExt / iPin) / (s.Mass - s.Mass * s.Mass * c * c / iPin);
+                double omegaDot = (mExt + c * s.Mass * aPl) / iPin;
+                double qDdot = (aPl - aHitchLat) / cab;
                 _omega[i] += omegaDot * h;
                 _qDot[i] += qDdot * h;
                 _q[i] += _qDot[i] * h;
+                double maxQ = World.HitchPlay + 0.05;
+                if (Math.Abs(_q[i]) > maxQ)
+                {
+                    _q[i] = Math.Sign(_q[i]) * maxQ;
+                    _qDot[i] = 0;
+                }
             }
 
             double tension = (inWork ? s.Draft : 0) + s.RollingResistance * wheelLoad
                 + weight * Math.Sin(pitch * Math.PI / 180) - nextAlong;
-            // what the body puts on the hitch ahead: the spring's force across the play, the tension along the body
-            double onAheadE = -(tension * f.E) - fs * ra.E;
-            double onAheadN = -(tension * f.N) - fs * ra.N;
-            if (i == 0) { _pinForceE = onAheadE; _pinForceN = onAheadN; DrawbarPull = tension; }
-            else { _nextSideE[i - 1] = onAheadE; _nextSideN[i - 1] = onAheadN; }
+            // DrawbarPull stays reported for telemetry; trailed bodies never push or steer the tractor.
+            // Between trailed bodies (e.g., TBT tool on tank), keep passing the reaction forward.
+            if (i == 0) DrawbarPull = tension;
+            else { _nextSideE[i - 1] = -(tension * f.E) - fs * ra.E; _nextSideN[i - 1] = -(tension * f.N) - fs * ra.N; }
         }
 
         for (int i = 0; i < _specs.Length; i++)
