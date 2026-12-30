@@ -298,7 +298,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                 }
             },
             threadName: "PassiveSteerSparseGp");
-        _configuredMaxArticulationDeg = _configStore.Tool.MaxArticulationAngleDeg;
+        _configuredMaxArticulationDeg = ResolveEffectiveMaxArticulationDeg(_configStore.Tool);
         _mpcController = new ImplementLineMpcController(_chainConfig, BuildMpcOptions(_configStore));
 
         LoadActivePairingLocked();
@@ -795,7 +795,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
             if (needsFreshAcquisition)
             {
                 preview.SetTravelDirection(isHeadingSameWay, lockDirection: true);
-                _mpcController.BeginPassAcquisition(snap, preview, _configStore.Tool.MaxArticulationAngleDeg);
+                _mpcController.BeginPassAcquisition(snap, preview, ResolveEffectiveMaxArticulationDeg(_configStore.Tool));
                 _learner.ResetWindow();
                 _pendingFreshAcquisition = false;
                 _lastSolvedTrack = track;
@@ -1151,7 +1151,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
             if (needsFreshAcquisition)
             {
-                _mpcController.BeginPassAcquisition(snap, preview, _configStore.Tool.MaxArticulationAngleDeg);
+                _mpcController.BeginPassAcquisition(snap, preview, ResolveEffectiveMaxArticulationDeg(_configStore.Tool));
                 _learner.ResetWindow();
                 _pendingFreshAcquisition = false;
                 _lastSolvedTrack = null;
@@ -1452,7 +1452,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                     snap,
                     adapter.Preview,
                     _recordedProgressSegHint,
-                    _configStore.Tool.MaxArticulationAngleDeg);
+                    ResolveEffectiveMaxArticulationDeg(_configStore.Tool));
                 _learner.ResetWindow();
                 _pendingFreshAcquisition = false;
                 _lastSolvedRecordedGuide = recordedPath;
@@ -2401,7 +2401,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         // 6. Hitch articulation (jackknife) guard
         if (isJointed)
         {
-            double maxArtDeg = _configStore.Tool.MaxArticulationAngleDeg;
+            double maxArtDeg = ResolveEffectiveMaxArticulationDeg(_configStore.Tool);
             if (Math.Abs(snap.HitchJointAngleDeg) > maxArtDeg ||
                 (linkage == ImplementLinkageType.TowBetweenTractor &&
                  Math.Abs(snap.SecondHitchJointAngleDeg) > maxArtDeg))
@@ -2665,7 +2665,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
                              desiredOptions.HasDedicatedImplementRoll != _estimatorOptions.HasDedicatedImplementRoll ||
                              desiredOptions.ImplementHasDualHeading != _estimatorOptions.ImplementHasDualHeading ||
                              desiredOptions.ExpectImplementReceiver != _estimatorOptions.ExpectImplementReceiver ||
-                             Math.Abs(_configStore.Tool.MaxArticulationAngleDeg - _configuredMaxArticulationDeg) > 1e-6;
+                             Math.Abs(ResolveEffectiveMaxArticulationDeg(_configStore.Tool) - _configuredMaxArticulationDeg) > 1e-6;
 
         if (!configChanged && !profilePairChanged)
         {
@@ -2687,7 +2687,7 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
 
         _chainConfig = desiredConfig;
         _estimatorOptions = desiredOptions;
-        _configuredMaxArticulationDeg = _configStore.Tool.MaxArticulationAngleDeg;
+        _configuredMaxArticulationDeg = ResolveEffectiveMaxArticulationDeg(_configStore.Tool);
         _estimator = new ImplementStateEstimator(_chainConfig, _estimatorOptions);
         _hasFedTractorFix = false;
         _simImplActiveThisCycle = false;
@@ -2850,10 +2850,19 @@ public sealed class PassiveImplementSteerService : IPassiveImplementSteerService
         };
     }
 
+    private static double ResolveEffectiveMaxArticulationDeg(ToolConfig tool)
+    {
+        if (tool.TrailingMaxAngle > 0.0 && double.IsFinite(tool.TrailingMaxAngle))
+        {
+            return Math.Clamp(tool.TrailingMaxAngle, 15.0, 85.0);
+        }
+        return Math.Clamp(tool.MaxArticulationAngleDeg, 15.0, 85.0);
+    }
+
     private static ImplementMpcOptions BuildMpcOptions(ConfigurationStore store) =>
         new()
         {
-            MaxHitchArticulationDeg = store.Tool.MaxArticulationAngleDeg
+            MaxHitchArticulationDeg = ResolveEffectiveMaxArticulationDeg(store.Tool)
         };
 
     private PassiveImplementSteerTelemetry BuildTelemetryLocked()

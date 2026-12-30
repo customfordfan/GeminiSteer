@@ -56,14 +56,14 @@ public sealed record PassLeadInOptions
     /// <summary>Peak lead-in approach angle (deg) allowed for rigidly mounted implements.</summary>
     public double MaxApproachAngleMountedDeg { get; init; } = 26.0;
 
-    /// <summary>Peak lead-in approach angle (deg) allowed for single-joint trailing implements.</summary>
+    /// <summary>Peak lead-in approach angle (deg) allowed for single-joint trailing implements at high speed (12 mph); at slow speeds the implement's max articulation angle setting governs.</summary>
     public double MaxApproachAngleTrailingDeg { get; init; } = 28.0;
 
     /// <summary>Peak lead-in approach angle (deg) allowed for two-joint tow-between-tractor implements.</summary>
     public double MaxApproachAngleTbtDeg { get; init; } = 16.0;
 
-    /// <summary>Safety clamp on the initial blended approach angle magnitude (deg) when initializing slope m0.</summary>
-    public double MaxInitialSlopeAngleDeg { get; init; } = 68.0;
+    /// <summary>Safety clamp on the initial blended approach angle magnitude (deg) when initializing slope m0 and capping slow-speed trailing approach angles.</summary>
+    public double MaxInitialSlopeAngleDeg { get; init; } = 72.0;
 
     /// <summary>Minimum spatial decay length floor (m) for lead-in reference shaping.</summary>
     public double MinDecayLengthM { get; init; } = 2.5;
@@ -73,19 +73,27 @@ public sealed record PassLeadInOptions
 }
 
 /// <summary>
-/// Zero-allocation critically-damped spatial lead-in reference planner ("way onto a pass").
-/// Generates a C-infinity lateral offset curve <c>e_ref(x) = (e0 + (m0 + lambda * e0) * x) * exp(-lambda * x)</c>
-/// parameterized by arc-length station <c>x = max(0, s - s0)</c>, respecting linkage kinematics, ground speed,
-/// existing path curvature, and hitch articulation headroom so passive implements converge smoothly onto
-/// the target pass without jackknifing or tripping false runaway/articulation safety stops.
+/// Zero-allocation curvature-bounded, slope-saturated spatial lead-in reference planner ("way onto a pass").
+/// Integrates the C-infinity spatial ODE
+/// <c>m'(x) = c_lim * tanh((k_m * (m_des(e) - m) + dm_des(e, m)) / c_lim)</c>
+/// with <c>m_des(e) = -m_max * tanh(lambda * e / m_max)</c> and <c>c_lim = kappa_max * (1 + m^2)^(3/2)</c>
+/// into a pre-allocated arc-length lookup table (0..100 m) with a smooth exponential tail beyond 100 m,
+/// respecting linkage kinematics, ground speed, existing path curvature, and hitch articulation headroom
+/// so passive implements grab the pass quickly without jackknifing or tripping false safety stops.
 /// </summary>
 public sealed class PassLeadInPlanner
 {
     private const double DegToRad = Math.PI / 180.0;
     private const double RadToDeg = 180.0 / Math.PI;
+    private const int TablePoints = 201;
+    private const double TableStepM = 0.5;
+    private const double TableMaxM = (TablePoints - 1) * TableStepM;
 
     private readonly KinematicChainConfig _config;
     private readonly PassLeadInOptions _options;
+    private readonly double[] _tableOffset = new double[TablePoints];
+    private readonly double[] _tableSlope = new double[TablePoints];
+    private readonly double[] _tableCurv = new double[TablePoints];
 
     private PassAcquisitionPhase _phase;
     private double _startStationM;
@@ -94,6 +102,17 @@ public sealed class PassLeadInPlanner
     private double _initTractorHeadingErrRad;
     private double _initImplementHeadingErrRad;
     private double _lambda;
+    private double _odeMMax;
+    private double _odeAppRad;
+    private double _odeLambda;
+    private double _odeKappaMax;
+    private double _odeKm;
+    private double _odeRampLenM;
+    private double _odeLagEndM;
+    private bool _useAnalyticExponential;
+    private double _tailOffset;
+    private double _tailSlope;
+    private double _tailLambda;
     private double _maxArticulationDeg;
 
     public PassLeadInPlanner(
@@ -128,6 +147,17 @@ public sealed class PassLeadInPlanner
         _initTractorHeadingErrRad = 0.0;
         _initImplementHeadingErrRad = 0.0;
         _lambda = 0.0;
+        _odeMMax = 0.0;
+        _odeAppRad = 0.0;
+        _odeLambda = 0.0;
+        _odeKappaMax = 0.0;
+        _odeKm = 0.0;
+        _odeRampLenM = 0.0;
+        _odeLagEndM = 0.0;
+        _useAnalyticExponential = false;
+        _tailOffset = 0.0;
+        _tailSlope = 0.0;
+        _tailLambda = 0.0;
     }
 
     /// <summary>
@@ -238,8 +268,8 @@ public sealed class PassLeadInPlanner
             ImplementLinkageType.FrontMounted or ImplementLinkageType.RearMounted =>
                 ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - wpProj.PathHeadingRad),
             ImplementLinkageType.Trailing =>
-                0.65 * ImplementJointGeometry.WrapPi(snapshot.ImplementHeadingRad + snapshot.ImplementSlipRad - wpProj.PathHeadingRad) +
-                0.35 * ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - wpProj.PathHeadingRad),
+                0.50 * ImplementJointGeometry.WrapPi(snapshot.ImplementHeadingRad + snapshot.ImplementSlipRad - wpProj.PathHeadingRad) +
+                0.50 * ImplementJointGeometry.WrapPi(snapshot.TractorHeadingRad + snapshot.TractorRearSlipRad - wpProj.PathHeadingRad),
             _ =>
                 0.55 * ImplementJointGeometry.WrapPi(snapshot.ImplementHeadingRad + snapshot.ImplementSlipRad - wpProj.PathHeadingRad) +
                 0.25 * ImplementJointGeometry.WrapPi(snapshot.TankHeadingRad - wpProj.PathHeadingRad) +
@@ -258,36 +288,51 @@ public sealed class PassLeadInPlanner
 
         double tractorKappaMax = Math.Tan(Math.Max(5.0, _config.MaxSteerAngleDeg) * DegToRad) /
                                  Math.Max(0.5, _config.Wheelbase);
+        double vAbs = Math.Abs(snapshot.GroundSpeedMs);
         double vSq = Math.Max(4.0, snapshot.GroundSpeedMs * snapshot.GroundSpeedMs);
 
         double kappaBase;
+        double mMaxBase;
         double mMax;
         double minDecayLen;
+        double artHeadroomFactor = 0.55 + 0.45 * artHeadroom;
 
         switch (_config.LinkageType)
         {
             case ImplementLinkageType.FrontMounted:
                 kappaBase = Math.Min(0.45 * tractorKappaMax, Math.Min(0.085, 1.45 / vSq));
-                mMax = Math.Tan(_options.MaxApproachAngleMountedDeg * DegToRad);
+                mMaxBase = Math.Tan(_options.MaxApproachAngleMountedDeg * DegToRad);
+                mMax = mMaxBase;
                 minDecayLen = Math.Max(_options.MinDecayLengthM, 2.5);
                 break;
 
             case ImplementLinkageType.RearMounted:
                 kappaBase = Math.Min(0.40 * tractorKappaMax, Math.Min(0.070, 1.25 / vSq));
-                mMax = Math.Tan(_options.MaxApproachAngleMountedDeg * 0.92 * DegToRad);
+                mMaxBase = Math.Tan(_options.MaxApproachAngleMountedDeg * 0.92 * DegToRad);
+                mMax = mMaxBase;
                 minDecayLen = Math.Max(_options.MinDecayLengthM, 3.0);
                 break;
 
             case ImplementLinkageType.Trailing:
             {
-                double kappaArt = (0.45 * artLimitDeg * DegToRad) /
-                                  Math.Max(1.5, _config.ImplementHitchLength + 0.5 * _config.TractorHitchLength);
+                double maxChartAngleDeg = Math.Clamp(_options.MaxInitialSlopeAngleDeg, 10.0, 75.0);
+                double slowApproachDeg = Math.Min(artLimitDeg, maxChartAngleDeg);
+                double highApproachDeg = Math.Min(_options.MaxApproachAngleTrailingDeg * Math.Min(1.0, artScale), slowApproachDeg);
+                double speedTaper = Math.Clamp((vAbs - 2.8) / (5.36448 - 2.8), 0.0, 1.0);
+                double approachDeg = slowApproachDeg - speedTaper * Math.Max(0.0, slowApproachDeg - highApproachDeg);
+
+                double kappaTractorCap = 0.55 * tractorKappaMax;
+                double kappaArt = (0.70 * Math.Sin(Math.Min(artLimitDeg, 80.0) * DegToRad)) /
+                                  Math.Max(1.5, _config.ImplementHitchLength);
                 kappaBase = Math.Min(
-                    Math.Min(0.45 * tractorKappaMax, kappaArt),
-                    Math.Min(0.090 * artScale, 1.70 / vSq));
-                mMax = Math.Tan(_options.MaxApproachAngleTrailingDeg * Math.Min(1.0, artScale) * DegToRad);
+                    Math.Min(kappaTractorCap, kappaArt),
+                    1.70 / vSq);
+
+                mMax = Math.Tan(approachDeg * DegToRad);
+                mMaxBase = mMax; // unused for Trailing lambda override below
                 double rigLen = _config.TractorHitchLength + _config.ImplementHitchLength + _config.ToolToPivot;
-                minDecayLen = Math.Max(_options.MinDecayLengthM, Math.Max(2.8, 0.45 * rigLen));
+                minDecayLen = Math.Max(1.5, 0.22 * rigLen);
+                artHeadroomFactor = 0.80 + 0.20 * artHeadroom;
                 break;
             }
 
@@ -298,6 +343,7 @@ public sealed class PassLeadInPlanner
                 kappaBase = Math.Min(
                     Math.Min(0.30 * tractorKappaMax, kappaArt),
                     Math.Min(0.038 * artScale, 0.75 / vSq));
+                mMaxBase = Math.Tan(_options.MaxApproachAngleTbtDeg * DegToRad);
                 mMax = Math.Tan(_options.MaxApproachAngleTbtDeg * Math.Min(1.0, artScale) * DegToRad);
                 double rigLen = _config.TractorHitchLength + chainArtLen + _config.ToolToPivot;
                 minDecayLen = Math.Max(_options.MinDecayLengthM, Math.Max(6.5, 0.80 * rigLen));
@@ -305,54 +351,243 @@ public sealed class PassLeadInPlanner
             }
         }
 
-        double kappaMax = kappaBase * (0.55 + 0.45 * artHeadroom);
+        double kappaMax = kappaBase * artHeadroomFactor;
         if (Math.Abs(tractorProj.CurvatureInvM) > 0.01)
         {
             kappaMax *= 0.90;
         }
         kappaMax = Math.Max(0.012, kappaMax);
 
-        // Solve critically-damped spatial decay rate lambda subject to slope and curvature ceilings
-        double absE = Math.Abs(e0);
-        double absM = Math.Abs(m0);
-        double kMaxEff = kappaMax * Math.Pow(1.0 + m0 * m0, 1.5);
+        double lambdaMax = 1.0 / Math.Max(1.0, minDecayLen);
+        double lambdaMin = 1.0 / Math.Max(minDecayLen + 1.0, _options.MaxDecayLengthM);
+        _odeMMax = Math.Max(0.05, mMax);
+        _odeKappaMax = kappaMax;
 
-        double lambdaSlope = absE > 0.05 ? (Math.E * mMax / absE) : (1.0 / minDecayLen);
-        double lambdaCurv;
+        if (_config.LinkageType == ImplementLinkageType.Trailing)
+        {
+            double speedTaperTrailed = Math.Clamp((vAbs - 2.8) / (5.36448 - 2.8), 0.0, 1.0);
+            double refAppRad = (45.0 - speedTaperTrailed * Math.Max(0.0, 45.0 - _options.MaxApproachAngleTrailingDeg)) * DegToRad;
+            double peakRef = 0.355 * Math.Sin(refAppRad);
+            double lambdaTarget = (0.88 * kappaMax) / Math.Max(0.12, peakRef);
+            _lambda = Math.Clamp(Math.Min(lambdaMax, lambdaTarget), lambdaMin, lambdaMax);
 
-        if (absE <= 1e-4)
-        {
-            lambdaCurv = absM > 1e-4 ? (kMaxEff / (2.0 * absM)) : (1.0 / minDecayLen);
-        }
-        else if (e0 * m0 >= 0.0)
-        {
-            // Parallel or pointing away from target pass
-            lambdaCurv = (-absM + Math.Sqrt(absM * absM + absE * kMaxEff)) / absE;
+            _odeAppRad = Math.Atan(_odeMMax);
+            _odeLambda = Math.Min(_lambda, (0.88 * kappaMax) / Math.Max(0.12, 0.385 * Math.Sin(Math.Min(_odeAppRad, 1.30))));
+            _odeKm = Math.Max(1.0, 4.0 * _odeLambda);
+            _odeRampLenM = Math.Clamp(1.50 * _config.ImplementHitchLength + 0.50 * _config.TractorHitchLength, 0.0, 8.2);
+            _odeLagEndM = Math.Clamp(0.25 * _config.ImplementHitchLength, 0.4, 2.0);
         }
         else
         {
-            // Pointing toward target pass
-            double c = absM / absE;
-            double sqrtRatio = Math.Sqrt(kMaxEff / absE);
-            if (c <= sqrtRatio)
-            {
-                lambdaCurv = sqrtRatio;
-            }
-            else
-            {
-                lambdaCurv = (absM - Math.Sqrt(Math.Max(0.0, absM * absM - absE * kMaxEff))) / absE;
-            }
-        }
+            // Compute spatial decay rate lambda from kappaMax and unscaled mMaxBase so tighter
+            // articulation limits strictly produce gentler decay rates without collapsing on wide offsets.
+            const double lamMult = 2.15;
+            double lambdaTarget = (lamMult * kappaMax) / Math.Max(0.05, mMaxBase);
+            _lambda = Math.Clamp(Math.Min(lambdaMax, lambdaTarget), lambdaMin, lambdaMax);
 
-        double lambdaMax = 1.0 / Math.Max(1.0, minDecayLen);
-        double lambdaMin = 1.0 / Math.Max(minDecayLen + 1.0, _options.MaxDecayLengthM);
-        _lambda = Math.Clamp(Math.Min(lambdaSlope, lambdaCurv), lambdaMin, lambdaMax);
+            _odeAppRad = Math.Atan(_odeMMax);
+            _odeLambda = _lambda;
+            _odeKm = Math.Max(0.60, 3.0 * _lambda);
+            _odeRampLenM = _config.LinkageType == ImplementLinkageType.TowBetweenTractor
+                ? Math.Clamp(0.55 * (_config.TankHitchLength + _config.ImplementHitchLength), 0.0, 5.0)
+                : 0.0;
+            _odeLagEndM = 0.0;
+        }
 
         _startStationM = wpProj.StationM;
         _initOffsetM = e0;
         _initSlope = m0;
+
+        if (_config.LinkageType == ImplementLinkageType.TowBetweenTractor)
+        {
+            // Keep TBT on the original conservative critically-damped analytic exponential
+            _useAnalyticExponential = true;
+            double absE = Math.Abs(e0);
+            double absM = Math.Abs(m0);
+            double kMaxEff = kappaMax * Math.Pow(1.0 + m0 * m0, 1.5);
+            double lambdaSlope = absE > 0.05 ? (Math.E * mMax / absE) : (1.0 / minDecayLen);
+            double lambdaCurv;
+            if (absE <= 1e-4)
+            {
+                lambdaCurv = absM > 1e-4 ? (kMaxEff / (2.0 * absM)) : (1.0 / minDecayLen);
+            }
+            else if (e0 * m0 >= 0.0)
+            {
+                lambdaCurv = (-absM + Math.Sqrt(absM * absM + absE * kMaxEff)) / absE;
+            }
+            else
+            {
+                double c = absM / absE;
+                double sqrtRatio = Math.Sqrt(kMaxEff / absE);
+                lambdaCurv = c <= sqrtRatio
+                    ? sqrtRatio
+                    : (absM - Math.Sqrt(Math.Max(0.0, absM * absM - absE * kMaxEff))) / absE;
+            }
+            _lambda = Math.Clamp(Math.Min(lambdaSlope, lambdaCurv), lambdaMin, lambdaMax);
+        }
+        else
+        {
+            _useAnalyticExponential = false;
+            BuildOdeTable(e0, m0);
+        }
+
         _phase = PassAcquisitionPhase.Acquiring;
         return true;
+    }
+
+    private static double SoftClamp(double raw, double limit)
+    {
+        double r = raw / limit;
+        double r2 = r * r;
+        double r4 = r2 * r2;
+        return raw / Math.Pow(1.0 + r4, 0.25);
+    }
+
+    private static double SoftClampDeriv(double raw, double limit)
+    {
+        double r = raw / limit;
+        double r2 = r * r;
+        double r4 = r2 * r2;
+        return 1.0 / Math.Pow(1.0 + r4, 1.25);
+    }
+
+    private void EvaluateTractorOdeRhs(double eTr, double mTr, out double deTr, out double dmTr, out double curvTr)
+    {
+        double invApp = 1.0 / Math.Max(0.05, _odeAppRad);
+        double u = (_odeLambda * eTr) * invApp;
+        double th = Math.Tanh(u);
+        double alphaDes = -_odeAppRad * th;
+        double cosA = Math.Max(0.20, Math.Cos(alphaDes));
+        double mDes = Math.Tan(alphaDes);
+        double sech2 = 1.0 - th * th;
+        double dmDes = -(_odeLambda * sech2 * mTr) / (cosA * cosA);
+        double uRaw = _odeKm * (mDes - mTr) + dmDes;
+        double scale = Math.Pow(1.0 + mTr * mTr, 1.5);
+        double cLim = _odeKappaMax * scale;
+        dmTr = cLim * Math.Tanh(uRaw / Math.Max(1e-9, cLim));
+        deTr = mTr;
+        curvTr = dmTr / scale;
+    }
+
+    private void BuildOdeTable(double e0, double m0)
+    {
+        const double h = TableStepM;
+        const int rkSubSteps = 4;
+        const double subH = h / rkSubSteps;
+
+        if (_odeRampLenM <= 1e-6)
+        {
+            // Rigidly mounted implement: track the curvature-bounded tractor ODE directly
+            double e = e0;
+            double m = m0;
+            for (int i = 0; i < TablePoints; i++)
+            {
+                EvaluateTractorOdeRhs(e, m, out _, out _, out double curv);
+                _tableOffset[i] = e;
+                _tableSlope[i] = m;
+                _tableCurv[i] = curv;
+                if (i == TablePoints - 1) break;
+
+                for (int s = 0; s < rkSubSteps; s++)
+                {
+                    EvaluateTractorOdeRhs(e, m, out double k1e, out double k1m, out _);
+                    EvaluateTractorOdeRhs(e + 0.5 * subH * k1e, m + 0.5 * subH * k1m, out double k2e, out double k2m, out _);
+                    EvaluateTractorOdeRhs(e + 0.5 * subH * k2e, m + 0.5 * subH * k2m, out double k3e, out double k3m, out _);
+                    EvaluateTractorOdeRhs(e + subH * k3e, m + subH * k3m, out double k4e, out double k4m, out _);
+
+                    e += (subH / 6.0) * (k1e + 2.0 * k2e + 2.0 * k3e + k4e);
+                    m += (subH / 6.0) * (k1m + 2.0 * k2m + 2.0 * k3m + k4m);
+                }
+            }
+        }
+        else
+        {
+            // Jointed implement: filter the tractor ODE through a flat-topped rational-sigmoid
+            // spatial hitch lag with path-foreshortening factor sqrt(1 + m_tr^2) and smooth p-norm
+            // slope clamping so startup matches zero-articulation turn-in inertia before tightening.
+            static double EvalBLag(double xx, double bEndVal, double bSpanVal, double invMid)
+            {
+                double u = xx * invMid;
+                double u2 = u * u;
+                return bEndVal + bSpanVal / (1.0 + u2 * u2);
+            }
+
+            double bStart = _odeRampLenM;
+            double bEnd = _odeLagEndM > 0.0 ? Math.Min(_odeLagEndM, bStart) : bStart;
+            double bSpan = bStart - bEnd;
+            double xMid = Math.Max(7.0, 1.65 * bStart);
+            double invXMid = 1.0 / xMid;
+            double invBLag0 = 1.0 / bStart;
+            double r0Init = Math.Sqrt(1.0 + m0 * m0) * invBLag0;
+            double eTr = e0 + Math.Clamp(m0 / r0Init, -2.5, 2.5);
+            double mTr = m0;
+            double eIm = e0;
+
+            for (int i = 0; i < TablePoints; i++)
+            {
+                double x = i * h;
+                double uLag = x * invXMid;
+                double uLag2 = uLag * uLag;
+                double denomLag = 1.0 + uLag2 * uLag2;
+                double bl = bEnd + bSpan / denomLag;
+                double dbDx = -bSpan * (4.0 * uLag2 * uLag * invXMid) / (denomLag * denomLag);
+
+                EvaluateTractorOdeRhs(eTr, mTr, out double deTr0, out double dmTr0, out _);
+                double secStep = Math.Sqrt(1.0 + mTr * mTr);
+                double rStep = secStep / bl;
+                double rawM = (eTr - eIm) * rStep;
+                double mIm = SoftClamp(rawM, _odeMMax);
+                double dr = (mTr * dmTr0 / secStep) / bl - secStep * dbDx / (bl * bl);
+                double dRaw = (deTr0 - mIm) * rStep + (eTr - eIm) * dr;
+                double d2Im = SoftClampDeriv(rawM, _odeMMax) * dRaw;
+                double curvIm = Math.Clamp(
+                    d2Im / Math.Pow(1.0 + mIm * mIm, 1.5),
+                    -_odeKappaMax,
+                    _odeKappaMax);
+
+                _tableOffset[i] = eIm;
+                _tableSlope[i] = mIm;
+                _tableCurv[i] = curvIm;
+                if (i == TablePoints - 1) break;
+
+                for (int s = 0; s < rkSubSteps; s++)
+                {
+                    double subX = x + s * subH;
+                    double bl1 = EvalBLag(subX, bEnd, bSpan, invXMid);
+                    double blMid = EvalBLag(subX + 0.5 * subH, bEnd, bSpan, invXMid);
+                    double bl4 = EvalBLag(subX + subH, bEnd, bSpan, invXMid);
+
+                    EvaluateTractorOdeRhs(eTr, mTr, out double k1eT, out double k1mT, out _);
+                    double k1eI = SoftClamp((eTr - eIm) * Math.Sqrt(1.0 + mTr * mTr) / bl1, _odeMMax);
+
+                    double eT2 = eTr + 0.5 * subH * k1eT;
+                    double mT2 = mTr + 0.5 * subH * k1mT;
+                    double eI2 = eIm + 0.5 * subH * k1eI;
+                    EvaluateTractorOdeRhs(eT2, mT2, out double k2eT, out double k2mT, out _);
+                    double k2eI = SoftClamp((eT2 - eI2) * Math.Sqrt(1.0 + mT2 * mT2) / blMid, _odeMMax);
+
+                    double eT3 = eTr + 0.5 * subH * k2eT;
+                    double mT3 = mTr + 0.5 * subH * k2mT;
+                    double eI3 = eIm + 0.5 * subH * k2eI;
+                    EvaluateTractorOdeRhs(eT3, mT3, out double k3eT, out double k3mT, out _);
+                    double k3eI = SoftClamp((eT3 - eI3) * Math.Sqrt(1.0 + mT3 * mT3) / blMid, _odeMMax);
+
+                    double eT4 = eTr + subH * k3eT;
+                    double mT4 = mTr + subH * k3mT;
+                    double eI4 = eIm + subH * k3eI;
+                    EvaluateTractorOdeRhs(eT4, mT4, out double k4eT, out double k4mT, out _);
+                    double k4eI = SoftClamp((eT4 - eI4) * Math.Sqrt(1.0 + mT4 * mT4) / bl4, _odeMMax);
+
+                    eTr += (subH / 6.0) * (k1eT + 2.0 * k2eT + 2.0 * k3eT + k4eT);
+                    mTr += (subH / 6.0) * (k1mT + 2.0 * k2mT + 2.0 * k3mT + k4mT);
+                    eIm += (subH / 6.0) * (k1eI + 2.0 * k2eI + 2.0 * k3eI + k4eI);
+                }
+            }
+        }
+
+        _tailOffset = _tableOffset[TablePoints - 1];
+        _tailSlope = _tableSlope[TablePoints - 1];
+        _tailLambda = Math.Clamp(_lambda, 0.05, 0.50);
     }
 
     /// <summary>
@@ -367,22 +602,69 @@ public sealed class PassLeadInPlanner
         }
 
         double x = stationM - _startStationM;
-        if (x <= 0.0)
+        if (_useAnalyticExponential)
         {
-            double denom0 = Math.Pow(1.0 + _initSlope * _initSlope, 1.5);
-            double curv0 = -(2.0 * _lambda * _initSlope + _lambda * _lambda * _initOffsetM) / denom0;
-            return new PassLeadInSample(true, _initOffsetM, _initSlope, curv0);
+            if (x <= 0.0)
+            {
+                double denom0 = Math.Pow(1.0 + _initSlope * _initSlope, 1.5);
+                double curv0 = -(2.0 * _lambda * _initSlope + _lambda * _lambda * _initOffsetM) / denom0;
+                return new PassLeadInSample(true, _initOffsetM, _initSlope, curv0);
+            }
+
+            double c1Exp = _initSlope + _lambda * _initOffsetM;
+            double expVal = Math.Exp(-_lambda * x);
+            double offExp = (_initOffsetM + c1Exp * x) * expVal;
+            double slpExp = (_initSlope - _lambda * c1Exp * x) * expVal;
+            double d2Exp = (-2.0 * _lambda * _initSlope - _lambda * _lambda * _initOffsetM + _lambda * _lambda * c1Exp * x) * expVal;
+            double denomExp = Math.Pow(1.0 + slpExp * slpExp, 1.5);
+            return new PassLeadInSample(true, offExp, slpExp, d2Exp / denomExp);
         }
 
-        double c1 = _initSlope + _lambda * _initOffsetM;
-        double expTerm = Math.Exp(-_lambda * x);
-        double offset = (_initOffsetM + c1 * x) * expTerm;
-        double slope = (_initSlope - _lambda * c1 * x) * expTerm;
-        double d2 = (-2.0 * _lambda * _initSlope - _lambda * _lambda * _initOffsetM + _lambda * _lambda * c1 * x) * expTerm;
-        double denom = Math.Pow(1.0 + slope * slope, 1.5);
-        double curv = d2 / denom;
+        if (x <= 0.0)
+        {
+            return new PassLeadInSample(true, _tableOffset[0], _tableSlope[0], _tableCurv[0]);
+        }
 
-        return new PassLeadInSample(true, offset, slope, curv);
+        if (x < TableMaxM)
+        {
+            double f = x / TableStepM;
+            int i = Math.Min(TablePoints - 2, (int)f);
+            double t = f - i;
+            double t2 = t * t;
+            double t3 = t2 * t;
+
+            double e0 = _tableOffset[i];
+            double m0 = _tableSlope[i];
+            double e1 = _tableOffset[i + 1];
+            double m1 = _tableSlope[i + 1];
+
+            // Cubic Hermite interpolation guarantees exact derivative consistency d(offset)/dx == slope
+            double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            double h10 = t3 - 2.0 * t2 + t;
+            double h01 = -2.0 * t3 + 3.0 * t2;
+            double h11 = t3 - t2;
+            double offset = h00 * e0 + h10 * TableStepM * m0 + h01 * e1 + h11 * TableStepM * m1;
+
+            double dh00 = 6.0 * t2 - 6.0 * t;
+            double dh10 = 3.0 * t2 - 4.0 * t + 1.0;
+            double dh01 = -6.0 * t2 + 6.0 * t;
+            double dh11 = 3.0 * t2 - 2.0 * t;
+            double slope = (dh00 * e0 + dh10 * TableStepM * m0 + dh01 * e1 + dh11 * TableStepM * m1) / TableStepM;
+
+            double curv = _tableCurv[i] + (_tableCurv[i + 1] - _tableCurv[i]) * t;
+            return new PassLeadInSample(true, offset, slope, curv);
+        }
+
+        double u = x - TableMaxM;
+        double c1 = _tailSlope + _tailLambda * _tailOffset;
+        double expTerm = Math.Exp(-_tailLambda * u);
+        double tailOff = (_tailOffset + c1 * u) * expTerm;
+        double tailSlp = (_tailSlope - _tailLambda * c1 * u) * expTerm;
+        double d2 = (-2.0 * _tailLambda * _tailSlope - _tailLambda * _tailLambda * _tailOffset + _tailLambda * _tailLambda * c1 * u) * expTerm;
+        double denom = Math.Pow(1.0 + tailSlp * tailSlp, 1.5);
+        double tailCurv = d2 / denom;
+
+        return new PassLeadInSample(true, tailOff, tailSlp, tailCurv);
     }
 
     /// <summary>
@@ -413,9 +695,11 @@ public sealed class PassLeadInPlanner
                 Math.Abs(tractorHeadingErrRad * RadToDeg) <= _options.CaptureCompleteHeadingErrorDeg &&
                 Math.Abs(implHeadingErrRad * RadToDeg) <= _options.CaptureCompleteHeadingErrorDeg;
 
+            double tailOffTol = _useAnalyticExponential ? 0.003 : 0.015;
+            double tailSlpTol = _useAnalyticExponential ? 0.005 : 0.015;
             bool tailCutoff =
-                Math.Abs(sample.OffsetM) <= 0.003 &&
-                Math.Abs(sample.Slope) <= 0.005 &&
+                Math.Abs(sample.OffsetM) <= tailOffTol &&
+                Math.Abs(sample.Slope) <= tailSlpTol &&
                 Math.Abs(currentWpErrM) <= Math.Max(0.50, _options.CaptureCompleteCrossTrackM * 4.0);
 
             if (settledOnPass || tailCutoff)

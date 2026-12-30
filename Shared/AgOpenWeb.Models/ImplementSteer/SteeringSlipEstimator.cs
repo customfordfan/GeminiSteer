@@ -18,7 +18,7 @@ public sealed record SteeringSlipEstimatorOptions
     public double MinEta { get; init; } = 0.25;
 
     /// <summary>Maximum allowed physical steering efficiency bound.</summary>
-    public double MaxEta { get; init; } = 1.30;
+    public double MaxEta { get; init; } = 1.08;
 
     /// <summary>Minimum forward speed (m/s) required to observe steering slip.</summary>
     public double MinSpeedMs { get; init; } = 0.50;
@@ -331,6 +331,7 @@ public sealed class SteeringSlipEstimator
             double rImu = measuredImuYawRateRadS.Value;
             double maxSteadyWheelRateDegS = Math.Min(12.0, _chainConfig.SteerRateLimitDegS * 0.35);
             if (speedMs >= _options.MinSpeedMs &&
+                Math.Abs(_estimatedWheelAngleDeg) >= 5.0 &&
                 Math.Abs(endKinYawRate) >= _options.MinKinematicYawRateRadS &&
                 wheelRateDegS <= maxSteadyWheelRateDegS)
             {

@@ -542,6 +542,66 @@ public class Phase9aLeadInIntegrationTests
         Assert.That(Math.Abs(chain.State.WorkingPointE), Is.LessThanOrEqualTo(0.060));
     }
 
+    [Test]
+    public void TrailingMaxAngleSetting_FromImplementSettings_ControlsAcquisitionAndJackknifeGuard()
+    {
+        using (var rig = new PipelineRig(ImplementLinkageType.Trailing, rateHz: 20))
+        {
+            rig.Store.Tool.MaxArticulationAngleDeg = 55.0;
+            rig.Store.Tool.TrailingMaxAngle = 42.0;
+
+            var abTrack = BuildNorthAbTrack();
+            var chain = new SlidingKinematicChain(rig.PassiveSteer.ChainConfig);
+            chain.Reset(2.20, 5.0, 0.0);
+            var sim = new MultiRateReceiverSimulator(rig.PassiveSteer.ChainConfig, updateRateHz: 20);
+            rig.EngageOnTrack(abTrack);
+
+            double cmdSteer = 0.0;
+            double maxJointDeg = 0.0;
+            for (int i = 0; i < 420; i++)
+            {
+                chain.Step(0.05, cmdSteer, 4.5, GroundSlope.Flat, GroundSlope.Flat);
+                var (tf, imf) = sim.GenerateFixes(chain, FlatTerrainSurface.Instance);
+                rig.ImplementReceiver.PushSimulatedFix(imf!.Value);
+                PushTractorSimulatedFix(rig, tf);
+
+                Assert.That(rig.LastResult.IsAutoSteerEngaged, Is.True,
+                    $"False disengage under TrailingMaxAngle=42° at step {i}: {rig.LastResult.DisengageReason}");
+                var tel = rig.PassiveSteer.GetTelemetrySnapshot();
+                maxJointDeg = Math.Max(maxJointDeg, Math.Abs(tel.HitchJointAngleDeg));
+                cmdSteer = rig.LastResult.Guidance.SteerAngle;
+            }
+
+            Assert.That(maxJointDeg, Is.LessThanOrEqualTo(42.0));
+            Assert.That(Math.Abs(chain.State.WorkingPointE), Is.LessThanOrEqualTo(0.060));
+        }
+
+        using (var guardRig = new PipelineRig(ImplementLinkageType.Trailing, rateHz: 10))
+        {
+            guardRig.Store.Tool.MaxArticulationAngleDeg = 55.0;
+            guardRig.Store.Tool.TrailingMaxAngle = 40.0;
+            var abTrack = BuildNorthAbTrack();
+            guardRig.EngageOnTrack(abTrack);
+
+            var cfg = guardRig.PassiveSteer.ChainConfig;
+            double tractorE = 2.0, tractorN = 10.0, tractorH = 0.0;
+            double hitchE = tractorE, hitchN = tractorN - cfg.TractorHitchLength;
+            double implH = -52.0 * DegToRad;
+            double implE = hitchE - Math.Sin(implH) * cfg.ImplementHitchLength;
+            double implN = hitchN - Math.Cos(implH) * cfg.ImplementHitchLength;
+
+            var (tAntE, tAntN) = ImplementJointGeometry.ProjectTractorAxleToAntenna(cfg, tractorE, tractorN, tractorH, 0.0);
+            var (iAntE, iAntN) = ImplementJointGeometry.ProjectImplementAxleToAntenna(cfg, implE, implN, implH, 0.0);
+
+            guardRig.ImplementReceiver.PushSimulatedFix(new SimulatedReceiverFix(1000, iAntE, iAntN, 102.0, 100.0, implH, 0.0, 0.0, 3.0, true, ImplementRollSource.Sensor));
+            PushTractorSimulatedFix(guardRig, new SimulatedReceiverFix(1000, tAntE, tAntN, 103.1, 100.0, tractorH, 0.0, 0.0, 3.0, true, ImplementRollSource.Sensor));
+
+            Assert.That(guardRig.LastResult.IsAutoSteerEngaged, Is.False);
+            Assert.That(guardRig.LastResult.AutoSteerDisengagedThisCycle, Is.True);
+            Assert.That(guardRig.LastResult.DisengageReason, Is.EqualTo(PassiveImplementSteerService.ExcessiveArticulationReason));
+        }
+    }
+
     // =========================================================================
     // 5. Safety Guards During & Beyond Lead-In (Zero Fallback)
     // =========================================================================

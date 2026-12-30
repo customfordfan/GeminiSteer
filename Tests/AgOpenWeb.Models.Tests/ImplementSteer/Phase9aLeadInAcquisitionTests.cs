@@ -159,6 +159,174 @@ public class Phase9aLeadInAcquisitionTests
             "Tighter MaxArticulationAngleDeg must produce a gentler spatial decay rate");
     }
 
+    [Test]
+    public void Planner_WideOffsetTrailing_DecaysMonotonicallyQuicklyWithZeroOvershootAndBoundedCurvature()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing) with
+        {
+            Wheelbase = 3.05,
+            TractorHitchLength = 1.40,
+            ImplementHitchLength = 5.0,
+            ToolToPivot = 0.80,
+            MaxSteerAngleDeg = 38.0,
+            WorkingWidth = 12.192
+        };
+        var planner = new PassLeadInPlanner(cfg);
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        var snap = MakeSyntheticSnapshot(cfg, tractorE: 5.5, tractorN: 0.0, tractorH: 0.0, implH: 0.0, speedMs: 1.78816);
+
+        bool activated = planner.BeginAcquisition(
+            in snap,
+            path.Project(snap.TractorAxleE, snap.TractorAxleN),
+            path.Project(snap.WorkingPointE, snap.WorkingPointN),
+            maxArticulationDeg: 50.0);
+
+        Assert.That(activated, Is.True);
+        var s0 = planner.Evaluate(snap.WorkingPointN);
+        Assert.That(s0.OffsetM, Is.EqualTo(5.5).Within(1e-6));
+
+        double prevOffset = s0.OffsetM;
+        double maxAbsCurv = 0.0;
+        double distUnder12Cm = double.PositiveInfinity;
+        for (double ds = 0.25; ds <= 80.0; ds += 0.25)
+        {
+            var s = planner.Evaluate(snap.WorkingPointN + ds);
+            Assert.That(s.OffsetM, Is.GreaterThanOrEqualTo(-1e-9), "Wide offset capture must not overshoot past zero");
+            Assert.That(s.OffsetM, Is.LessThanOrEqualTo(prevOffset + 1e-6), "Wide offset capture must decay monotonically");
+            prevOffset = s.OffsetM;
+            maxAbsCurv = Math.Max(maxAbsCurv, Math.Abs(s.CurvatureInvM));
+            if (double.IsPositiveInfinity(distUnder12Cm) && Math.Abs(s.OffsetM) < 0.12)
+            {
+                distUnder12Cm = ds;
+            }
+        }
+
+        Assert.That(maxAbsCurv, Is.LessThanOrEqualTo(0.11));
+        Assert.That(distUnder12Cm, Is.LessThan(35.0),
+            $"Wide 5.5 m trailing lead-in should reach < 0.12 m in < 35 m, got {distUnder12Cm:F2} m");
+    }
+
+    [Test]
+    public void Planner_ArticulatedAwayWideOffset_ConvergesCleanlyWithoutLargeOutwardExcursion()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing) with
+        {
+            Wheelbase = 3.05,
+            TractorHitchLength = 1.40,
+            ImplementHitchLength = 5.0,
+            ToolToPivot = 0.80,
+            MaxSteerAngleDeg = 38.0,
+            WorkingWidth = 12.192
+        };
+        var planner = new PassLeadInPlanner(cfg);
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        // Tractor angled toward the line (+15 deg) while articulated implement points away (-19 deg -> 34 deg joint angle)
+        var snap = MakeSyntheticSnapshot(
+            cfg,
+            tractorE: -5.5,
+            tractorN: 0.0,
+            tractorH: 15.0 * DegToRad,
+            implH: -19.0 * DegToRad,
+            speedMs: 1.78816);
+
+        var wpProj = path.Project(snap.WorkingPointE, snap.WorkingPointN);
+        bool activated = planner.BeginAcquisition(
+            in snap,
+            path.Project(snap.TractorAxleE, snap.TractorAxleN),
+            wpProj,
+            maxArticulationDeg: 50.0);
+
+        Assert.That(activated, Is.True);
+        double maxExcursion = 0.0;
+        double startAbs = Math.Abs(wpProj.SignedCrossTrackM);
+        for (double ds = 0.25; ds <= 80.0; ds += 0.25)
+        {
+            var s = planner.Evaluate(wpProj.StationM + ds);
+            if (Math.Abs(s.OffsetM) > startAbs)
+            {
+                maxExcursion = Math.Max(maxExcursion, Math.Abs(s.OffsetM) - startAbs);
+            }
+        }
+
+        Assert.That(maxExcursion, Is.LessThan(0.50),
+            $"Articulated-away reference swung outward by {maxExcursion:F2} m");
+        Assert.That(Math.Abs(planner.Evaluate(wpProj.StationM + 35.0).OffsetM), Is.LessThan(0.20));
+    }
+
+    [Test]
+    public void Planner_SlowSpeedTrailing_ApproachAngleFollowsImplementMaxAngleAndRespectsTractorCurvature()
+    {
+        var cfg = CreateStandardConfig(ImplementLinkageType.Trailing) with
+        {
+            Wheelbase = 3.05,
+            TractorHitchLength = 1.40,
+            ImplementHitchLength = 5.0,
+            ToolToPivot = 0.80,
+            MaxSteerAngleDeg = 38.0,
+            WorkingWidth = 12.192
+        };
+        var path = GuidanceLinePreview.FromABLine(0.0, 0.0, 0.0);
+        var snapSlow = MakeSyntheticSnapshot(cfg, tractorE: 12.0, tractorN: 0.0, tractorH: 0.0, implH: 0.0, speedMs: 1.5);
+
+        // 45° implement limit at slow speed: exceeds legacy 36° cap, stays <= 45°, strictly monotonic, no overshoot
+        var p45 = new PassLeadInPlanner(cfg);
+        Assert.That(p45.BeginAcquisition(in snapSlow, path.Project(snapSlow.TractorAxleE, snapSlow.TractorAxleN), path.Project(snapSlow.WorkingPointE, snapSlow.WorkingPointN), maxArticulationDeg: 45.0), Is.True);
+        double maxAngle45Deg = 0.0;
+        double prev45 = p45.Evaluate(snapSlow.WorkingPointN).OffsetM;
+        for (double ds = 0.25; ds <= 80.0; ds += 0.25)
+        {
+            var s = p45.Evaluate(snapSlow.WorkingPointN + ds);
+            Assert.That(s.OffsetM, Is.GreaterThanOrEqualTo(-1e-9), "45° slow capture must not overshoot past zero");
+            Assert.That(s.OffsetM, Is.LessThanOrEqualTo(prev45 + 1e-6), "45° slow capture must be monotonic");
+            prev45 = s.OffsetM;
+            maxAngle45Deg = Math.Max(maxAngle45Deg, Math.Atan(Math.Abs(s.Slope)) * RadToDeg);
+        }
+        Assert.That(maxAngle45Deg, Is.GreaterThan(36.0), $"Expected > 36° with 45° limit at slow speed, got {maxAngle45Deg:F2}°");
+        Assert.That(maxAngle45Deg, Is.LessThanOrEqualTo(45.1), $"Expected <= 45.1° with 45° limit at slow speed, got {maxAngle45Deg:F2}°");
+
+        // 60° implement limit at slow speed: exceeds 45°, stays <= 60°, strictly monotonic, no overshoot
+        var p60 = new PassLeadInPlanner(cfg);
+        Assert.That(p60.BeginAcquisition(in snapSlow, path.Project(snapSlow.TractorAxleE, snapSlow.TractorAxleN), path.Project(snapSlow.WorkingPointE, snapSlow.WorkingPointN), maxArticulationDeg: 60.0), Is.True);
+        double maxAngle60Deg = 0.0;
+        double prev60 = p60.Evaluate(snapSlow.WorkingPointN).OffsetM;
+        for (double ds = 0.25; ds <= 80.0; ds += 0.25)
+        {
+            var s = p60.Evaluate(snapSlow.WorkingPointN + ds);
+            Assert.That(s.OffsetM, Is.GreaterThanOrEqualTo(-1e-9), "60° slow capture must not overshoot past zero");
+            Assert.That(s.OffsetM, Is.LessThanOrEqualTo(prev60 + 1e-6), "60° slow capture must be monotonic");
+            prev60 = s.OffsetM;
+            maxAngle60Deg = Math.Max(maxAngle60Deg, Math.Atan(Math.Abs(s.Slope)) * RadToDeg);
+        }
+        Assert.That(maxAngle60Deg, Is.GreaterThan(45.0), $"Expected > 45° with 60° limit at slow speed, got {maxAngle60Deg:F2}°");
+        Assert.That(maxAngle60Deg, Is.LessThanOrEqualTo(60.1), $"Expected <= 60.1° with 60° limit at slow speed, got {maxAngle60Deg:F2}°");
+
+        // Tractor with small max steer angle (18°): curvature stays well below tractor's physical max
+        var tightSteerCfg = cfg with { MaxSteerAngleDeg = 18.0 };
+        double tractorKappaMax = Math.Tan(18.0 * DegToRad) / 3.05;
+        var snapTight = MakeSyntheticSnapshot(tightSteerCfg, tractorE: 8.0, tractorN: 0.0, tractorH: 0.0, implH: 0.0, speedMs: 1.5);
+        var pTight = new PassLeadInPlanner(tightSteerCfg);
+        Assert.That(pTight.BeginAcquisition(in snapTight, path.Project(snapTight.TractorAxleE, snapTight.TractorAxleN), path.Project(snapTight.WorkingPointE, snapTight.WorkingPointN), maxArticulationDeg: 60.0), Is.True);
+        double maxCurvTight = 0.0;
+        for (double ds = 0.0; ds <= 80.0; ds += 0.25)
+        {
+            maxCurvTight = Math.Max(maxCurvTight, Math.Abs(pTight.Evaluate(snapTight.WorkingPointN + ds).CurvatureInvM));
+        }
+        Assert.That(maxCurvTight, Is.LessThanOrEqualTo(0.60 * tractorKappaMax),
+            $"Peak curvature {maxCurvTight:F4} exceeded 0.60 * tractorKappaMax ({0.60 * tractorKappaMax:F4})");
+
+        // At 12 mph, approach angle still tapers down to <= MaxApproachAngleTrailingDeg (28°)
+        var snapFast = MakeSyntheticSnapshot(cfg, tractorE: 8.0, tractorN: 0.0, tractorH: 0.0, implH: 0.0, speedMs: Speed12MphMs);
+        var pFast = new PassLeadInPlanner(cfg);
+        Assert.That(pFast.BeginAcquisition(in snapFast, path.Project(snapFast.TractorAxleE, snapFast.TractorAxleN), path.Project(snapFast.WorkingPointE, snapFast.WorkingPointN), maxArticulationDeg: 60.0), Is.True);
+        double maxAngleFastDeg = 0.0;
+        for (double ds = 0.0; ds <= 80.0; ds += 0.25)
+        {
+            maxAngleFastDeg = Math.Max(maxAngleFastDeg, Math.Atan(Math.Abs(pFast.Evaluate(snapFast.WorkingPointN + ds).Slope)) * RadToDeg);
+        }
+        Assert.That(maxAngleFastDeg, Is.LessThanOrEqualTo(pFast.Options.MaxApproachAngleTrailingDeg + 0.1),
+            $"Expected 12 mph approach angle <= {pFast.Options.MaxApproachAngleTrailingDeg}°, got {maxAngleFastDeg:F2}°");
+    }
+
     // =========================================================================
     // 2. Closed-Loop Lateral Offset Capture (All 4 Types × 10/20/50 Hz, Flat + Side Hill)
     // =========================================================================

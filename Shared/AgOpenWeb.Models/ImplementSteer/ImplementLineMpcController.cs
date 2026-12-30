@@ -672,8 +672,12 @@ public sealed class ImplementLineMpcController
         // Update anti-windup offset-free disturbance observer (bleed on curvature transitions; gentler gain on steady curves)
         bool holdIntegrator = leadInNow.IsAcquiring || isTurnPath || (useMonotonicProjection && Math.Abs(tractorProj0.CurvatureInvM) > 0.05);
         bool onCurve = Math.Abs(tractorProj0.CurvatureInvM) > 0.01 || (_hasWarmStart && _prevPreviewMaxAbsKappa > 0.015);
-        bool curvatureTransition = _hasWarmStart && Math.Abs(tractorProj0.CurvatureInvM - _prevTerminalCurvatureInvM) > 0.012;
-        UpdateOffsetFreeIntegrator(currentWpErrM, dtCycle, holdIntegrator, onCurve, curvatureTransition);
+        bool implementUnwinding = _config.LinkageType == ImplementLinkageType.Trailing &&
+                                  Math.Abs(tractorProj0.CurvatureInvM) < 0.02 &&
+                                  (Math.Abs(wpProj0.CurvatureInvM) > 0.015 || Math.Abs(snapshot.HitchJointAngleDeg) > 4.0);
+        bool curvatureTransition = (_hasWarmStart && Math.Abs(tractorProj0.CurvatureInvM - _prevTerminalCurvatureInvM) > 0.012) ||
+                                   implementUnwinding;
+        UpdateOffsetFreeIntegrator(currentWpErrM, dtCycle, snapshot.GroundSpeedMs, holdIntegrator, onCurve, curvatureTransition);
 
         // Select physical horizon step size based on speed and kinematic chain trailing length
         double horizonSec = ComputeAdaptiveHorizonSec(snapshot.GroundSpeedMs, isTurnPath);
@@ -778,10 +782,12 @@ public sealed class ImplementLineMpcController
         double curveKappaForBlend = Math.Max(
             previewMaxAbsKappa,
             _hasWarmStart ? _prevPreviewMaxAbsKappa : 0.0);
+        double acqCurveGate = leadInNow.IsAcquiring
+            ? Math.Clamp((0.50 - Math.Abs(leadInNow.OffsetM)) / 0.35, 0.0, 1.0)
+            : 1.0;
         double tightCurveBlend = (!isTurnPath
-            && !leadInNow.IsAcquiring
             && _config.LinkageType != ImplementLinkageType.TowBetweenTractor)
-            ? Math.Clamp((curveKappaForBlend - 0.028) / (0.055 - 0.028), 0.0, 1.0)
+            ? acqCurveGate * Math.Clamp((curveKappaForBlend - 0.028) / (0.055 - 0.028), 0.0, 1.0)
             : 0.0;
         int executedIters = 0;
         bool finalTrajectoryValid = false;
@@ -1196,6 +1202,7 @@ public sealed class ImplementLineMpcController
     private void UpdateOffsetFreeIntegrator(
         double currentWpErrM,
         double dtSec,
+        double speedMs,
         bool isAcquiring,
         bool onCurve = false,
         bool curvatureTransition = false)
@@ -1230,9 +1237,11 @@ public sealed class ImplementLineMpcController
 
         if (Math.Abs(currentWpErrM) < 0.30)
         {
-            bool rapidlyConverging = (currentWpErrM > 0.015 && wpRateMs < -0.05) ||
-                                     (currentWpErrM < -0.015 && wpRateMs > 0.05);
-            if (!rapidlyConverging)
+            double convergeThresh = Math.Clamp(0.014 * Math.Abs(speedMs), 0.020, 0.050);
+            bool rapidlyConverging = (currentWpErrM > 0.015 && wpRateMs < -convergeThresh) ||
+                                     (currentWpErrM < -0.015 && wpRateMs > convergeThresh);
+            bool tractorSwinging = !onCurve && Math.Abs(currentWpErrM) > 0.03 && Math.Abs(_filteredTractorLatVelMs) > 0.035;
+            if (!rapidlyConverging && !tractorSwinging)
             {
                 double maxInt = Math.Max(0.01, _options.MaxOffsetIntegratorM);
                 double gainScale = onCurve ? 0.65 : 1.0;

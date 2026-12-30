@@ -190,6 +190,42 @@ public class SteeringSlipEstimatorTests
         Assert.That(estimator.Current.IsLooseGroundDetected, Is.False);
     }
 
+    [Test]
+    public void CornerExitSmallWheelAngleWithHitchYawDisturbance_DoesNotCorruptEtaAboveMaxBound()
+    {
+        var config = new KinematicChainConfig { Wheelbase = 3.05, MaxSteerAngleDeg = 38.0 };
+        var estimator = new SteeringSlipEstimator(config);
+        const double dt = 0.05;
+        const double speedMs = 1.79; // 4 mph
+
+        // Establish valid firm/average baseline during a steady right turn
+        double heading = 0.0;
+        for (int i = 0; i < 40; i++)
+        {
+            double kinRate = (speedMs / config.Wheelbase) * Math.Tan(18.0 * DegToRad);
+            double measRate = 0.80 * kinRate;
+            heading = ImplementJointGeometry.NormalizeAngle(heading + measRate * dt);
+            estimator.Update(dt, speedMs, heading, commandedSteerAngleDeg: 18.0, wheelAngleSensorDeg: 18.0, measuredImuYawRateRadS: measRate);
+        }
+        double etaBeforeExit = estimator.Eta;
+        Assert.That(etaBeforeExit, Is.InRange(0.70, 0.90));
+
+        // Simulate corner exit: small wheel angle (<= 4 deg) perturbed by a large straightening hitch yaw moment
+        for (int i = 0; i < 30; i++)
+        {
+            double smallWheelDeg = 3.0;
+            double kinRate = (speedMs / config.Wheelbase) * Math.Tan(smallWheelDeg * DegToRad);
+            double disturbedImuYaw = 1.9 * kinRate;
+            heading = ImplementJointGeometry.NormalizeAngle(heading + disturbedImuYaw * dt);
+            estimator.Update(dt, speedMs, heading, commandedSteerAngleDeg: smallWheelDeg, wheelAngleSensorDeg: smallWheelDeg, measuredImuYawRateRadS: disturbedImuYaw);
+        }
+
+        Assert.That(estimator.Eta, Is.EqualTo(etaBeforeExit).Within(1e-6),
+            "Small corner-exit wheel angles (<= 4 deg) must not update eta under hitch yaw disturbances");
+        Assert.That(estimator.Eta, Is.LessThanOrEqualTo(1.08));
+        Assert.That(estimator.Options.MaxEta, Is.EqualTo(1.08));
+    }
+
     private static double NextGaussian(Random rng, double stdDev)
     {
         double u1 = 1.0 - rng.NextDouble();
