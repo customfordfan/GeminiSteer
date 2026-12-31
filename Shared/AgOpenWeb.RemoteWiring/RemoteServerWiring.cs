@@ -27,6 +27,8 @@ public static partial class RemoteServerWiring
         // "UI thread" marshaller: the HostLoopDispatcher (the dedicated host-loop thread).
         var dispatcher = services.GetRequiredService<IUiDispatcher>();
         var sureTrack = services.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackController>(); // SureTrack rows (#292 / #954)
+        var sureTrackLines = services.GetService<AgOpenWeb.ViewModels.SureTrack.SureTrackLineList>(); // its passes in the all-lines view
+        var jobStrips = services.GetService<AgOpenWeb.Services.Track.JobStripsService>(); // each job's strips, for SureTrack
 
         // AgShareRemote marshals its async cloud-op results back to the UI thread via
         // this dispatcher (this backend's; let go when it stops).
@@ -236,6 +238,11 @@ public static partial class RemoteServerWiring
                             // drawings off takes it no more, ForkExtras.OwnerOf)
                             switch (cmd)
                             {
+                                // the operator's own choice to work without the implement's receiver (the box over the map)
+                                case "implGps.tractorOnly":
+                                    services.GetService<AgOpenWeb.Services.Implement.ImplementReceiverHold>()?.UseTractorOnly();
+                                    server.ResendConfig();
+                                    return;
                                 case "machinePictures.delete":
                                     if (machinePictures is not null)
                                     {
@@ -273,13 +280,6 @@ public static partial class RemoteServerWiring
                                     vm.IsSimulatorEnabled = !vm.IsSimulatorEnabled; return;
                                 case "sim.toggle10x":
                                     vm.IsSimulatorSpeed10x = !vm.IsSimulatorSpeed10x; return;
-                                case "sim.realistic": // arg = 1|0: the sim bar's "Add realistic roll, pitch and side
-                                {                     // draft" (phase 7b; fork only). Not saved; not hardware: the simulator's own.
-                                    var sim = services.GetRequiredService<IGpsSimulationService>();
-                                    sim.IsRealistic = arg == "1";
-                                    services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>().Simulator.IsRealistic = sim.IsRealistic;
-                                    return;
-                                }
                                 case "sim.driveSteering": // arg = 1|0: the simulator moves the real
                                     // steering (a bench test). Not hardware-safe: only what is asked.
                                     vm.RequestSimulatorDrivesSteering(arg == "1"); return;
@@ -458,7 +458,11 @@ public static partial class RemoteServerWiring
                                     vm.DeleteAppliedAreaConfirmed();
                                     // Fork: the job's work time and its time with a section on start again with
                                     // its applied area, also when nothing was painted yet (Sourcery on fork #568).
-                                    if (deletes) fieldProgress.AppliedAreaDeleted();
+                                    if (deletes)
+                                    {
+                                        fieldProgress.AppliedAreaDeleted();
+                                        jobStrips?.AppliedAreaDeleted();
+                                    }
                                     return;
                                 }
                                 case "field.importTracks": // arg = source field name (Tier-1)
@@ -630,12 +634,13 @@ public static partial class RemoteServerWiring
                                     return;
                                 }
                                 case "lines.request": // "show all lines" (fork): every saved line goes to the screens.
-                                    server.SendAllLines(); // looking changes nothing, so also with AutoSteer on
+                                    server.SendAllLines(SureTrackLines(sureTrackLines)); // looking changes nothing, so also with AutoSteer on
                                     return;
                                 case "track.pickAny": // arg = "index,unhide": pick a line from the all-lines view.
                                 {                     // Only with AutoSteer off; a hidden line is shown first when asked.
                                     if (vm.IsAutoSteerEngaged) { server.ShowToast("Turn AutoSteer off to pick a line"); return; }
                                     var pp = arg.Split(',');
+                                    if (int.TryParse(pp[0], out var stPass) && stPass < 0) { sureTrackLines?.Pick(stPass); return; }
                                     if (pp.Length >= 1 && int.TryParse(pp[0], out var pi)
                                         && pi >= 0 && pi < vm.SavedTracks.Count && vm.SavedTracks[pi].IsGuidanceTrack)
                                     {
@@ -677,12 +682,6 @@ public static partial class RemoteServerWiring
                                     }
                                     return;
                                 }
-                                case "suretrack.start":
-                                    sureTrack?.StartRecording(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
-                                    return;
-                                case "suretrack.stop":
-                                    sureTrack?.StopRecording();
-                                    return;
                                 case "suretrack.setVisible": // arg = "rowSetId,0|1"
                                 {
                                     var vp = arg.Split(',');
@@ -692,8 +691,11 @@ public static partial class RemoteServerWiring
                                 case "suretrack.deleteSet": // arg = "rowSetId"
                                     sureTrack?.DeleteRowSet(arg);
                                     return;
-                                case "suretrack.guideEnable": // arg = rowSetId, or empty for the first set
-                                    sureTrack?.EnableGuidance(string.IsNullOrWhiteSpace(arg) ? null : arg.Trim());
+                                case "suretrack.jobs": // the list of jobs opened: read again from the disk
+                                    jobStrips?.RefreshJobs();
+                                    return;
+                                case "suretrack.useJob": // arg = the job's name
+                                    _ = sureTrack?.UseJob(arg);
                                     return;
                                 case "suretrack.guideDisable":
                                     sureTrack?.DisableGuidance();
@@ -704,6 +706,8 @@ public static partial class RemoteServerWiring
                                     return;
                                 case "autosteer.toggle" when sureTrack != null && !vm.IsAutoSteerEngaged && !sureTrack.PrepareEngage():
                                     return; // SureTrack found no row within capture distance and said so
+                                case "track.autoTrack" when sureTrack?.RefusesAutoTrack() == true:
+                                    return; // the SureTrack passes steer, and the operator was told
                                 case "track.finishCurve" when sureTrack is { IsRecordingRow: true }:
                                     sureTrack.FinishRowRecording();
                                     return;
@@ -1548,6 +1552,9 @@ public static partial class RemoteServerWiring
                     // The base of corrections that come by radio (fork only), for the distance to it.
                     if (services.GetService<AgOpenWeb.Services.Gps.RadioCorrectionsService>() is { } radio)
                         server.RadioBaseProvider = () => radio.Base;
+                    // Why work is held off without the implement's receiver, for the box over the map.
+                    if (services.GetService<AgOpenWeb.Services.Implement.ImplementReceiverHold>() is { } receiverHold)
+                        server.ReceiverHoldProvider = () => receiverHold.Problem;
                     // The tram passes highlighted near the pass shown (fork only): the last GPS cycle's, kept as each cycle
                     // ends (the cycle's thread) and read by the Scene's projector, not mirrored through the view model.
                     if (services.GetService<IGpsPipelineService>() is { } tramPipeline)
@@ -1649,9 +1656,8 @@ public static partial class RemoteServerWiring
                     };
 
                     server.HeadlandCanUndoProvider = () => vm.CanUndoHeadland; // #978
-                    server.SureTrackRecordingProvider = () => sureTrack?.IsRecording == true; // Phase 3 (#292 / #954)
                     var sureTrackGuidance = services.GetService<AgOpenWeb.Services.Interfaces.ISureTrackGuidanceService>();
-                    if (sureTrackGuidance is not null)
+                    if (sureTrackGuidance is not null && sureTrack is not null && jobStrips is not null)
                     {
                         var appStateForAp = services.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
                         server.SureTrackGuidanceFingerprintProvider = () =>
@@ -1659,23 +1665,17 @@ public static partial class RemoteServerWiring
                             var snap = sureTrackGuidance.CurrentSnapshot;
                             long h = snap.Version * 31 + (snap.IsEnabled ? 1 : 0);
                             h = h * 31 + sureTrackGuidance.GetPassNumber(appStateForAp.Field.ActiveTrack);
-                            h = h * 31 + appStateForAp.Field.Tracks.Count;
+                            h = h * 31 + sureTrack.JobInUse.GetHashCode();
+                            h = h * 31 + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(jobStrips.Jobs);
                             return h;
                         };
                         server.SureTrackGuidanceProvider = () =>
                         {
-                            var fieldTracks = appStateForAp.Field.Tracks.ToArray();
-                            var rowSets = sureTrackGuidance.GetAvailableRowSets(fieldTracks);
-                            var rowSetDtos = new System.Collections.Generic.List<AgOpenWeb.RemoteServer.RowSetSummaryDto>(rowSets.Count);
-                            for (int i = 0; i < rowSets.Count; i++)
-                            {
-                                var rs = rowSets[i];
-                                rowSetDtos.Add(new AgOpenWeb.RemoteServer.RowSetSummaryDto(
-                                    rs.RowSetId, rs.RowSetName, rs.RowCount, rs.SourcePassCount, rs.NominalRowSpacingMeters));
-                            }
+                            var jobs = jobStrips.Jobs.Select(j => new AgOpenWeb.RemoteServer.SureTrackJobDto(
+                                j.TaskName, j.WorkType, j.LastOpenedAt.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))).ToArray();
 
                             var snap = sureTrackGuidance.IsEnabled
-                                ? sureTrackGuidance.Refresh(fieldTracks)
+                                ? sureTrackGuidance.Refresh(sureTrack.GuidedRows)
                                 : sureTrackGuidance.CurrentSnapshot;
                             if (!snap.IsEnabled)
                             {
@@ -1685,7 +1685,7 @@ public static partial class RemoteServerWiring
                                     0,
                                     System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
                                     System.Array.Empty<System.Collections.Generic.IReadOnlyList<AgOpenWeb.RemoteServer.Vec2Dto>>(),
-                                    rowSetDtos);
+                                    jobs);
                             }
 
                             var activeTrack = appStateForAp.Field.ActiveTrack;
@@ -1717,12 +1717,12 @@ public static partial class RemoteServerWiring
                             }
 
                             return new AgOpenWeb.RemoteServer.SureTrackGuidanceSceneDto(
-                                snap.ActiveRowSetId ?? "",
+                                sureTrack.JobInUse,
                                 snap.Passes.Count,
                                 activePassNum,
                                 passLines,
                                 guessLines,
-                                rowSetDtos);
+                                jobs);
                         };
                     }
                     server.HeadlandSegsProvider = () =>

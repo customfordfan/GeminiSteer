@@ -46,15 +46,21 @@ public sealed class RowSelectionService : IRowSelectionService
         Vec2 pivot,
         double headingRadians,
         double maxCaptureDistanceMeters,
-        double maxHeadingDiffDegrees)
+        double maxHeadingDiffDegrees,
+        double lookAheadMeters = 0)
     {
         if (tracks == null || tracks.Count == 0
             || !double.IsFinite(maxCaptureDistanceMeters) || maxCaptureDistanceMeters <= 0
-            || !double.IsFinite(maxHeadingDiffDegrees) || maxHeadingDiffDegrees <= 0)
+            || !double.IsFinite(maxHeadingDiffDegrees) || maxHeadingDiffDegrees <= 0
+            || !double.IsFinite(lookAheadMeters) || lookAheadMeters < 0)
             return null;
 
         double maxDistSq = maxCaptureDistanceMeters * maxCaptureDistanceMeters;
         double maxHeadingDiffRad = maxHeadingDiffDegrees * Math.PI / 180.0;
+        var look = new Vec2(
+            pivot.Easting + lookAheadMeters * Math.Sin(headingRadians),
+            pivot.Northing + lookAheadMeters * Math.Cos(headingRadians));
+        double reach = maxCaptureDistanceMeters + lookAheadMeters;
 
         lock (_lock)
         {
@@ -73,26 +79,27 @@ public sealed class RowSelectionService : IRowSelectionService
                     continue;
 
                 // Fast AABB rejection before scanning segments.
-                if (pivot.Easting < entry.MinE - maxCaptureDistanceMeters
-                    || pivot.Easting > entry.MaxE + maxCaptureDistanceMeters
-                    || pivot.Northing < entry.MinN - maxCaptureDistanceMeters
-                    || pivot.Northing > entry.MaxN + maxCaptureDistanceMeters)
+                if (pivot.Easting < entry.MinE - reach
+                    || pivot.Easting > entry.MaxE + reach
+                    || pivot.Northing < entry.MinN - reach
+                    || pivot.Northing > entry.MaxN + reach)
                     continue;
 
-                if (!TryFindClosestSegment(track.Points, pivot, bestDistSq,
-                        out double segDistSq, out double segHeading))
-                    continue;
+                if (TryFindClosestSegment(track.Points, look, bestDistSq,
+                        out double segDistSq, out double segHeading, out _, out _))
+                    Take(track, segDistSq, segHeading);
 
-                double diff = NormalizeAngleDiff(headingRadians, segHeading);
-                bool sameWay = diff <= Math.PI / 2.0;
-                double alignedDiff = sameWay ? diff : Math.PI - diff;
-                if (alignedDiff > maxHeadingDiffRad)
-                    continue;
-
-                bestTrack = track;
-                bestDistSq = segDistSq;
-                bestHeadingDiffRad = alignedDiff;
-                bestSameWay = sameWay;
+                // The row the pivot is beside: where the tractor will be from it, following its shape.
+                if (lookAheadMeters > 0
+                    && TryFindClosestSegment(track.Points, pivot, reach * reach,
+                        out _, out double besideHeading, out var nearest, out bool pastEnd)
+                    && !pastEnd)
+                {
+                    double right = (pivot.Easting - nearest.Easting) * Math.Cos(besideHeading)
+                        - (pivot.Northing - nearest.Northing) * Math.Sin(besideHeading);
+                    double then = right + lookAheadMeters * Math.Sin(headingRadians - besideHeading);
+                    if (then * then <= bestDistSq) Take(track, then * then, besideHeading);
+                }
             }
 
             if (bestTrack == null)
@@ -103,6 +110,20 @@ public sealed class RowSelectionService : IRowSelectionService
                 Math.Sqrt(bestDistSq),
                 bestHeadingDiffRad * 180.0 / Math.PI,
                 bestSameWay);
+
+            void Take(TrackModel track, double distSq, double rowHeading)
+            {
+                double diff = NormalizeAngleDiff(headingRadians, rowHeading);
+                bool sameWay = diff <= Math.PI / 2.0;
+                double alignedDiff = sameWay ? diff : Math.PI - diff;
+                if (alignedDiff > maxHeadingDiffRad)
+                    return;
+
+                bestTrack = track;
+                bestDistSq = distSq;
+                bestHeadingDiffRad = alignedDiff;
+                bestSameWay = sameWay;
+            }
         }
     }
 
@@ -138,13 +159,17 @@ public sealed class RowSelectionService : IRowSelectionService
 
     private static bool TryFindClosestSegment(
         List<Vec3> points,
-        Vec2 pivot,
+        Vec2 from,
         double maxDistSq,
         out double bestDistSq,
-        out double bestSegmentHeading)
+        out double bestSegmentHeading,
+        out Vec2 closest,
+        out bool pastEnd)
     {
         bestDistSq = maxDistSq;
         bestSegmentHeading = 0;
+        closest = default;
+        pastEnd = false; // the nearest place is one of the row's ends, and it lies on beyond it
         bool found = false;
 
         for (int i = 0; i < points.Count - 1; i++)
@@ -157,20 +182,23 @@ public sealed class RowSelectionService : IRowSelectionService
             if (lenSq < 1e-10)
                 continue;
 
-            double t = ((pivot.Easting - a.Easting) * dx + (pivot.Northing - a.Northing) * dy) / lenSq;
+            double t = ((from.Easting - a.Easting) * dx + (from.Northing - a.Northing) * dy) / lenSq;
+            bool beyond = (i == 0 && t < 0.0) || (i == points.Count - 2 && t > 1.0);
             if (t < 0.0) t = 0.0;
             else if (t > 1.0) t = 1.0;
 
             double cx = a.Easting + t * dx;
             double cy = a.Northing + t * dy;
-            double ddx = pivot.Easting - cx;
-            double ddy = pivot.Northing - cy;
+            double ddx = from.Easting - cx;
+            double ddy = from.Northing - cy;
             double distSq = ddx * ddx + ddy * ddy;
 
             if (distSq <= bestDistSq)
             {
                 bestDistSq = distSq;
                 bestSegmentHeading = Math.Atan2(dx, dy);
+                closest = new Vec2(cx, cy);
+                pastEnd = beyond;
                 found = true;
             }
         }

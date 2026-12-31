@@ -29,6 +29,10 @@ public enum DataFinding : byte
     Whole = 8,
     /// <summary>Sentences that arrived damaged (a failed checksum, fields that do not read).</summary>
     Damaged = 9,
+    /// <summary>A position that is heard and used.</summary>
+    Used = 10,
+    /// <summary>A position that is missing, or can't be used.</summary>
+    NotUsed = 11,
 }
 
 /// <summary>One sensor's judgement, as the operator's screens are given it.</summary>

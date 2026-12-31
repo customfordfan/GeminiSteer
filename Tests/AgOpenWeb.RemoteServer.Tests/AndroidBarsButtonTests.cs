@@ -34,10 +34,10 @@ public class AndroidBarsButtonTests
             """);
         Assert.That(r.Split('|'), Is.EqualTo(new[]
         {
-            "start drawn:exit bars=false asked= fs=0 html=",       // full screen as the app opens: the icon to leave it
-            "first tap drawn:exit bars=false asked= fs=0 html=",
-            "press drawn:enter bars=true asked=true fs=0 html=android-bars", // the bars shown, the page between them
-            "again drawn:exit bars=false asked=true,false fs=0 html=",
+            "start drawn:exit bars=false asked= fs=0 html=android-app",       // full screen as the app opens: the icon to leave it
+            "first tap drawn:exit bars=false asked= fs=0 html=android-app",
+            "press drawn:enter bars=true asked=true fs=0 html=android-app,android-bars", // the bars shown, the page between them
+            "again drawn:exit bars=false asked=true,false fs=0 html=android-app",
         }));
     }
 

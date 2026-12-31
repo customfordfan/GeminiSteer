@@ -374,17 +374,9 @@ body.maptap #ck { cursor: crosshair; }
 .sim-drive { display: none; padding: 0 8px; }
 .sim-drive.show { display: inline-block; }
 .sim-drive.on { background: #c0392b; border-color: #ff6b5e; color: #fff; }
-/* Realistic roll, pitch and side draft (phase 7b): a tick box, its words on two short lines. */
-.sim-real { display: flex; align-items: center; gap: 5px; height: 40px; padding: 0 6px; border-radius: 6px;
-  background: rgba(var(--ov),0.06); color: var(--text-muted); font: 600 11px/1.15 system-ui, sans-serif;
-  cursor: pointer; }
-.sim-real span { max-width: 118px; }
-.sim-real input { width: 20px; height: 20px; margin: 0; accent-color: #1f8f3f; cursor: pointer; }
-.sim-real.on { color: var(--text); }
 .sim-sep { width: 1px; height: 28px; background: var(--border); margin: 0 2px; }
 .sim-slider { width: 150px; accent-color: #4A90D9; cursor: pointer; }
 .sim-val { width: 46px; text-align: center; color: var(--text-muted); font: 600 11px ui-monospace, monospace; }
-.sim-speed { width: 78px; text-align: center; color: var(--text); font: 700 12px system-ui, sans-serif; }
 /* Launcher chip — visible only while the sim bar is closed (top stack slot). */
 #sim-launch { display: none; height: 34px; padding: 0 16px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--chip-bg); color: var(--text-2);
@@ -399,26 +391,36 @@ body.maptap #ck { cursor: crosshair; }
 #sectionbar.open { display: flex; }
 #sectionbar.locked { opacity: 0.5; } /* dimmed when this client doesn't hold control */
 #sectionbar .sec-row { display: flex; gap: 3px; }
-/* The collapse button: a small arrow in a gutter at the strip's left edge, out of the flow, so it adds no height
-   (fold / open the section buttons). */
-#sectionbar { position: relative; padding-left: 52px; }
-#sectionbar .sec-handle { position: absolute; left: 4px; top: 0; bottom: 0; width: 44px; padding: 0; margin: 0;
-  background: none; border: 0; cursor: pointer; color: var(--text-muted); font: 700 16px system-ui, sans-serif;
-  display: flex; align-items: center; justify-content: center; touch-action: manipulation; }
-/* The arrow is drawn, not a character: a chevron down while open (fold them), up while folded (bring them back). */
-#sectionbar .sec-handle::before { content: ''; width: 13px; height: 13px; margin-top: -7px;
-  border-right: 3px solid currentColor; border-bottom: 3px solid currentColor; transform: rotate(45deg); }
-#sectionbar.minimized .sec-handle::before { margin-top: 7px; transform: rotate(-135deg); }
-#sectionbar .sec-btn { width: 46px; height: 40px; border: 2px solid var(--bg-sunken); border-radius: 0;
+/* A narrow screen (a phone, a tablet held upright): the strip is never wider than the map, and the section
+   buttons share the width, however many there are. */
+#sectionbar { width: max-content; max-width: calc(100 * var(--vw) - var(--win-sal) - var(--win-sar)); box-sizing: border-box; }
+#sectionbar .sec-row { width: 100%; justify-content: center; }
+/* The collapse button: a tile in a gutter at the strip's left edge, out of the flow, so it adds no height (fold /
+   open the section buttons). Square and edged as a section button, and its mark is made of little sections, so it
+   is not taken for the bar-hiding arrows (js/bar-folds.js). */
+#sectionbar { position: relative; padding-left: 58px; }
+#sectionbar .sec-handle { position: absolute; left: 6px; top: 8px; bottom: 8px; width: 44px; padding: 0; margin: 0;
+  box-sizing: border-box; background: rgba(var(--ov),0.14); border: 2px solid var(--bg-sunken); border-radius: 0;
+  cursor: pointer; color: var(--text); display: flex; align-items: center; justify-content: center;
+  touch-action: manipulation; }
+/* Three little sections: squashed to a line while open (tap: fold them), standing while folded (tap: open them). */
+#sectionbar .sec-handle::before { content: ''; width: 28px; height: 6px;
+  background: linear-gradient(90deg, currentColor 8px, transparent 8px 10px, currentColor 10px 18px,
+    transparent 18px 20px, currentColor 20px); }
+#sectionbar.minimized .sec-handle::before { height: 20px; }
+#sectionbar .sec-btn { width: 46px; min-width: 0; flex-shrink: 1; overflow: hidden; height: 40px; border: 2px solid var(--bg-sunken); border-radius: 0;
   color: #202020; font: 700 13px system-ui, sans-serif; cursor: pointer; padding: 0; }
 /* Folded: each section button shrinks to a bar its own width and colour (the colour is set per button by
    renderSectionBar), so the strip reads as the buttons shrunk to a line. The ISOBUS cells are left out. */
-#sectionbar.minimized { padding: 2px 8px 2px 52px; gap: 0; min-height: 44px; justify-content: center;
+#sectionbar.minimized { padding: 0 8px 0 58px; gap: 0; min-height: 40px; justify-content: center;
   background: none; border-color: transparent; box-shadow: none; }
 #sectionbar.minimized .sec-iso { display: none; }
 #sectionbar.minimized .sec-row { align-items: center; }
 #sectionbar.minimized .sec-btn { height: 5px; min-height: 0; padding: 0; border: 0; border-radius: 0;
   font-size: 0; color: transparent; pointer-events: none; }
+/* Folded, the stack closes up: no gap between the bottom bar, the strip and the simulator bar. */
+#bottomstack:has(#sectionbar.minimized) { gap: 0; }
+#sectionbar.minimized .sec-handle { top: 0; bottom: 0; }
 /* What the ISOBUS implement reports for its own sections, under the buttons (#312). */
 #sectionbar .sec-iso { display: flex; align-items: center; gap: 6px; align-self: stretch; }
 #sectionbar .sec-iso-label { color: var(--text-muted); font: 600 10px system-ui, sans-serif; }
@@ -464,8 +466,12 @@ body.maptap #ck { cursor: crosshair; }
 /* Bar chrome + button look match the left nav (the canonical style). */
 #bottomnav .bn-bar { display: flex; gap: 6px; padding: 8px; border-radius: 10px 10px 0 0;
   background: var(--float-bg); border: 1px solid var(--border-2); border-bottom: 0;
-  box-shadow: 0 6px 20px rgba(0,0,0,0.5); }
-#bottomnav .bn-btn { width: 56px; height: 56px; border: 0; border-radius: 8px; padding: 8px;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+  /* Too many buttons for the screen: the bar scrolls sideways between the two side bars. */
+  max-width: calc(100 * var(--vw) - 180px - var(--win-sal) - var(--win-sar)); overflow-x: auto; overflow-y: hidden;
+  touch-action: pan-x; overscroll-behavior: contain; scrollbar-width: none; }
+#bottomnav .bn-bar::-webkit-scrollbar { display: none; }
+#bottomnav .bn-btn { flex: none; width: 56px; height: 56px; border: 0; border-radius: 8px; padding: 8px;
   background: rgba(var(--ov),0.08); color: var(--text); cursor: pointer; box-sizing: border-box;
   font: 700 16px system-ui, sans-serif; display: flex; align-items: center; justify-content: center; }
 #bottomnav .bn-btn:hover { background: rgba(var(--ov),0.16); }
@@ -575,3 +581,21 @@ body.maptap #ck { cursor: crosshair; }
 #rn-alllines.on { box-shadow: 0 0 0 3px rgb(255,226,60); }
 #dlgc-ok.danger { background: #b02a2a !important; border-color: #e66e6e !important; color: #fff !important; }
 #al-use.al-off, #al-delete.al-off { opacity: 0.4; }
+
+/* Phones (narrow screens): the bottom bars use the whole width, and what does not fit scrolls or wraps
+   instead of running off the screen. Layout only; wider screens are untouched. */
+@media (max-width: 700px) {
+  #bottomstack { left: var(--map-l, 0px); right: var(--map-r, 0px); transform: none;
+    align-items: stretch; gap: 4px; }
+  #simbar { flex-wrap: wrap; justify-content: center; border-radius: 10px 10px 0 0; }
+  #simbar .sim-slider { flex: 1 1 120px; min-width: 100px; width: auto; }
+  #sectionbar { width: auto; padding-right: 4px; padding-left: 54px; }
+  #sectionbar .sec-handle { left: 4px; }
+  #sectionbar.minimized { padding-right: 4px; padding-left: 54px; }
+  #sectionbar .sec-row { gap: 1px; }
+  #sectionbar .sec-btn { font-size: 10px; border-width: 1px; }
+  #bottomnav .bn-bar { box-sizing: border-box; width: 100%; overflow-x: auto; border-radius: 0;
+    -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  #bottomnav .bn-bar::-webkit-scrollbar { display: none; }
+  #bottomnav .bn-btn { flex: 0 0 auto; width: 52px; height: 52px; padding: 6px; }
+}

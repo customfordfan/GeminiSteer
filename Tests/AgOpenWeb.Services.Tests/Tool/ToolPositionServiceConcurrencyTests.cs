@@ -200,7 +200,8 @@ public class ToolPositionServiceConcurrencyTests
         var service = new ToolPositionService(ConfigurationStore.Instance);
         Assert.That(service.Pose.HasPosition, Is.False);
         service.Update(new Vec3(1, 2, 0), 0);
-        Assert.That(service.Pose with { Rig = 0 }, Is.EqualTo(new ToolPose(service.ToolPosition, service.ToolHeading, true)));
+        Assert.That(service.Pose with { Rig = 0 },
+            Is.EqualTo(new ToolPose(service.ToolPosition, service.ToolHeading, true) { Pivot = new Vec3(1, 2, 0) }));
     }
 
     [Test]

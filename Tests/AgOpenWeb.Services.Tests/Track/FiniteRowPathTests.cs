@@ -145,4 +145,71 @@ public class FiniteRowPathTests
         var hidden = svc.FindNearestRow(tracks, new Vec2(2.9, 40.0), 0.0, 1.0, 30.0);
         Assert.That(hidden, Is.Null);
     }
+
+    [Test]
+    public void A_look_ahead_finds_the_row_the_tractor_is_heading_for()
+    {
+        var svc = new RowSelectionService();
+        var row1 = MakeNorthRow("Row 1", 0.0);
+        var row2 = MakeNorthRow("Row 2", 6.0);
+        var tracks = new List<TrackModel> { row1, row2 };
+        double heading = 25.0 * Math.PI / 180.0;
+
+        // 1 m over from row 1, turned towards row 2: 9 m on, 4.8 m over from row 1.
+        Assert.Multiple(() =>
+        {
+            Assert.That(svc.FindNearestRow(tracks, new Vec2(1.0, 40.0), heading, 6, 30)!.Value.Track, Is.SameAs(row1));
+            Assert.That(svc.FindNearestRow(tracks, new Vec2(1.0, 40.0), heading, 6, 30, 9)!.Value.Track, Is.SameAs(row2));
+            // The same driving south: the look is the way the tractor faces.
+            Assert.That(svc.FindNearestRow(tracks, new Vec2(1.0, 60.0), Math.PI - heading, 6, 30, 9)!.Value.Track, Is.SameAs(row2));
+        });
+    }
+
+    [Test]
+    public void A_look_ahead_finds_a_row_that_starts_ahead_and_keeps_the_one_driven_to_its_end()
+    {
+        var svc = new RowSelectionService();
+        var row = MakeNorthRow("Row", 0.0);
+        double start = row.Points[0].Northing, end = row.Points[^1].Northing;
+        // The row beside it runs on past this one's end.
+        var longer = TrackModel.FromRow("Longer", new List<Vec3>
+        {
+            new(6, start, 0), new(6, end, 0), new(6, end + 50, 0),
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(svc.FindNearestRow([row], new Vec2(0.2, start - 9), 0, 1.5, 30), Is.Null, "not there yet");
+            Assert.That(svc.FindNearestRow([row], new Vec2(0.2, start - 9), 0, 1.5, 30, 9)?.Track, Is.SameAs(row));
+            Assert.That(svc.FindNearestRow([row, longer], new Vec2(0, end - 1), 0, 6, 30, 9)?.Track, Is.SameAs(row),
+                "a metre before its end, it is still the row driven");
+        });
+    }
+
+    [Test]
+    public void A_look_ahead_keeps_the_row_driven_round_a_bend()
+    {
+        // Two rows 3 m apart round a tight bend, the tractor on the outer one: 9 m straight ahead is outside the bend,
+        // and round the inner one it is nearest the outer.
+        static TrackModel Arc(string name, double radius)
+        {
+            var pts = new List<Vec3>();
+            for (int d = 0; d <= 90; d += 2)
+            {
+                double a = d * Math.PI / 180.0;
+                pts.Add(new Vec3(-radius * Math.Cos(a), radius * Math.Sin(a), a));
+            }
+            return TrackModel.FromRow(name, pts);
+        }
+        var svc = new RowSelectionService();
+        var inner = Arc("Inner", 12);
+        var outer = Arc("Outer", 15);
+        foreach (var (row, r) in new[] { (inner, 12.0), (outer, 15.0) })
+            for (int d = 4; d <= 86; d += 4)
+            {
+                double a = d * Math.PI / 180.0;
+                var at = new Vec2(-r * Math.Cos(a), r * Math.Sin(a));
+                Assert.That(svc.FindNearestRow([outer, inner], at, a, 3, 30, 9)?.Track, Is.SameAs(row), $"{row.Name} at {d}");
+            }
+    }
 }

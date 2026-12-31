@@ -221,6 +221,16 @@ public static partial class RemoteServerWiring
         return null;
     }
 
+    /// <summary>SureTrack's passes as the "show all lines" view takes them; null while they are not in use.</summary>
+    private static AgOpenWeb.RemoteServer.SureTrackLinesDto? SureTrackLines(AgOpenWeb.ViewModels.SureTrack.SureTrackLineList? source)
+    {
+        if (source?.Build() is not { } made) return null;
+        var passes = made.Passes.Select(l => new AgOpenWeb.RemoteServer.AllLineDto(l.Index, l.Track.Name, (int)l.Track.Type,
+            Visible: true, l.Active,
+            l.Track.Points.Select(p => new AgOpenWeb.RemoteServer.Vec2Dto(p.Easting, p.Northing)).ToList())).ToList();
+        return new AgOpenWeb.RemoteServer.SureTrackLinesDto(passes, made.SavedRows);
+    }
+
     // Config bridge (Phase 9a+): apply one "key:value" config write from the web client.
     // Device settings (e.g. units) persist immediately via SaveAppSettings; profile
     // settings (vehicle dims) take live effect only — the client persists them with a

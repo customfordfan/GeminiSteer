@@ -74,6 +74,17 @@
 #twolinks.show { display: block; }
 #twolinks .gl-title { font: 800 26px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 10px; }
 #twolinks .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
+/* The same box, with a button: it takes taps, and sits a little up so the tractor stays in sight. */
+#implhold { position: fixed; top: 34%; left: calc(50% + var(--map-dx)); transform: translate(-50%, -50%); z-index: 9;
+  width: min(420px, calc(100 * var(--vw) - var(--map-l) - var(--map-r) - 32px)); padding: 18px 22px; border-radius: 14px; display: none;
+  background: rgba(190,24,24,0.94); border: 2px solid #ff8a8a; color: #fff; text-align: center;
+  box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
+#implhold.show { display: block; }
+#implhold .gl-title { font: 800 24px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 8px; }
+#implhold .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
+#implhold button { margin-top: 14px; min-height: 48px; padding: 0 22px; border-radius: 10px; border: 2px solid #fff;
+  background: #fff; color: #8f1414; font: 700 17px system-ui, sans-serif; }
+#implhold button:disabled { opacity: 0.5; }
 #gpslost .gl-title { font: 800 28px system-ui, sans-serif; letter-spacing: 0.02em; margin-bottom: 10px; }
 #gpslost .gl-body { font: 500 16px/1.4 system-ui, sans-serif; }
 #hwmsg { position: fixed; top: calc(var(--bar-bottom) + 50px); left: calc(50% + var(--map-dx)); transform: translateX(-50%);
@@ -132,19 +143,24 @@
 .dlg-mode .dlg-bigtxt { font: 800 24px system-ui, sans-serif; color: var(--text); }
 .dlg-mode.disabled { opacity: 0.4; pointer-events: none; }
 /* Tracks manager — toolbar + list. */
-.trk-toolbar { display: flex; gap: 6px; align-items: center; background: rgba(var(--ov),0.05);
+.trk-toolbar { display: flex; gap: 4px; align-items: center; background: rgba(var(--ov),0.05);
   border-radius: 8px; padding: 5px; margin-bottom: 12px; }
 .trk-tool { width: 44px; height: 40px; border-radius: 6px; border: 1px solid var(--border);
   background: rgba(var(--ov),0.04); cursor: pointer; display: flex; align-items: center; justify-content: center; }
 .trk-tool img { width: 26px; height: 26px; object-fit: contain; }
 .trk-tool.disabled { opacity: 0.4; pointer-events: none; }
-.trk-sep { width: 1px; height: 28px; background: var(--border); margin: 0 4px; }
+.trk-sep { width: 1px; height: 28px; background: var(--border); margin: 0 2px; }
 .trk-head { display: grid; grid-template-columns: 1fr 90px 60px; padding: 6px 10px;
   color: var(--text-muted); font: 600 12px system-ui, sans-serif; background: rgba(var(--ov),0.04);
   border-radius: 6px 6px 0 0; }
 .trk-head span:nth-child(2), .trk-head span:nth-child(3) { text-align: center; }
-/* Record and Guide, on the dialog's dark ground (the browser's own button is white). */
-.trk-apbar .dlg-btn, .trk-apgbar .dlg-btn { background: rgba(var(--ov),0.10); color: var(--text); }
+/* The jobs SureTrack lines can be made from, on the dialog's dark ground (the browser's own button is white). */
+.st-jobs { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; margin: 8px 0; }
+.st-jobs .st-job { display: flex; flex-direction: column; align-items: flex-start; flex: none; gap: 2px; text-align: left;
+  background: rgba(var(--ov),0.10); color: var(--text); }
+.trk-tool.on, .st-jobs .st-job.on { outline: 2px solid #0284c7; outline-offset: -2px; }
+.trk-tool svg { display: block; margin: auto; }
+.st-job span { font-weight: 400; color: var(--text-dim); }
 .trk-list { max-height: 300px; min-height: 120px; overflow-y: auto; border: 1px solid var(--border);
   border-top: 0; border-radius: 0 0 6px 6px; }
 .trk-row { display: grid; grid-template-columns: 28px 1fr 90px 60px; align-items: center;

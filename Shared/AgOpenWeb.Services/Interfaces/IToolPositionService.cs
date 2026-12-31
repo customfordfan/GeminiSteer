@@ -17,6 +17,9 @@ public readonly record struct ToolPose(Vec3 Position, double Heading, bool HasPo
     /// with other settings, so a change of the settings shows with the place it moves, however late the 100 Hz
     /// update that takes it comes (Sourcery on fork #686). 0 from a service that does not stamp.</summary>
     public int Rig { get; init; }
+
+    /// <summary>The tractor's pivot and heading the update was given (fork only).</summary>
+    public Vec3 Pivot { get; init; }
 }
 
 /// <summary>

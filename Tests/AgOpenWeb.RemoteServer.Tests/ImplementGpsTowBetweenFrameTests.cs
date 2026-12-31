@@ -70,7 +70,7 @@ public class ImplementGpsTowBetweenFrameTests
     }
 
     [Test]
-    public void The_status_frame_ends_with_the_sim_bars_realistic_roll_pitch_and_side_draft()
+    public void The_status_frame_says_the_simulator_drives_with_realistic_roll_pitch_and_side_draft()
     {
         var status = Projector().BuildStatus();
         Assert.Multiple(() =>

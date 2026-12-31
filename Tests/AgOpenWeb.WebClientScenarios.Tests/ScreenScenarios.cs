@@ -39,8 +39,8 @@ public static class ScreenScenarios
             s => OneScreenAsync(run, s, "S1", d, "en-US"));
 
         await run.ScenarioAsync(Group, "S3", "Tick boxes the host answers",
-            "The tick boxes whose choice the host keeps (the sim bar's realistic roll, pitch and side draft; Network IO's "
-            + "Steer the tractor for the implement), tapped on and off: does each show the host's choice, from the tap on?",
+            "The tick box whose choice the host keeps (Network IO's Steer the tractor for the implement), tapped on and off: "
+            + "does it show the host's choice, from the tap on?",
             s => HostAnsweredBoxesAsync(run, s));
 
         await run.ScenarioAsync(Group, "S2", "10\" tablet in Portuguese",
@@ -54,7 +54,7 @@ public static class ScreenScenarios
     }
 
     /// <summary>S3: a tick box whose choice the host keeps must show that choice, and the one just tapped while the host
-    /// answers. Drawn from the last Status frame on every frame, the sim bar's box went back for a moment after each tap;
+    /// answers. Drawn from the last Status frame on every frame, a box goes back for a moment after each tap;
     /// Network IO's steering switch kept the page's own value while it had the focus, so once switched off it stayed
     /// ticked, and the next tap sent "off" again (T, 11 Dec 2026).</summary>
     private static async Task HostAnsweredBoxesAsync(Run run, Scenario s)
@@ -66,14 +66,6 @@ public static class ScreenScenarios
         await run.Rig.SetSpeedAsync(0);
         try
         {
-            // The sim bar's box.
-            if (!await screen.EvalAsync<bool>("() => !!(statusBar && statusBar.simPanelVisible !== false)"))
-                await screen.SendAsync("sim.togglePanel");
-            if (!await screen.WaitForAsync("statusBar && statusBar.simPanelVisible !== false", 3000)) { s.Harness("the sim bar did not open"); return; }
-            foreach (bool want in new[] { true, false })
-                await BoxFollowsAsync(run, s, screen, "#sim-real", "#sim-real input", want, "the sim bar's realistic box",
-                    () => run.Rig.State.Simulator.IsRealistic == want);
-
             // Network IO's steering switch, with the implement's GPS on.
             await screen.SendAsync("config.set|conn.implementGpsEnabled:1");
             await screen.EvalAsync<object?>("() => { lnCloseAll(); return null; }");
@@ -91,7 +83,6 @@ public static class ScreenScenarios
         {
             await screen.SendAsync("implementSteer.set|0");
             await screen.SendAsync("config.set|conn.implementGpsEnabled:0");
-            await screen.SendAsync("sim.realistic|0");
             await screen.EvalAsync<object?>("() => { lnCloseAll(); return null; }");
         }
     }

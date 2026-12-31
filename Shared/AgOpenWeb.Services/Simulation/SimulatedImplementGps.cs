@@ -11,7 +11,7 @@ using AgOpenWeb.Models.ImplementSteer;
 namespace AgOpenWeb.Services.Simulation;
 
 /// <summary>
-/// The implement's GPS for the simulator without the realistic tick box (fork only; T, 11 Dec 2026: "it says no implement
+/// The implement's GPS for the simulator with the realistic simulation off, as in a test rig (fork only; T, 11 Dec 2026: "it says no implement
 /// GPS when I try to engage AutoSteer in the simulator"). Only the realistic simulation sent the implement board's
 /// sentences, so with the box unticked steering for the implement had no implement fix and took AutoSteer off as soon as it
 /// went on. With Network IO › Implement GPS on, this follows the implement of the profiles behind the simulated tractor
@@ -59,9 +59,10 @@ public sealed class SimulatedImplementGps
     /// <paramref name="dtSeconds"/> of driving that brought the tractor's rear axle to <paramref name="pivot"/> facing
     /// <paramref name="headingRadians"/>, at <paramref name="speedMs"/> (negative in reverse) with its wheels at
     /// <paramref name="wheelDeg"/>. Returns the board's sentence when one is due, else null (and always null with
-    /// Implement GPS off).
+    /// Implement GPS off). One due with <paramref name="maySend"/> false waits for the next step that may send.
     /// </summary>
-    public string? Step(Wgs84 pivot, double headingRadians, double speedMs, double wheelDeg, double dtSeconds, double antennaAltitude)
+    public string? Step(Wgs84 pivot, double headingRadians, double speedMs, double wheelDeg, double dtSeconds, double antennaAltitude,
+        bool maySend = true)
     {
         var c = _config.Connections;
         if (!c.ImplementGpsEnabled) { _placed = false; return null; }
@@ -75,6 +76,10 @@ public sealed class SimulatedImplementGps
         if (_geometry is null || stamp != _stamp)
         {
             _geometry = ProfileChain.From(v, t, c, g, _config.AutoSteer).Geometry;
+            // a trailed implement's antenna not measured: at its axle, as the realistic simulation puts it. At 0 it stood
+            // on the pin, where no heading can be taken from it, and the implement never had a place.
+            if (_geometry is { Kind: ChainKind.Trailed or ChainKind.TowBetween, ImplementAntenna: { Behind: <= 0 } antenna })
+                _geometry = _geometry with { ImplementAntenna = antenna with { Behind = _geometry.ToolToAxle } };
             _stamp = stamp;
             _placed = false;
         }
@@ -114,7 +119,7 @@ public sealed class SimulatedImplementGps
         var w = ChainModel.WorkingPoint(_s, _geometry);
         Working = (w.E, w.N);
         _sinceS += dtSeconds;
-        if (_sinceS + 1e-9 < RealisticSimulation.ImplementPeriodS) return null;
+        if (_sinceS + 1e-9 < RealisticSimulation.ImplementPeriodS || !maySend) return null;
         _sinceS %= RealisticSimulation.ImplementPeriodS;
         var (ae, an, ah) = Antenna;
         if (!double.IsFinite(ae) || !double.IsFinite(an)) return null;
@@ -126,8 +131,8 @@ public sealed class SimulatedImplementGps
         return Panda(_sentence, ll, up, speedMs, 0, speedMs > 0, c, double.IsFinite(ah) ? ah * 180 / Math.PI : double.NaN);
     }
 
-    /// <summary>The implement board's <c>$PANDA</c> (no time: the simulator's fixes have none, and the app pairs such a
-    /// fix with the tractor's latest; W1 in work). With <paramref name="imuHeadingDeg"/> a board with an IMU: its heading
+    /// <summary>The implement board's <c>$PANDA</c> (no time in it: the simulator's clock goes beside it,
+    /// <see cref="GpsSimulationService.ImplementSentence"/>; W1 in work). With <paramref name="imuHeadingDeg"/> a board with an IMU: its heading
     /// and its roll, with the operator's roll settings undone, so the app's roll used is the implement's own. Without one
     /// (NaN) a board with no IMU: heading 65535, and the app reads no roll from it (as from the AiO firmware, whose roll
     /// field means nothing without an IMU), so the steering borrows the tractor's.</summary>

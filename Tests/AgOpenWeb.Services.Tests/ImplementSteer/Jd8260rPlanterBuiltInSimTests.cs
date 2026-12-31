@@ -190,7 +190,7 @@ public class Jd8260rPlanterBuiltInSimTests
             {
                 IsRealistic = isRealistic
             };
-            Simulator.ImplementSentence += sentence =>
+            Simulator.ImplementSentence += (sentence, _) =>
             {
                 byte[] bytes = Encoding.ASCII.GetBytes(sentence);
                 if (ImplementGpsSentence.TryParse(bytes, out var fix))

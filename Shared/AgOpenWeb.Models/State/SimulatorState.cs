@@ -36,7 +36,7 @@ public sealed class SimulatorState
     /// and the wheels that follow AutoSteer are the simulator's.</summary>
     public bool SteersModule { get; set; }
 
-    /// <summary>The sim bar's "Add realistic roll, pitch and side draft" (phase 7b; fork only): a copy of
-    /// <c>IGpsSimulationService.IsRealistic</c> for the screens, set where the command sets it.</summary>
+    /// <summary>The simulator drives with realistic roll, pitch and side draft (phase 7b; fork only): a copy of
+    /// <c>IGpsSimulationService.IsRealistic</c> for the screens, set as the backend starts.</summary>
     public bool IsRealistic { get; set; }
 }

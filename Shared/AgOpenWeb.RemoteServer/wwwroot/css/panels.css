@@ -2,12 +2,17 @@
    Field Operations, the app menu, the steer wizard, vehicle and tool config, the picker hub. */
 
 /* Left nav — vertical button bar + non-modal flyout panels. */
-#leftnav { position: fixed; left: var(--sal); top: calc(var(--bar-bottom) + 10px); display: flex; flex-direction: column;
+/* In the Android app the left bar stays at the screen's edge, under the camera cut-out, not beside it. */
+html.android-app { --nav-l: var(--map-l); }
+#leftnav { position: fixed; left: var(--nav-l, var(--sal)); top: calc(var(--bar-bottom) + 10px); display: flex; flex-direction: column;
   gap: 6px; padding: 8px 8px 8px 0; background: var(--float-bg);
   border: 1px solid var(--border-2); border-left: 0; border-radius: 0 10px 10px 0; z-index: 32;
   /* At a big UI size the bar can be taller than the screen: it scrolls instead. */
   max-height: calc(100 * var(--vh) - var(--bar-bottom) - 44px - var(--sab)); overflow-y: auto; scrollbar-width: none; }
 #leftnav::-webkit-scrollbar, #rightnav::-webkit-scrollbar { display: none; }
+/* A finger drags the side bars up and down when they are taller than the screen, and does not drag the page. */
+#leftnav, #rightnav { touch-action: pan-y; overscroll-behavior: contain; }
+#leftnav .ln-btn, #rightnav .rn-btn { flex: none; }
 /* Transparent light-dismiss scrim behind an open chain panel: map stays visible,
    an outside tap closes the chain and is CONSUMED (no map pan / no background
    actuation) — the blocking safety, minus the dimming. Sits above the map +
@@ -20,7 +25,7 @@
 .ln-btn:hover { background: rgba(var(--ov),0.16); }
 .ln-btn.active { background: var(--sel); }
 .ln-ic { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
-.ln-panel { position: fixed; left: calc(80px + var(--sal)); top: calc(var(--bar-bottom) + 10px); display: none; min-width: 220px;
+.ln-panel { position: fixed; left: calc(80px + var(--nav-l, var(--sal))); top: calc(var(--bar-bottom) + 10px); display: none; min-width: 220px;
   /* Kept inside the screen (left/top offset, 30px padding + border, 16px gutter) and
      scrolled when taller: at a bigger UI size the dialogs no longer fit as drawn. */
   max-width: calc(100 * var(--vw) - 126px - var(--win-sal) - var(--win-sar));

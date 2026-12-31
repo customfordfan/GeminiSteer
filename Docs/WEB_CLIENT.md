@@ -25,6 +25,16 @@ landscape ones; smaller screens, portrait and phones are out of scope. A handhel
 want a layout of its own with fewer, larger controls, not this one made smaller. The web client
 harness checks the target screen (`Tests/AgOpenWeb.WebClientScenarios.Tests`, S1).
 
+What a smaller screen does get is room for the map (`js/bar-folds.js`): the left, right and bottom bars each have a tab,
+48 px for a finger and drawn narrower, that folds the bar away and brings it back. The device's screen decides
+(`isSmallScreen`: its longer side under 1280 or its shorter one under 800 CSS px), not the window; on the target screen
+and larger there are no tabs and every bar shows. The choice is the browser's own (`localStorage`). The right bar
+folded keeps its AutoSteer button: what stops the machine is never folded away. Test: `BarFoldTests`.
+
+A bar with more buttons than the screen has room for scrolls under a finger, and the finger that scrolls it presses
+nothing (`js/bar-scroll.js`): the bars' buttons act on `pointerdown`, so on such a bar a touch is held and given to the
+button as the finger lifts where it came down. AutoSteer that is on still goes off at once. Test: `BarScrollTests`.
+
 It is used with a finger. A `title` (a tooltip) shows only under a mouse, never on a tablet, so
 the words of a button go on the button (an icon with its words under it), and its title only
 says more. The boundary menu and its recorder had icons with titles only, and the recorder had
@@ -64,6 +74,8 @@ Boundary frame's last byte). Test: `BoundaryRecorderPageTests`.
 | `js/wizards.js` | Steer wizard, vehicle and tool picker |
 | `js/control.js` | Control authority (operator / observer, #397) and the right nav's actions |
 | `js/projection.js` | The screen matrix, `w2s` / `s2w` |
+| `js/bar-scroll.js` | A finger that scrolls the left, right or bottom bar presses none of its buttons |
+| `js/bar-folds.js` | The left, right and bottom bars folded away on a screen smaller than the app is laid out for |
 | `js/overlays.js` | The per-frame DOM overlays: light bar text, HUDs, status bar, GPS and field cards, the bars' state, U-turn indicator |
 | `js/xte-filter.js` | The XTE display filter: the distance the light bar shows (a small one as 0 until it lasts), the tap on its number and its panel (`XteFilter`; fork only, Fork Extras › XTE display filter, off by definition) |
 | `js/hud-tools.js` | Lower-right cluster, the clock, charts, the tool panels (roll correction, offset fix, import tracks, recorded path, boundary recording), card dragging |
@@ -149,9 +161,8 @@ changes nothing (#397).
 A tick box or button **whose state the host keeps** is drawn from the host's frame on every
 frame, so after a tap it shows the host's old value until the host's answer comes (a Status frame
 is up to half a second away). Keep the value tapped until a frame agrees or `HOLD_TAP_MS` (3 s,
-`js/sim-bar.js`) has gone by, as the sim bar's *realistic* box (`simRealShown`) and Network IO's
-*Steer the tractor for the implement* (`implSteerAsked`) do, and the Bar Buttons page's
-`PENDING_MS`. Never keep the page's own value because the box has the focus
+`js/sim-bar.js`) has gone by, as Network IO's *Steer the tractor for the
+implement* (`implSteerAsked`) does, and the Bar Buttons page's `PENDING_MS`. Never keep the page's own value because the box has the focus
 (`document.activeElement`): a tapped box keeps the focus, so it shows its own value until the
 operator taps somewhere else, and a tap the host refused or reversed is never put right (the
 steering switch stayed ticked after it was switched off). Test: the web client harness's S3.

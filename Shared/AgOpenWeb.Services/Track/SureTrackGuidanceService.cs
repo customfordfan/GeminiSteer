@@ -38,7 +38,7 @@ public sealed partial class SureTrackGuidanceService : ISureTrackGuidanceService
 
     private const double SampleStepMeters = 1.0;
     private const double MinPassLengthMeters = 5.0;
-    private const double SimplifyToleranceMeters = 0.02;
+    private const double SimplifyToleranceMeters = SureTrackRecorderService.SimplifyToleranceMeters;
     private const double MaxStationGapMeters = 3.5;
 
     private readonly ConfigurationStore _configStore;
@@ -226,7 +226,8 @@ public sealed partial class SureTrackGuidanceService : ISureTrackGuidanceService
         Vec2 pivot,
         double headingRadians,
         double maxCaptureDistanceMeters,
-        double maxHeadingDiffDegrees)
+        double maxHeadingDiffDegrees,
+        double lookAheadMeters = 0)
     {
         lock (_lock)
         {
@@ -242,7 +243,8 @@ public sealed partial class SureTrackGuidanceService : ISureTrackGuidanceService
                 pivot,
                 headingRadians,
                 maxCaptureDistanceMeters,
-                maxHeadingDiffDegrees);
+                maxHeadingDiffDegrees,
+                lookAheadMeters);
         }
     }
 

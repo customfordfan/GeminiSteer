@@ -218,6 +218,32 @@ public class ImplementGpsServiceTests
     }
 
     [Test]
+    public void The_time_lapses_sentences_are_each_taken_at_the_instant_of_their_fix()
+    {
+        // At 10x the simulator drives its fixes in a burst and sends 100 sentences a real second. Each was stamped with the
+        // moment it was heard (all later than their fixes, so the cycle held them back) and all but one a host tick were
+        // left out by the 25 ms spacing: no implement fix for more than 0.3 s, "the implement's GPS fix was lost".
+        _config.Connections.ImplementGpsEnabled = true;
+        var (service, _) = WithPipeline(simulator: true);
+        using var _1 = service;
+        var link = new ImplementSteerLink();
+        link.Settings = link.Settings with { On = true };
+        service.SteerLink = link;
+
+        long hz = AgOpenWeb.Models.Timing.Clock.Current.Frequency;
+        long first = 5 * hz;
+        for (int i = 0; i < 90; i++)   // nearly a real second of 10x: 90 sentences, microseconds apart in real time
+            service.TakeSimulated(SimulatedBoardSentence(), motionInstant: first + i * (hz / 10));
+
+        for (int i = 0; i < 90; i++)
+        {
+            Assert.That(link.TryTakeFix(out var heard), Is.True, "sentence " + i + " was taken: none left out for being close");
+            Assert.That(heard.HeardS, Is.EqualTo((first + i * (hz / 10)) / (double)hz).Within(1e-9),
+                "stamped with its fix's instant, not the time it was heard");
+        }
+    }
+
+    [Test]
     public void The_work_switch_is_not_held_by_the_simulators_implement_once_it_is_off()
     {
         _config.Connections.ImplementGpsEnabled = true;

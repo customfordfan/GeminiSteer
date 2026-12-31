@@ -23,11 +23,12 @@ const alEngagedToast = () => showToast(tr("Can't change the line you're steering
 
 // The frame from the host (transport.js, core.js's handlers).
 function allLinesArrived(list) {
-  // A line the view draws is made once here: an AB line goes far past its ends, as the reference line does.
-  for (const l of list) l.draw = extendAbLine(l.points);
+  // A line the view draws is made once here: an AB line goes far past its ends, as the reference line does; a
+  // SureTrack ends where its rows end, however few points it has.
+  for (const l of list) l.draw = l.type === TRACK_TYPE_ROW ? l.points : extendAbLine(l.points);
   const was = AllLines.pick >= 0 ? AllLines.lines[AllLines.pick] : null;
   AllLines.lines = list;
-  AllLines.pick = was ? list.findIndex(l => l.index === was.index) : -1;
+  AllLines.pick = was ? list.findIndex(l => l.index === was.index && l.name === was.name) : -1;
   if (AllLines.waiting) {
     AllLines.waiting = false;
     if (!list.length) { showToast(tr('This field has no lines yet')); return; }
@@ -104,6 +105,7 @@ function allLinesPop() {
   alEl('al-hidden').style.display = l.visible ? 'none' : '';
   alEl('al-use').textContent = l.visible ? tr('Use line') : tr('Unhide');
   alEl('al-use').classList.toggle('al-off', alSteering && (l.visible || l.active));
+  alEl('al-delete').style.display = l.index < 0 ? 'none' : ''; // a SureTrack pass is in no list of the field's
   alEl('al-delete').classList.toggle('al-off', alSteering && !!l.active);
 }
 alEl('alllines-pop').addEventListener('pointerdown', e => e.stopPropagation()); // not a map tap or a pan

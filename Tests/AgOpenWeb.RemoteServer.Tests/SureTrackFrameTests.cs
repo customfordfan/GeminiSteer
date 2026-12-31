@@ -19,10 +19,10 @@ public class SureTrackFrameTests
     /// then the cross-width guidance (i32, u8, i32, u8) and the rows in each section (i32).</summary>
     public const int ConfigTail = 1 + 8 + 8 + 4 + 8 + 8 + 8 + 4 + 1 + 4 + 1 + 4;
 
-    /// <summary>Its bytes at the end of the Scene frame with no rows and no tracks: the row paths' count, recording,
-    /// the track list's count, the active row set's name (empty), the pass count and number, the passes' count, the
-    /// guess rows' count and the row sets' count.</summary>
-    public const int SceneTail = 4 + 1 + 4 + 4 + 4 + 4 + 4 + 4 + 4;
+    /// <summary>Its bytes at the end of the Scene frame with no rows and no tracks: the row paths' count, the
+    /// track list's count, the job in use (empty), the pass count and number, the passes' count, the guess rows' count
+    /// and the count of jobs with lines.</summary>
+    public const int SceneTail = 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4;
 
     [Test]
     public void Its_settings_end_the_config_frame()
@@ -71,6 +71,7 @@ public class SureTrackFrameTests
             Assert.That(setting, Is.GreaterThan(sections));
             Assert.That(next, Is.GreaterThan(setting));
             Assert.That(page, Does.Not.Contain("trk-ap-spacing").And.Not.Contain("trk-ap-fit"));
+            Assert.That(page, Does.Not.Contain("Record SureTrack"), "recorded by itself, by job");
         });
     }
 
@@ -79,7 +80,23 @@ public class SureTrackFrameTests
     {
         var p = TramPassFrameTests.Projector(new ConfigurationStore(), new ApplicationState());
         byte[] scene = WireCodec.EncodeScene(p.BuildScene(1));
-        Assert.That(scene[^SceneTail..], Is.EqualTo(new byte[SceneTail]), "nothing recorded, no row set, not guiding");
+        Assert.That(scene[^SceneTail..], Is.EqualTo(new byte[SceneTail]), "no rows, no job with lines, none in use");
+    }
+
+    /// <summary>The menu's list: the jobs lines can be made from and the one in use, as the page reads them.</summary>
+    [Test]
+    public void The_page_reads_the_jobs_lines_can_be_made_from()
+    {
+        var p = TramPassFrameTests.Projector(new ConfigurationStore(), new ApplicationState());
+        long before = p.SceneFingerprint();
+        p.SureTrackGuidanceFingerprintProvider = () => 7;
+        Assert.That(p.SceneFingerprint(), Is.Not.EqualTo(before), "a change sends the frame again");
+        var none = Array.Empty<IReadOnlyList<Vec2Dto>>();
+        p.SureTrackGuidanceProvider = () => new SureTrackGuidanceSceneDto("Planting", 3, 2, none, none,
+            new[] { new SureTrackJobDto("Planting", "Seeding", "2026-04-20"), new SureTrackJobDto("Strip till", "", "2026-04-02") });
+        Assert.That(TramPassFrameTests.RunTransport(WireCodec.EncodeScene(p.BuildScene(1)), scene: true,
+                show: "[s.sureTrackJob, s.sureTrackPassCount, s.sureTrackActivePassNumber, JSON.stringify(s.sureTrackJobs)].join(' ')"),
+            Is.EqualTo("Planting 3 2 [{\"name\":\"Planting\",\"workType\":\"Seeding\",\"lastWorked\":\"2026-04-20\"},{\"name\":\"Strip till\",\"workType\":\"\",\"lastWorked\":\"2026-04-02\"}]"));
     }
 
     private static string RepoRoot()

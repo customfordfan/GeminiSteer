@@ -99,10 +99,17 @@ public sealed class ImplementSteerLink
     public void Heard(ImplementGpsFix fix) => Heard(fix, simulated: false);
 
     /// <inheritdoc cref="Heard(ImplementGpsFix)"/>
-    public void Heard(ImplementGpsFix fix, bool simulated)
+    public void Heard(ImplementGpsFix fix, bool simulated) => Heard(fix, simulated, 0);
+
+    /// <inheritdoc cref="Heard(ImplementGpsFix)"/>
+    /// <param name="instant">The motion-clock instant (ticks) the fix stands for, 0 for the instant it is heard at: the
+    /// simulator's time-lapse fixes are driven in bursts, and a sentence stamped later than its fix is held by the cycle
+    /// until a later fix, so the implement read as lost (fork only).</param>
+    public void Heard(ImplementGpsFix fix, bool simulated, long instant)
     {
         if (!Settings.On) return;
-        var entry = new HeardImplementFix(fix, MotionClock.GetTimestamp() / (double)Clock.Current.Frequency, simulated);
+        long ts = instant != 0 ? instant : MotionClock.GetTimestamp();
+        var entry = new HeardImplementFix(fix, ts / (double)Clock.Current.Frequency, simulated);
         lock (_fixLock)
         {
             int tail = (_fixHead + _fixCount) % MaxQueued;

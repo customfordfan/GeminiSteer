@@ -72,4 +72,23 @@ public class SectionPaintHoldTests
         Drive(10);
         Assert.That(Painted(), Is.GreaterThan(0), "the module answers again: painting resumes");
     }
+
+    [Test]
+    public void The_implements_place_missing_paints_nothing_whatever_the_modules_hold_does()
+    {
+        Drive(10);
+        Painted();
+
+        _sections.ImplementPlaceMissing = true;
+        _sections.HoldPainting = true;
+        Drive(10);
+        _sections.HoldPainting = false; // the module answers again, the receiver does not
+        Drive(20);
+        Assert.That(Painted(), Is.Zero);
+        Assert.That(_sections.SectionStates.Take(2).All(s => s.IsOn), Is.True, "the sections keep their state");
+
+        _sections.ImplementPlaceMissing = false;
+        Drive(10);
+        Assert.That(Painted(), Is.GreaterThan(0));
+    }
 }

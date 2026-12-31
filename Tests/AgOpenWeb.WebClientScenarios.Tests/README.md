@@ -142,6 +142,12 @@ tractor lands is read on the host: one pass over (two with skip rows 1), measure
 line (Quick AB takes the tractor's heading, so a line can be a hair off north), heading back, and its
 cross-track error.
 
+**L, SureTrack lines**: L1 the menu in a field with nothing worked (it says so; AB Lines goes back);
+L2 a job worked on two passes with ordinary AutoSteer, nothing switched on for it, then Tracks ›
+SureTrack lines › the job, and AutoSteer on its line: the implement within 5 cm of where it ran the
+first time (on the simulator, which has no receiver noise; `StripAccuracyTests` has the noise); L3 the job tapped, then Stop, with AutoSteer steering at
+10 km/h: AutoSteer goes off at the module each time.
+
 Finding codes of the link scenarios:
 
 | Code | Meaning |

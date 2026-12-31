@@ -136,7 +136,7 @@ public class TramPassFrameTests
         });
     }
 
-    private static string RunTransport(byte[] frame, bool scene)
+    internal static string RunTransport(byte[] frame, bool scene, string? show = null)
     {
         string hello = Convert.ToBase64String(WireCodec.EncodeHello("c1", SwitchedFeature.WebCards));
         var js = File.ReadAllText(Path.Combine(WwwRoot(), "transport.js"));
@@ -160,6 +160,7 @@ public class TramPassFrameTests
         string handler = scene
             ? "onScene: s => process.stdout.write(s.tramPasses.length + ' [' + (s.tramPasses[2] || []).map(q => q.e + ',' + q.n).join(';') + '] ' + s.onTramPass + ' ' + s.tramEvery),"
             : "onConfig: c => process.stdout.write(c.tram.highlight + ' ' + c.tram.highlightFirst),";
+        if (show != null) handler = $"{(scene ? "onScene" : "onConfig")}: s => process.stdout.write({show}),";
         script.AppendLine($$"""
             const deliver = (s, b64) => { const b = Buffer.from(b64, 'base64'); s.onmessage({ data: b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }); };
             window.RemoteTransport.create({

@@ -23,8 +23,10 @@ namespace AgOpenWeb.RemoteServer.Tests;
 [TestFixture]
 public class DistanceToBaseTests
 {
-    /// <summary>The Status frame's tail bytes this adds, last of all.</summary>
-    public const int TailBytes = 4 + 1 + 1;
+    /// <summary>The Status frame's bytes from the base's distance to its end: the distance's own, and after them why work
+    /// is held off without the implement's receiver, an empty string here (<c>ImplementReceiverHoldPageTests</c>).</summary>
+    public const int TailBytes = 4 + 1 + 1 + HoldBytes;
+    private const int HoldBytes = 4;
 
     private static readonly RtcmBasePosition Station = new(7, 39.5, -8.0, false), OwnRadioBase = new(1, 39.59, -8.0, false);
 
@@ -106,7 +108,7 @@ public class DistanceToBaseTests
             Assert.That(RunTransport(none), Is.EqualTo("NaN false false"));
             Assert.That(RunTransport(off), Is.EqualTo("NaN false false"), "NTRIP not running");
             Assert.That(RunTransport(near[..^TailBytes]), Is.EqualTo("NaN false false"), "a host from before it");
-            Assert.That(RunTransport(near[..^1]), Is.EqualTo(RunTransport(near)), "a host from before the radio's");
+            Assert.That(RunTransport(near[..^(1 + HoldBytes)]), Is.EqualTo(RunTransport(near)), "a host from before the radio's");
             Assert.That(RunTransport(radio), Does.Match(@"^111\d\.\d+ false true$"));
         });
     }
@@ -140,7 +142,9 @@ public class DistanceToBaseTests
         Assert.That(Node(script.ToString()), Is.EqualTo(expected));
     }
 
-    private static string RunTransport(byte[] frame)
+    internal static StatusDto PlainStatus() => Status(39.6, -8.0, Station);
+
+    internal static string RunTransport(byte[] frame, string read = "s.baseDistanceM + ' ' + s.baseIsVirtual + ' ' + s.baseByRadio")
     {
         string hello = Convert.ToBase64String(WireCodec.EncodeHello("c1", SwitchedFeature.WebCards));
         var script = new StringBuilder("""
@@ -162,7 +166,7 @@ public class DistanceToBaseTests
         script.AppendLine(File.ReadAllText(Path.Combine(WwwRoot(), "transport.js")));
         script.AppendLine($$"""
             const deliver = (s, b64) => { const b = Buffer.from(b64, 'base64'); s.onmessage({ data: b.buffer.slice(b.byteOffset, b.byteOffset + b.length) }); };
-            window.RemoteTransport.create({ onStatusBar: s => process.stdout.write(s.baseDistanceM + ' ' + s.baseIsVirtual + ' ' + s.baseByRadio) }).start();
+            window.RemoteTransport.create({ onStatusBar: s => process.stdout.write({{read}}) }).start();
             sockets[0].readyState = 1; sockets[0].onopen();
             deliver(sockets[0], '{{hello}}');
             deliver(sockets[0], '{{Convert.ToBase64String(frame)}}');

@@ -187,6 +187,7 @@ public sealed class ControlTick
             if (_implementHeading != null)
                 (toolPosition, toolHeading) = _implementHeading.Place(_toolPositionService.HitchPosition,
                     toolPosition, toolHeading, p.SpeedMps, Environment.TickCount64);
+            _sectionControlService.ImplementPlaceMissing = _implementHeading?.ReceiverMissing == true;
             _sectionControlService.Update(
                 toolPosition,
                 toolHeading,

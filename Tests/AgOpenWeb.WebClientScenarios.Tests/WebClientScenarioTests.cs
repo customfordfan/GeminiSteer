@@ -40,6 +40,7 @@ public class WebClientScenarioTests
         await SectionBarFlows.RunAsync(run);
         await UTurnFlows.RunAsync(run);
         await ProfileFlows.RunAsync(run);
+        await SureTrackFlows.RunAsync(run);
 
         string commit = Environment.GetEnvironmentVariable("GITHUB_SHA") is { Length: >= 7 } sha ? sha[..7] : "local";
         string header = "Commit " + commit + ", Chromium " + browsers.Version + " (headless). The backend runs in the test process with every service real; "

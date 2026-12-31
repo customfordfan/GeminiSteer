@@ -78,11 +78,12 @@ public sealed class RemoteServerHost
         _ = _ws?.BroadcastAsync(WireCodec.EncodeToast(message));
     }
 
-    /// <summary>Send every saved line to the screens (fork only, <c>lines.request</c>): the "show all lines" view.</summary>
-    public void SendAllLines()
+    /// <summary>Send every saved line to the screens (fork only, <c>lines.request</c>): the "show all lines" view.
+    /// <paramref name="sureTrack"/>: SureTrack's passes, in place of the rows under them.</summary>
+    public void SendAllLines(SureTrackLinesDto? sureTrack = null)
     {
         if (_broadcaster is null) return;
-        _ = _ws?.BroadcastAsync(WireCodec.EncodeAllLines(_broadcaster.Projector.BuildAllLines()));
+        _ = _ws?.BroadcastAsync(WireCodec.EncodeAllLines(_broadcaster.Projector.BuildAllLines(sureTrack)));
     }
 
     /// <summary>The toast for a screen whose command was dropped as it holds no control, written to the log as it is
@@ -381,6 +382,15 @@ public sealed class RemoteServerHost
     }
     private Func<(int Work, double AppliedDeg)>? _steerTrimProvider;
 
+    /// <summary>Why work is held off without the implement's receiver (<c>ImplementReceiverHold</c>); null while it is
+    /// not.</summary>
+    public Func<string?>? ReceiverHoldProvider
+    {
+        get => _broadcaster?.Projector.ReceiverHoldProvider;
+        set { _receiverHoldProvider = value; if (_broadcaster is not null) _broadcaster.Projector.ReceiverHoldProvider = value; }
+    }
+    private Func<string?>? _receiverHoldProvider;
+
     /// <summary>The base of corrections that come by radio (fork only), for the distance to it; null while the radio is
     /// not heard.</summary>
     public Func<AgOpenWeb.Services.RtcmBasePosition?>? RadioBaseProvider
@@ -454,13 +464,6 @@ public sealed class RemoteServerHost
         set { _headlandCanUndoProvider = value; if (_broadcaster is not null) _broadcaster.Projector.HeadlandCanUndoProvider = value; }
     }
     private Func<bool>? _headlandCanUndoProvider;
-
-    public Func<bool>? SureTrackRecordingProvider
-    {
-        get => _broadcaster?.Projector.SureTrackRecordingProvider;
-        set { _sureTrackRecordingProvider = value; if (_broadcaster is not null) _broadcaster.Projector.SureTrackRecordingProvider = value; }
-    }
-    private Func<bool>? _sureTrackRecordingProvider;
 
     public Func<long>? SureTrackGuidanceFingerprintProvider
     {
@@ -562,7 +565,6 @@ public sealed class RemoteServerHost
         _broadcaster.ViewPrefsProvider = _viewPrefsProvider;
         _broadcaster.Projector.HeadlandSegsProvider = _headlandSegsProvider;
         _broadcaster.Projector.HeadlandCanUndoProvider = _headlandCanUndoProvider;
-        _broadcaster.Projector.SureTrackRecordingProvider = _sureTrackRecordingProvider;
         _broadcaster.Projector.SureTrackGuidanceFingerprintProvider = _sureTrackGuidanceFingerprintProvider;
         _broadcaster.Projector.SureTrackGuidanceProvider = _sureTrackGuidanceProvider;
         _broadcaster.Projector.HeadingChartProvider = _headingChartProvider;
@@ -579,6 +581,7 @@ public sealed class RemoteServerHost
         _broadcaster.Projector.ImplementRollProvider = _implementRollProvider;
         _broadcaster.Projector.SteerTrimProvider = _steerTrimProvider;
         _broadcaster.Projector.RadioBaseProvider = _radioBaseProvider;
+        _broadcaster.Projector.ReceiverHoldProvider = _receiverHoldProvider;
         _broadcaster.Projector.TramPassesProvider = _tramPassesProvider;
         _broadcaster.Projector.MachinePictures = _machinePictures;
         _broadcaster.Projector.TractorRollTurnProvider = _tractorRollTurnProvider;

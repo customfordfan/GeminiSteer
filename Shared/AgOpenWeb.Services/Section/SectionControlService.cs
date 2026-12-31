@@ -212,6 +212,10 @@ public class SectionControlService : ISectionControlService
     /// <inheritdoc/>
     public bool HoldPainting { get => _holdPainting; set => _holdPainting = value; }
 
+    // The control tick's own, apart from the module's hold so neither lets the other's go.
+    private volatile bool _implementPlaceMissing;
+    public bool ImplementPlaceMissing { get => _implementPlaceMissing; set => _implementPlaceMissing = value; }
+
     public void SetFieldContext(AgOpenWeb.Models.Sections.SectionFieldContext context) => Volatile.Write(ref _field, context);
 
     // The headland line's strip index for the per-tick headland test.
@@ -660,7 +664,7 @@ public class SectionControlService : ISectionControlService
     private void StartMapping(int index, Vec2 leftEdge, Vec2 rightEdge, double toolHeading)
     {
         var section = _sectionStates[index];
-        if (_holdPainting)
+        if (_holdPainting || _implementPlaceMissing)
         {
             // The module is not answering: no strip starts. Its start-up wait begins again
             // when it answers, as for a section just switched on.
@@ -709,7 +713,7 @@ public class SectionControlService : ISectionControlService
             return;
         }
 
-        if (_holdPainting)
+        if (_holdPainting || _implementPlaceMissing)
         {
             // The module is not answering: the strip ends here (after StopMapping's own
             // debounce, painting nothing meanwhile) and starts again when it answers.

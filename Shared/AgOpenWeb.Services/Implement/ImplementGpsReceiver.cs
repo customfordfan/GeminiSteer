@@ -37,6 +37,10 @@ public sealed class ImplementGpsReceiver : IDisposable
     /// <summary>More fixes than this in a second are not taken (receivers send 10, at most 20).</summary>
     public const int MaxPerSecond = 50;
 
+    /// <summary>The most fixes taken in a second: <see cref="MaxPerSecond"/> for a board on the network. The app's
+    /// simulator at the time-lapse's 10x sends 100 a second and is trusted (fork only).</summary>
+    public int RateLimit { get; init; } = MaxPerSecond;
+
     private readonly ConcurrentQueue<(ImplementGpsFix Fix, long ArrivedMs, string? From, long Number)> _queue = new();
     private long _queued;   // the fixes queued so far: the number of the last one
     // held while a fix is numbered and queued, and while Queued is read: a mark never counts a fix not queued yet
@@ -112,8 +116,11 @@ public sealed class ImplementGpsReceiver : IDisposable
 
     /// <summary>One datagram: one sentence, or several, each on its own line. <paramref name="from"/> is who sent it
     /// (null: not looked at). <paramref name="timestamp"/> is when it came on the data quality sensors' clock
-    /// (<see cref="Stopwatch.GetTimestamp"/>; null: now). Public for tests.</summary>
-    public void Take(ReadOnlySpan<byte> datagram, long nowMs, IPAddress? from = null, long? timestamp = null)
+    /// (<see cref="Stopwatch.GetTimestamp"/>; null: now). <paramref name="simulatorCs"/> is the simulator's clock (its
+    /// sentences carry no time): only the queued fix gets it, to be put beside the tractor's of the same step; the
+    /// steering for the implement times the simulator by itself. Public for tests.</summary>
+    public void Take(ReadOnlySpan<byte> datagram, long nowMs, IPAddress? from = null, long? timestamp = null,
+        int simulatorCs = -1)
     {
         long stamp = timestamp ?? Stopwatch.GetTimestamp();
         while (datagram.Length > 0)
@@ -153,13 +160,14 @@ public sealed class ImplementGpsReceiver : IDisposable
             }
             _lastTimeCs = fix.TimeCentiseconds; _lastPaogi = fix.IsPaogi; _lastLat = fix.Latitude; _lastLon = fix.Longitude;
             if (nowMs - _windowMs >= 1000 || nowMs < _windowMs) { _windowMs = nowMs; _windowCount = 0; }
-            if (++_windowCount > MaxPerSecond)
+            if (++_windowCount > RateLimit)
             {
                 Interlocked.Increment(ref _lost);
                 continue;
             }
             _lastType = fix.IsPaogi ? "PAOGI" : "PANDA";
             Heard?.Invoke(fix);   // the steering for the implement takes it as it comes (fork only, phase 8)
+            if (fix.TimeCentiseconds < 0 && simulatorCs >= 0) fix = fix with { TimeCentiseconds = simulatorCs };
             // the sender followed when it came, and its place in the order queued: numbered and queued in one step, so
             // a press's mark (Queued) counts only fixes already in the queue (Sourcery on fork #651)
             lock (_queueGate) _queue.Enqueue((fix, nowMs, from == null ? null : _sender, ++_queued));

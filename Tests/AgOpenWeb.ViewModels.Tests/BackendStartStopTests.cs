@@ -154,6 +154,24 @@ public class BackendStartStopTests
     }
 
     [Test]
+    public void The_simulator_always_drives_with_realistic_roll_pitch_and_side_draft()
+    {
+        // T, 26 Dec 2026: "Realistic roll should always be used". It was a tick box on the simulator bar, off at every start.
+        var sim = new AgOpenWeb.Services.GpsSimulationService(ConfigurationStore.Instance);
+        var state = new AgOpenWeb.Models.State.ApplicationState();
+        var sp = Services(more: s => s.AddSingleton<AgOpenWeb.Services.Interfaces.IGpsSimulationService>(sim).AddSingleton(state));
+
+        WebBackend.StartServices(sp, new MainViewModelBuilder().Build());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(sim.IsRealistic, Is.True);
+            Assert.That(state.Simulator.IsRealistic, Is.True, "what the screens are sent");
+        });
+        WebBackend.StopServices(sp, new MainViewModelBuilder().Build());
+    }
+
+    [Test]
     public void The_radios_corrections_are_listened_for_from_the_start_to_the_stop()
     {
         var timer = Substitute.For<IUiTimer>();

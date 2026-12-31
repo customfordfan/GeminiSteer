@@ -55,6 +55,18 @@ public class SimulatorTests
         Assert.That(vm.State.Simulator.WheelAngle, Is.EqualTo(0));
     }
 
+    // The simulator's clock goes with its fix, to put the simulated implement's fix beside it (fork only).
+    [Test]
+    public void The_simulators_fix_keeps_its_clock_and_has_no_receivers_time()
+    {
+        var b = new MainViewModelBuilder();
+        var vm = b.Build();
+        vm.IsSimulatorEnabled = true;
+        b.SimulatorService.GpsDataUpdated += Raise.EventWith(new object(), new GpsSimulationEventArgs(
+            new SimulatedGpsData { Position = new Wgs84(39.5, -8.2), TimeCentiseconds = 730 }));
+        b.GpsService.Received().UpdateGpsData(Arg.Is<GpsData>(d => d.SimulatorTimeCentiseconds == 730 && d.FixTimeCentiseconds < 0));
+    }
+
     [Test]
     public void SimulatorSpeedKph_CanBeSet()
     {

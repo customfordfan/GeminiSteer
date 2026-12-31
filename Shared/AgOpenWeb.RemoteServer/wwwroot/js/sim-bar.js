@@ -12,9 +12,8 @@ const SIM = {
   bar: document.getElementById('simbar'), launch: document.getElementById('sim-launch'),
   enable: document.getElementById('sim-enable'), tenx: document.getElementById('sim-10x'),
   steer: document.getElementById('sim-steer'), steerVal: document.getElementById('sim-steerval'),
-  speedVal: document.getElementById('sim-speedval'), gps: document.getElementById('sim-gps'),
+  gps: document.getElementById('sim-gps'),
   drive: document.getElementById('sim-drive'),
-  real: document.querySelector('#sim-real input'),
 };
 let _steerDragging = false;     // suppress state→slider sync while the user drags
 // The steer slider stops at the tractor's lock (AutoSteer > Max Steer Angle), as the host's simulator does
@@ -77,19 +76,6 @@ document.getElementById('sim-close').addEventListener('pointerdown', e => {
 SIM.launch.addEventListener('pointerdown', e => {
   e.preventDefault(); e.stopPropagation(); transport.send('sim.togglePanel');
 });
-// Realistic roll, pitch and side draft (phase 7b): the host keeps the choice (not saved, off at every start) and every
-// screen shows it from the Status frame.
-// The box shows the tap at once and keeps it until the host's frame agrees, or for HOLD_TAP_MS if the host never does
-// (not in control, the command lost): drawn from the last Status frame on every frame, it went back for a moment after
-// each tap and came on again with the host's answer.
-const HOLD_TAP_MS = 3000;     // as the Bar Buttons page's PENDING_MS; the steer box in Network IO uses it too
-let simRealTapped = null;      // { on, at }: the value tapped, while the host's answer is awaited
-SIM.real.addEventListener('change', () => {
-  simRealTapped = { on: SIM.real.checked, at: performance.now() };
-  transport.send('sim.realistic|' + (SIM.real.checked ? 1 : 0));
-});
-// What the box shows: the host's value, or the value just tapped while the host has not answered yet.
-function simRealShown(hostOn) {
-  if (simRealTapped && (simRealTapped.on === hostOn || performance.now() - simRealTapped.at > HOLD_TAP_MS)) simRealTapped = null;
-  return simRealTapped ? simRealTapped.on : hostOn;
-}
+// How long a tick box the host answers keeps the value just tapped while the host has not answered yet
+// (Network IO's steer box, js/network.js; as the Bar Buttons page's PENDING_MS).
+const HOLD_TAP_MS = 3000;

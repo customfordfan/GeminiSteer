@@ -860,18 +860,6 @@ internal sealed class GuidanceStep
                         : GpsPipelineService.PastEndOfCurveReason;
                     _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
                 }
-                else if (guidanceResult != null && autoSteerEngaged
-                    && track!.IsRow
-                    && _configStore.Guidance.IsAutoSelectRowEnabled
-                    && Math.Abs(guidanceResult.Value.xte) > _configStore.Guidance.RowCaptureDistance)
-                {
-                    // Nearest-row mode: the tractor further from the row than the capture distance
-                    // has lost the row, and AutoSteer goes off.
-                    autoSteerEngaged = false;
-                    autoSteerDisengaged = true;
-                    disengageReason = GpsPipelineService.RowCaptureLostReason;
-                    _autoSteerService.UpdateGuidanceResults(0, NoLineDistance);
-                }
                 else if (guidanceResult is { unfitAhead: true })
                 {
                     // A closed track's pass that does not fit ahead: AutoSteer off with the alarm
@@ -1000,6 +988,24 @@ internal sealed class GuidanceStep
             }
             _guidanceWorking.HowManyPathsAway = nearestPass;
             passNumber = nearestPass;
+        }
+        else if (!contourOn && recordedPath == null && !autoSteerEngaged && noPassOffset && hasTrack
+            && displayTrack is { Points.Count: >= 2 })
+        {
+            // A line with no passes beside it (a SureTrack row or pass, a boundary-follow line): the light bar shows
+            // the distance to it with AutoSteer off too, as to any other line (fork only). No pass is picked.
+            double xte = CalculatePerpendicularDistance(displayTrack, driftedEasting, driftedNorthing);
+            if (!_guidanceWorking.IsHeadingSameWay) xte = -xte;
+            crossTrackError = xte;
+            _xteToPass = true;
+            _lastLineXte = xte;
+            _lastLineHeadingOffDeg = double.NaN;
+            _autoSteerService.UpdateGuidanceResults(0, xte);
+            if (IsPassiveSteerEnabled && _passiveImplementSteerService!.UpdateFreeDrivePreview(
+                track!, passNumber, nudgeOffset, out double wpFreeXte))
+            {
+                crossTrackError = wpFreeXte;
+            }
         }
 
         // Phase D D2: write cycle-local guidance outputs into _guidanceWorking

@@ -36,6 +36,7 @@ A field is a folder named after the field, under the user's Fields folder (defau
 | `agshare.txt` | The AgShare field GUID this folder came from or was uploaded to | Text, one GUID | Write on download |
 | `jobs/<task>/job.json` | One job (work session) on the field | JSON | Parse and carry |
 | `jobs/<task>/coverage/` | That job's worked area | Tiles (section 5) | Carry; decode to display |
+| `jobs/<task>/strips.geojsonl` | Where each row of that job's implement worked (fork only; section 5) | GeoJSON, a feature a line | Parse or carry |
 
 A folder may still contain AgOpenGPS files (`Field.txt`, `Boundary.txt`, `TrackLines.txt` and so on) until AgOpenWeb next opens it, at which point they are imported and deleted. AgShare should never write them into an AgOpenWeb field folder.
 
@@ -183,6 +184,7 @@ A job's worked area is stored as square binary tiles on the field's plane grid: 
 ```text
 <field>/jobs/<task>/
   job.json
+  strips.geojsonl         where each row worked (fork only)
   coverage/
     manifest.json         written last; switches the display folder
     d/<tx>_<ty>.tile      detection: 1024 x 1024 cells at 0.1 m (102.4 m square)
@@ -193,7 +195,7 @@ A job's worked area is stored as square binary tiles on the field's plane grid: 
 
 CamelCase JSON: `schemaVersion` (1), `id` (GUID), `fieldName`, `taskName` (same as the folder name; this build writes it without `< > : " / \ | ? *` or control characters, which become `-`, at most 100 characters long, without a dot or space at the end, and with a `_` in front of a Windows device name such as `CON` or `COM1`, so the folder is the same on every system), `workType`, `notes`, `startedAt`, `endedAt`, `lastOpenedAt` (ISO 8601), `status` (`"InProgress"`, `"Done"` or `"Abandoned"`), `distanceTraveledMeters`, `areaWorkedHectares`, `uTurnCount`, and in this fork `workSeconds` and `workPaintedSqM` (the job's pace: seconds of work, the tractor moving on or near the field, and the ground painted in them, m²; the time left is worked out from them, `JobPace`) and `sectionsOnSeconds` (seconds with at least one section on; the field card shows it and `workSeconds` as hours and minutes). A `jobs/<task>/` folder without `job.json` is not listed as a job.
 
-`rig` (optional; absent in jobs saved before it was kept): the machine the job was worked with, a copy of the profiles, not their names only, kept up to date while the job is open. As ISO 11783-10, each part is measured from the connector it hangs on, in metres, distances positive in their own direction:
+`rig` (in `job.json`, optional; absent in jobs saved before it was kept): the machine the job was worked with, a copy of the profiles, not their names only, kept up to date while the job is open. As ISO 11783-10, each part is measured from the connector it hangs on, in metres, distances positive in their own direction:
 
 - `vehicle`: `profileName`, `type` (`"Tractor"`, `"Harvester"`, `"Articulated"`), `hitchType` (ISO 11783 coupling type, DDI 157: -1 not available, 0 unknown), and its connectors from the rear axle: `drawbarHitch` and `rearThreePointHitch` (the centre of the lower link points) behind it, `frontThreePointHitch` ahead of it (0: none set).
 - `tools`: the tools in order from the vehicle. Each has `profileName`, `connector` (`"RearThreePoint"`, `"Drawbar"`, `"FrontThreePoint"` on the vehicle, or `"PreviousTool"`: the rear connector of the tool before it), `mount` (`"FrontFixed"`, `"RearFixed"`, `"Trailing"`, `"TBT"`), `hitchType`, then its distances from its connector: `workingPointFromHitch` (a fixed tool; negative is on the vehicle's side of the connector), `trailingHitchLength` (a trailed tool: connector to its wheels), `tankTrailingHitchLength` (TBT: connector to the tank's wheels), `trailingToolToPivotLength` (its wheels to the working point, + behind), and `offset` (working point to the right of the vehicle's centre line), `length`, `width`, `sectionWidths` (left to right), `rearConnectorFromHitch` (its own rear connector behind its connector, for a tool hung behind it; absent when it has none). A distance the tool's `mount` doesn't use is 0.
@@ -201,6 +203,10 @@ CamelCase JSON: `schemaVersion` (1), `id` (GUID), `fieldName`, `taskName` (same 
 AgOpenWeb works with one tool and writes a chain of one; a reader should accept more. A job reopened in AgOpenWeb gets the machine loaded then.
 
 `schemaVersion` follows the rules of `formatVersion` (section 3): members a reader doesn't know are kept by a writer, and the version goes up only for a change of meaning. A job whose `job.json` or coverage `manifest.json` is in a newer version than the reader knows is listed, but its coverage is not read and nothing is written to the job (AgOpenWeb tells the operator to start a new job). A `status` the reader doesn't know reads as `"InProgress"`.
+
+### strips.geojsonl
+
+Fork only. The lines a later implement is steered along (SureTrack). One GeoJSON `Feature` a line, only ever added to as passes are finished: a `LineString` (longitude, latitude, 9 decimals) for each row of the implement on one pass, in the order it was driven, while that row's section was on. A row is placed where the implement's own receiver measured it, or, with Implement GPS off or a tool that is not trailed, beside the tractor's pivot by the section's sideways place (never a calculated implement position; while the receiver of a trailed implement is meant to be followed and is not, no row is written). The points are not evenly spaced: those a straight line passes within 1 mm of are left out. `properties`: `run` (one opening of the job, unique) and `pass` (its number in that run, from 1), `row` (its place on the implement from the left, from 0), `rows` (the implement's), `spacing` (metres between rows), `rowsPerSection`, `right` and `ahead` (metres: how far the rows were set right of, and ahead of, the places the sections give them). A row broken by a section switched off is several lines with the same `run`, `pass` and `row`. A line that does not read (cut by a power cut) is left out. A job without the file was worked before it was kept, or has nothing worked; deleting the applied area deletes it.
 
 ### manifest.json
 
@@ -297,6 +303,7 @@ Not carried by AgShare today, and required (AgShare must carry all of them): hea
 | Elevation log | `elevation.csv`; in this fork `elevation.bin` | Parse; or carry `elevation.bin` as an opaque file |
 | Jobs | `jobs/<task>/job.json` | Parse |
 | Coverage | `jobs/<task>/coverage/` | Carry; decode to display |
+| A job's strips | `jobs/<task>/strips.geojsonl` | Parse, or carry as an opaque file |
 | Headland builder and tram settings | `HeadlandSegments.json`, `TramConfig.json`, `TramSystems.json` | Carry as opaque files |
 | U-turn skip mode and row count | `UTurnSkip.json` | Carry as an opaque file |
 | Each implement's own headland, U-turn skip and chosen line | `PerImplement.json` | Carry as an opaque file |
@@ -363,6 +370,7 @@ Repository: [AgOpenGPS-Official/AgOpenWeb](https://github.com/AgOpenGPS-Official
 | `Shared/AgOpenWeb.Services/Fields/GroundFile.cs` | `elevation.bin` |
 | `Shared/AgOpenWeb.Services/ElevationLogService.cs` | `elevation.csv` |
 | `Shared/AgOpenWeb.Services/Fields/JobJsonService.cs` | `job.json` |
+| `Shared/AgOpenWeb.Services/GeoJson/GeoJsonFieldService.JobStrips.cs` | `strips.geojsonl` |
 | `Shared/AgOpenWeb.Services/Coverage/CoverageTileStore.cs` | Tile file format, RLE, CRC, manifest |
 | `Shared/AgOpenWeb.Services/Coverage/CoverageMapService.cs` | Cell and tile addressing (`MarkCellCovered`, `WriteTiles`, `LoadFromFile`) |
 | `Shared/AgOpenWeb.Services/AgShare/` | AgOpenWeb's current AgShare client (upload, download) |

@@ -165,7 +165,8 @@ public record GpsCycleResult
     public double RtkHoldM { get; init; }
 
     /// <summary>The receiver's time of day on this fix (UTC, hundredths of a second; -1 none): pairs a GPS on the
-    /// implement with the tractor's fix of the same instant (fork only, <c>ImplementGpsService</c>).</summary>
+    /// implement with the tractor's fix of the same instant (fork only, <c>ImplementGpsService</c>). On the simulator its
+    /// own clock.</summary>
     public int FixTimeCentiseconds { get; init; } = -1;
 
     /// <summary>The Offset Fix added to this fix's plane position (m): another GPS's position is moved by the same

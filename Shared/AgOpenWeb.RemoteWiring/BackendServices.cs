@@ -95,17 +95,8 @@ public static class BackendServices
         services.AddSingleton<ISureTrackRecorderService, SureTrackRecorderService>();
         services.AddSingleton<ISureTrackGuidanceService, SureTrackGuidanceService>();
         services.AddSingleton<AgOpenWeb.ViewModels.SureTrack.SureTrackController>(); // SureTrack's commands, beside the view model (started by WebBackend)
-        // SureTrack on by itself with a trusted implement receiver: ImplementGpsService.IsReceiverTrusted (started by WebBackend)
-        services.AddSingleton(sp => new AgOpenWeb.ViewModels.SureTrack.SureTrackAutoRecord(
-            sp.GetRequiredService<AgOpenWeb.ViewModels.SureTrack.SureTrackController>(),
-            sp.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>().Field,
-            sp.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>().UI,
-            sp.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
-            sp.GetRequiredService<IUiDispatcher>(),
-            sp.GetRequiredService<IUiTimerFactory>(),
-            () => sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>()
-                .IsReceiverTrusted(System.Environment.TickCount64),
-            sp.GetService<Microsoft.Extensions.Logging.ILogger<AgOpenWeb.ViewModels.SureTrack.SureTrackAutoRecord>>()));
+        services.AddSingleton<AgOpenWeb.ViewModels.SureTrack.SureTrackLineList>(); // its passes in the "show all lines" view
+        services.AddSingleton(JobStrips); // the rows' paths kept by job, for SureTrack (started by WebBackend)
 
         // AutoSteer pipeline service (zero-copy GPS→PGN path)
         services.AddSingleton<IAutoSteerService, AutoSteerService>();
@@ -225,6 +216,13 @@ public static class BackendServices
         // A GPS on a trailed implement, UDP 9990 (fork only; started and stopped by WebBackend, the port only opened
         // with its setting on).
         services.AddSingleton<AgOpenWeb.Services.Implement.ImplementGpsService>();
+        // No work while that receiver's position cannot be used (started and stopped by WebBackend).
+        services.AddSingleton(sp => new AgOpenWeb.Services.Implement.ImplementReceiverHold(
+            sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementGpsService>().ReceiverLook,
+            sp.GetRequiredService<AgOpenWeb.Models.Configuration.ConfigurationStore>(),
+            sp.GetService<IConfigurationService>(), sp.GetRequiredService<IUiDispatcher>(),
+            sp.GetRequiredService<IUiTimerFactory>(),
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<AgOpenWeb.Services.Implement.ImplementReceiverHold>>()));
         // Claudesteer UI link + bridge to GeminiSteer's MPC/Kalman/Sparse-GP passive implement steering engine.
         services.AddSingleton<AgOpenWeb.Services.Implement.ImplementSteerLink>();
         services.AddSingleton<IImplementPairingProfileService>(sp =>
@@ -331,6 +329,13 @@ public static class BackendServices
             sp.GetService<Microsoft.Extensions.Logging.ILoggerFactory>()));
 
         return services;
+    }
+
+    /// <summary>The job strips service, given the field and the vehicle, not the whole state.</summary>
+    public static AgOpenWeb.Services.Track.JobStripsService JobStrips(System.IServiceProvider sp)
+    {
+        var state = sp.GetRequiredService<AgOpenWeb.Models.State.ApplicationState>();
+        return ActivatorUtilities.CreateInstance<AgOpenWeb.Services.Track.JobStripsService>(sp, state.Field, state.Vehicle);
     }
 
     /// <summary>The field progress service, given the parts of the application's state it reads (the field, the

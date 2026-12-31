@@ -43,6 +43,12 @@ namespace AgOpenWeb.Models.GPS
         public double SteerAngleDegrees { get; set; }
 
         /// <summary>
+        /// The simulator's own clock at this fix, 1/100 s of its day: the time it has driven, so the implement's fix of
+        /// the same step is put beside this one (<see cref="GpsData.SimulatorTimeCentiseconds"/>). Fork only.
+        /// </summary>
+        public int TimeCentiseconds { get; set; } = -1;
+
+        /// <summary>
         /// Horizontal dilution of precision (simulated)
         /// </summary>
         public double Hdop { get; set; }

@@ -108,7 +108,7 @@ public class BackendServicesTests
         using var sp = Build();
         var source = (AgOpenWeb.Services.Track.ToolPositionImplementPoseSource)sp.GetRequiredService<IImplementPoseSource>();
         Assert.That(source.ImplementHeading, Is.SameAs(sp.GetRequiredService<AgOpenWeb.Services.Implement.ImplementSectionHeading>()));
-        Assert.That(sp.GetRequiredService<AgOpenWeb.ViewModels.SureTrack.SureTrackAutoRecord>(), Is.Not.Null);
+        Assert.That(sp.GetRequiredService<AgOpenWeb.Services.Track.JobStripsService>(), Is.Not.Null, "and kept by job");
     }
 
     /// <summary>Fork: the listener for the radio's corrections is in the container; left out, the distance to a radio base

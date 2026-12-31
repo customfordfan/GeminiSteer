@@ -114,6 +114,13 @@ public class GpsData
     public int FixTimeCentiseconds { get; set; } = -1;
 
     /// <summary>
+    /// The simulator's own clock on its own fixes, 1/100 s; under 0 = not the simulator's. It only puts the simulated
+    /// implement's fix beside the tractor's of the same step: apart from <see cref="FixTimeCentiseconds"/>, as the pose
+    /// and the steering time the simulator by the motion clock. Fork only.
+    /// </summary>
+    public int SimulatorTimeCentiseconds { get; set; } = -1;
+
+    /// <summary>
     /// The app's simulator's front wheels, degrees (+ right), on its own fixes only; not a number otherwise. The
     /// simulated tractor's wheels are not the steer module's: with the simulator on, the module (if one answers)
     /// reads a parked tractor's wheels, and with none there is no wheel angle at all. The steering for the implement

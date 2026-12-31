@@ -50,11 +50,9 @@ public sealed class SceneProjector : System.IDisposable
 
     /// <summary>The headland builder has an edit to undo (#978): the VM's, supplied by the host.</summary>
     public System.Func<bool>? HeadlandCanUndoProvider { get; set; }
-    /// <summary>SureTrack source-pass recording on: supplied by the host.</summary>
-    public System.Func<bool>? SureTrackRecordingProvider { get; set; }
     /// <summary>A change stamp of the SureTrack cross-width guidance, read without allocating.</summary>
     public System.Func<long>? SureTrackGuidanceFingerprintProvider { get; set; }
-    /// <summary>The SureTrack cross-width guidance's passes, guess rows and row sets for the Scene frame.</summary>
+    /// <summary>The SureTrack cross-width guidance's passes, guess rows and jobs for the Scene frame.</summary>
     public System.Func<SureTrackGuidanceSceneDto>? SureTrackGuidanceProvider { get; set; }
     // Heading chart (AgOpenGPS FormGraphHeading): GPS fix-to-fix and IMU-corrected
     // heading, degrees (IMU NaN when there's none). Host-supplied (#111).
@@ -84,6 +82,8 @@ public sealed class SceneProjector : System.IDisposable
     // The implement's own steer angle in work now (fork only): what the work switch says for the steering
     // (SteerWork) and the angle added. Host-supplied; none is "not told apart", nothing added.
     public System.Func<(int Work, double AppliedDeg)>? SteerTrimProvider { get; set; }
+    // Why work is held off without the implement's receiver; null while it is not. Host-supplied.
+    public System.Func<string?>? ReceiverHoldProvider { get; set; }
     // The base of corrections that come by radio (fork only), while the radio is heard. Host-supplied; none has none.
     public System.Func<RtcmBasePosition?>? RadioBaseProvider { get; set; }
     // The tram passes highlighted near the pass shown (fork only; Tool > Tram > Highlight tram passes): the last GPS
@@ -348,13 +348,12 @@ public sealed class SceneProjector : System.IDisposable
             _state.FieldTools.AreaSelection?.Select(p => new Vec2Dto(p.Easting, p.Northing)).ToList(),
             tramPasses, tram?.OnPassShown ?? false, tram?.Every ?? 0,
             rowPaths,
-            SureTrackRecordingProvider?.Invoke() ?? false,
-            apg?.ActiveRowSetId ?? "",
+            apg?.JobInUse ?? "",
             apg?.PassCount ?? 0,
             apg?.ActivePassNumber ?? 0,
             apg?.Passes,
             apg?.GuessRowLines,
-            apg?.RowSets);
+            apg?.Jobs);
     }
 
     /// <summary>The simulator's wheel angle as it is driven: held to the tractor's lock (Vehicle &gt; Max Steer
@@ -673,7 +672,8 @@ public sealed class SceneProjector : System.IDisposable
             // The control loop's delivered rate (dev overlay TICK, the dump).
             loopHz, loopTargetHz, loopWorstMs, loopStalled,
             InstallerLockProvider?.Invoke(),
-            BuildBaseDistance(rtcm, v));
+            BuildBaseDistance(rtcm, v),
+            ReceiverHoldProvider?.Invoke());
     }
 
     // What Smart WAS learned of the implement's angle in work, and what is added now (fork only).
@@ -944,8 +944,9 @@ public sealed class SceneProjector : System.IDisposable
 
     /// <summary>Every saved line to guide on, hidden ones too, each as recorded (fork only: the "show all lines"
     /// view). The index is the line's place in the field's track list, as <see cref="TrackInfoDto"/>'s.
+    /// While SureTrack lines are in use (<paramref name="sureTrack"/>) those only, else none of them.
     /// Called on the host loop, like the other builders.</summary>
-    public IReadOnlyList<AllLineDto> BuildAllLines()
+    public IReadOnlyList<AllLineDto> BuildAllLines(SureTrackLinesDto? sureTrack = null)
     {
         var list = new List<AllLineDto>();
         var all = _state.Field.Tracks.ToArray();
@@ -953,9 +954,11 @@ public sealed class SceneProjector : System.IDisposable
         {
             var t = all[i];
             if (!t.IsGuidanceTrack || t.Points.Count < 2) continue;
+            if (t.IsRow ? sureTrack?.SavedRows != true : sureTrack != null) continue;
             list.Add(new AllLineDto(i, t.Name, (int)t.Type, t.IsVisible, t.IsActive,
                 t.Points.Select(p => new Vec2Dto(p.Easting, p.Northing)).ToList()));
         }
+        if (sureTrack != null) list.AddRange(sureTrack.Passes);
         return list;
     }
 
@@ -1344,7 +1347,6 @@ public sealed class SceneProjector : System.IDisposable
         }
         // Undo can become possible, or not, with the list unchanged (the first rename back).
         h = h * 31 + ((HeadlandCanUndoProvider?.Invoke() ?? false) ? 1 : 0);
-        h = h * 31 + ((SureTrackRecordingProvider?.Invoke() ?? false) ? 1 : 0);
         h = h * 31 + (SureTrackGuidanceFingerprintProvider?.Invoke() ?? 0);
         h = h * 31 + (f.ActiveTrack?.Name?.GetHashCode() ?? 0);
 

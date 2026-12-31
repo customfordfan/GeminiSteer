@@ -97,17 +97,31 @@ namespace AgOpenWeb.Services.Interfaces
         void SetHeading(double headingRadians);
 
         /// <summary>
-        /// The sim bar's "Add realistic roll, pitch and side draft" (phase 7b; fork only): the tractor and its implement
-        /// driven by phase 5b's physics on an ordinary field (average side hills, small bumps, tyre slip, the implement
-        /// pulled to one side). Not saved: off at every start. Off, the simulator is as it always was.
+        /// Realistic roll, pitch and side draft (phase 7b; fork only): the tractor and its implement driven by phase 5b's
+        /// physics on an ordinary field (average side hills, small bumps, tyre slip, the implement pulled to one side).
+        /// The app's backend switches it on as it starts and nothing switches it off; a test's own simulator starts with
+        /// it off and is then AgOpenGPS's simulator.
         /// </summary>
         bool IsRealistic { get; set; }
 
         /// <summary>
         /// The simulated implement's receiver, with <see cref="IsRealistic"/> on and a trailed implement: its board's
         /// <c>$PANDA</c>, at 10 Hz of the simulated time, for the implement GPS to take as it takes a board's on UDP 9990.
-        /// Raised on the simulator's thread, after the tractor's fix of the same step.
+        /// Raised on the simulator's thread, after the tractor's fix of the same step, with that fix's time.
         /// </summary>
-        event Action<string>? ImplementSentence;
+        event Action<string, int>? ImplementSentence;
+
+        /// <summary>
+        /// The next step is one between two fixes (the 10x time-lapse: its tractor position is not used), so an implement
+        /// sentence due waits for the next step that is a fix: sent in between, it had no tractor fix of its instant.
+        /// </summary>
+        bool IsBetweenFixes { get; set; }
+
+        /// <summary>
+        /// The motion-clock instant (ticks) the time-lapse's step in progress stands for, or 0 outside the time-lapse
+        /// (fork only). Set by <see cref="SimulatorTimeLapse"/> around its steps, so a sentence raised by
+        /// <see cref="ImplementSentence"/> can be stamped with the fix's instant and not the one it happens to be heard at.
+        /// </summary>
+        long TimeLapseInstant { get; set; }
     }
 }

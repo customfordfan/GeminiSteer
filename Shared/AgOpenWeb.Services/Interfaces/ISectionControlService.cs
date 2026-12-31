@@ -77,6 +77,10 @@ public interface ISectionControlService
     /// </summary>
     bool HoldPainting { get; set; }
 
+    /// <summary>The implement's receiver should say where it is and does not: the sections switch as ever, and nothing
+    /// is painted. Set by the control tick (fork only).</summary>
+    bool ImplementPlaceMissing { get; set; }
+
     /// <summary>
     /// Get section edge positions in world coordinates
     /// </summary>

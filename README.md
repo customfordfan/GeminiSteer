@@ -1,6 +1,6 @@
 # AgOpenWeb: passive implement steering fork
 
-This is a fork of [renatorgr/AgOpenWeb](https://github.com/renatorgr/AgOpenWeb) (Renato's fork), which is itself a fork of [AgOpenGPS-Official/AgOpenWeb](https://github.com/AgOpenGPS-Official/AgOpenWeb). It is kept at [customfordfan/claudesteer](https://github.com/customfordfan/claudesteer). Everything in Renato's fork is here too; Renato's changes are described below, and what this fork adds on top of them comes first.
+This is a fork of [renatorgr/AgOpenWeb](https://github.com/renatorgr/AgOpenWeb) (Renato's fork), which is itself a fork of [AgOpenGPS-Official/AgOpenWeb](https://github.com/AgOpenGPS-Official/AgOpenWeb). What this fork adds on top of Renato's fork is described below. 
 
 **Beta build of this fork:** [customfordfan/claudesteer releases › beta](https://github.com/customfordfan/claudesteer/releases/tag/beta)
 
@@ -12,7 +12,7 @@ This fork's goal is the best precision the system can reach when the implement i
 - **Sections and painting follow the implement.** With the implement's GPS trusted, the sections switch and the map paints where the implement really is, and the fence and obstacle safety stops look there too.
 - **Steering the tractor for the implement.** An optional setting (off by default) that steers the tractor so the implement's working point stays on the line, on AB lines, curves, contour passes and U-turns. It learns each tractor and implement pair as it works, and Tool › Type has a *Reset implement learning* button. Every stop it makes takes AutoSteer off with an alarm and a message; it never falls back to plain line guidance.
 - **Which distance is whose.** The light bar shows the tractor's distance from the line and, under it, the implement's.
-- **Realistic simulator.** A tick box on the simulator bar adds roll, pitch and side draft on average ground, and the simulator can send an implement GPS, so this can be tried without a tractor. The simulator never steers a real steer module.
+- **Realistic simulator.** The simulator always drives with roll, pitch and side draft on average ground, and can send an implement GPS, so this can be tried without a tractor. The simulator never steers a real steer module.
 - **Data written for field trials.** The implement GPS day file records how far the implement is from its pass, so trials can be judged afterwards.
 - **Zeroing the roll by turning round**, for the implement and for the tractor.
 - **Show all lines**, **Quick AB** recording from the tractor or the implement, **Check for Updates** (Windows) that installs this fork's beta or stable release.
@@ -74,24 +74,23 @@ Everything below is on top of Renato's fork. Where it lives in the app is given 
 
 ### Trying it without a tractor
 
-**Realistic simulator.** The simulator bar has a tick box "Add realistic roll, pitch and side draft". Ticked, the simulated tractor leans and slips on gentle, average side hills like a real one, and a trailed implement sends its own GPS readings just like a real second board. Without the tick box, the simulator still sends an implement GPS if Implement GPS is on. The simulator also stops turning its wheels at the tractor's own steering lock, uses the real wheelbase and antenna position of the vehicle profile, and never steers a real steer module (a "Bench" button is the one exception, for a steering motor on a desk).
+**Realistic simulator.** The simulated tractor always leans and slips on gentle, average side hills like a real one, and a trailed implement sends its own GPS readings just like a real second board. There is nothing to switch on. The simulator also stops turning its wheels at the tractor's own steering lock, uses the real wheelbase and antenna position of the vehicle profile, and never steers a real steer module (a "Bench" button is the one exception, for a steering motor on a desk).
 
 **The 10x button is a time-lapse.** At 10x the simulator runs time ten times faster at the speed shown, instead of driving the tractor ten times faster, so a whole field can be worked in a tenth of the time with the same U-turns and sections.
 
 ### SureTrack:
 
-This is the biggest feature that is not about the implement GPS. It is brought over from T's GeminiSteer fork and works the way John Deere's AutoPath does: the rows a planter puts down are **recorded while planting**, and every later machine (sprayer, harvester, cultivator) is **steered along those same rows**, even if it is a different width.The long design notes are in `Docs/SURETRACK.md`. How a farmer uses it:
+This is the biggest feature that is not about the implement GPS. It is brought over from T's GeminiSteer fork and works the way John Deere's AutoPath does: the rows a planter puts down are **saved as strips while you work**, and every later machine (sprayer, harvester, cultivator) is **steered along those same rows**, even if it is a different width. The long design notes are in `Docs/SURETRACK.md`. How a farmer uses it:
 
-- **Recording happens by itself.** When the implement has its own trusted GPS receiver (both receivers on their best "RTK fixed" quality at the same moment), the app records the rows whenever the sections are on and tells you once with a message. Nothing is chosen for you and AutoSteer is never touched by the recording. If you prefer, the Tracks screen has **Record SureTrack** to start it yourself and **Stop SureTrack** to keep it stopped until the field is opened again. With no trusted receiver nothing starts by itself.
-- **Every planted pass keeps its own line.** The line for a pass is worked out from the rows recorded on that pass only, so a pass that was driven round a wet spot or a bend is followed exactly as it was driven. It is not copied from the straight pass beside it. The line is within about 3 cm of the pass as driven, and a missing or broken row in a pass changes nothing.
-- **The app offers the saved rows when you open a field.** When a field with saved rows opens, it asks "SureTrack Lines Available - Use Them?". Say yes and the closest pass is chosen for you with no setting to adjust, and AutoSteer follows it. Say "Not now" and they wait on the Tracks screen.
+- **There is nothing to switch on.** Do the first fieldwork of the season the normal way, with AutoSteer on whatever line you like. With a job open, the app quietly saves the strips the implement works, in the background, separately for each job.
+- **Use the lines whenever you decide to.** Open the line list and press the *SureTrack lines* button at the end of its button row. It shows the jobs in this field that have strips. Tap one, and AutoSteer follows the lines of that job, starting with the closest pass. *Stop SureTrack Lines* ends it. Jobs worked before this version have no strips, so they are not shown.
+- **Every planted pass keeps its own line.** The line for a pass is worked out from the rows recorded on that pass only, so a pass that was driven round a wet spot or a bend is followed exactly as it was driven. It is not copied from the straight pass beside it. In our tests on simulated drives the line was as close to the real path as an A/B curve on straights, and closer in bends. A missing or broken row in a pass changes nothing.
 - **Steered across the whole width, whatever implement you pull.** The recorded rows are laid side by side across the field. A different implement gets passes centred for its own width, so a 12-row combine header can run down the middle of 24-row corn. You can shift across a little, and the lateral and cycle buttons step from pass to pass. The passes are drawn on the map.
 - **The rows come from the implement's sections.** There is no separate "number of rows" to type in. In Tool › Sections there is one setting, *Rows per section* (1 to 48), for planters where one clutch drives several rows. Each row is recorded at its own place across its section, so sections of different widths and an offset implement are handled.
-- **The Tracks screen is kept small.** It shows the line list, *Record SureTrack* and *Guide SureTrack*; the many old row settings are hidden but kept.
 
 ### Lines and tracks
 
-**Show all lines** (button on the right bar). Shows every saved AB line and curve of the field on screen at any zoom, hidden ones in grey. Tap one to pick it, then choose *Use line* (or *Unhide*, or *Delete line* with a confirmation). With AutoSteer on you can look and delete or Unhide lines, but not use or change the line you are steering on.
+**Show all lines** (button on the right bar). Shows every saved AB line and curve of the field on screen at any zoom, hidden ones in grey. While you use SureTrack lines it shows only those, and never otherwise. Tap one to pick it, then choose *Use line* (or *Unhide*, or *Delete line* with a confirmation). With AutoSteer on you can look and delete or Unhide lines, but not use or change the line you are steering on.
 
 **Auto Track** (button on the right bar). With AutoSteer off, the app chooses for you the line the tractor is driving along: it compares the tractor's heading (looked at a few metres ahead) with the lines in the field and picks the nearest one that fits. It holds on to the chosen line and doesn't flip between parallel lines. A boundary curve counts only near its first lap.
 
@@ -113,7 +112,9 @@ This is the biggest feature that is not about the implement GPS. It is brought o
 - *The Windows program tells you why it did not start.* Starting a second copy, or an early crash, now shows a message box instead of doing nothing; crash details go to a file in the temporary folder.
 - *The map no longer stays dark.* If the tablet's graphics surface is taken away (after a lift and turn, for example), the page loads itself again a second later, up to three times in two minutes, and the host's log says so.
 - *Big jobs no longer cut the screen off.* A job with millions of painted cells used to make a connecting screen get too much data at once, so it kept reconnecting ("another screen has control", "no connection"). The painted ground is now sent in compact runs (about 37 KB for a job that was 74 MB).
-- *Tick boxes show the real state.* Network IO › "Steer the tractor for the implement" and the simulator's realistic tick box now show the tap and the host's answer right, instead of staying ticked or flickering back.
+- *Tick boxes show the real state.* Network IO › "Steer the tractor for the implement" now shows the tap and the host's answer right, instead of staying ticked or flickering back.
+- *Room for the map on a small screen.* On a screen smaller than a 10" tablet, the left, right and bottom bars each have a small tab that folds the bar away and brings it back. The AutoSteer button stays when the right bar is folded.
+- *Bars that scroll.* When a bar has more buttons than fit, drag it with a finger. Dragging does not press the button under the finger.
 **Bug reports are saved, not sent.** "Save the Report" writes the dump as a zip that you send to whoever gave you the build; no server is involved.
 
 ### Writing it down

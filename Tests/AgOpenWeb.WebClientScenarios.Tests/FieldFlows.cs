@@ -115,7 +115,7 @@ public static class FieldFlows
         return await op.TapRowAsync("#fj-fieldlist .fj-frow", field, $"the field '{field}'");
     }
 
-    private static async Task<bool> StartJobOnAsync(FlowOp op, string field, string task, string workType)
+    internal static async Task<bool> StartJobOnAsync(FlowOp op, string field, string task, string workType)
     {
         if (!await FieldsAndJobsAsync(op, field)) return false;
         if (!await op.TypeAsync("#fj-taskname", task, "Task name")) return false;

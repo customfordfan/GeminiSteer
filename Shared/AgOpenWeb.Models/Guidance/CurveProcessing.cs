@@ -1069,6 +1069,54 @@ namespace AgOpenWeb.Models.Guidance
         }
 
         /// <summary>
+        /// A driven line with the receiver's noise taken out: each point put where the parabola through the points up to
+        /// <paramref name="reach"/> metres either side runs (least squares, against the way driven). A bend is a parabola
+        /// that near, so unlike <see cref="SmoothMovingAverage"/> it is not pulled to its inside: at 15 m radius, two metres
+        /// either side, that is 7 cm. Toward an end the points taken are as far on the one side as there are on the other,
+        /// and the ends stay. The headings are the points' own.
+        /// </summary>
+        public static List<Vec3> SmoothAsDriven(IReadOnlyList<Vec3> points, double reach)
+        {
+            int n = points.Count;
+            var result = new List<Vec3>(n);
+            if (n < 5) { result.AddRange(points); return result; }
+            var way = new double[n];
+            for (int i = 1; i < n; i++)
+                way[i] = way[i - 1] + GeometryMath.Distance(points[i - 1], points[i]);
+
+            int from = 0, to = 0;
+            for (int i = 0; i < n; i++)
+            {
+                double half = Math.Min(reach, Math.Min(way[i], way[n - 1] - way[i])) + 1e-9;
+                while (way[i] - way[from] > half) from++;
+                while (from > 0 && way[i] - way[from - 1] <= half) from--;
+                to = Math.Max(to, i);
+                while (to > i && way[to] - way[i] > half) to--;
+                while (to + 1 < n && way[to + 1] - way[i] <= half) to++;
+                if (to - from < 4) { result.Add(points[i]); continue; }
+
+                // What the parabola says at the point itself: its constant, by Cramer's rule.
+                double s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, e0 = 0, e1 = 0, e2 = 0, n0 = 0, n1 = 0, n2 = 0;
+                for (int j = from; j <= to; j++)
+                {
+                    double s = (way[j] - way[i]) / half, ss = s * s;
+                    double e = points[j].Easting - points[i].Easting, no = points[j].Northing - points[i].Northing;
+                    s0++; s1 += s; s2 += ss; s3 += ss * s; s4 += ss * ss;
+                    e0 += e; e1 += s * e; e2 += ss * e;
+                    n0 += no; n1 += s * no; n2 += ss * no;
+                }
+                double a = s2 * s4 - s3 * s3, b = s1 * s4 - s2 * s3, c = s1 * s3 - s2 * s2;
+                double det = s0 * a - s1 * b + s2 * c;
+                if (!(det > 1e-6 * s0 * s0 * s0)) { result.Add(points[i]); continue; }
+                result.Add(new Vec3(
+                    points[i].Easting + (e0 * a - e1 * b + e2 * c) / det,
+                    points[i].Northing + (n0 * a - n1 * b + n2 * c) / det,
+                    points[i].Heading));
+            }
+            return result;
+        }
+
+        /// <summary>
         /// The line with its bends no tighter than <paramref name="radius"/> (the U-turn radius, what
         /// the rig can turn): a corner tighter than that becomes an arc on its inside, as the tractor
         /// drives it anyway, cutting it. Where nothing is tighter the line is returned as it is. Bends

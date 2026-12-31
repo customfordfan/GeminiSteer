@@ -49,13 +49,15 @@ public interface ISureTrackGuidanceService
     /// <summary>Returns the 1-based pass number of <paramref name="track"/> if owned by the active snapshot, else 0.</summary>
     int GetPassNumber(TrackModel? track);
 
-    /// <summary>Finds the nearest synthesized SureTrack pass within capture distance and bidirectional heading window.</summary>
+    /// <summary>Finds the nearest synthesized SureTrack pass within capture distance and bidirectional heading window,
+    /// looked for <paramref name="lookAheadMeters"/> ahead of the pivot (<see cref="IRowSelectionService.FindNearestRow"/>).</summary>
     RowCaptureResult? FindNearestPass(
         IReadOnlyList<TrackModel> fieldTracks,
         Vec2 pivot,
         double headingRadians,
         double maxCaptureDistanceMeters,
-        double maxHeadingDiffDegrees);
+        double maxHeadingDiffDegrees,
+        double lookAheadMeters = 0);
 
     /// <summary>Steps from <paramref name="currentTrack"/> by <paramref name="delta"/> passes (-1 left/previous, +1 right/next).</summary>
     SureTrackPass? StepPass(IReadOnlyList<TrackModel> fieldTracks, TrackModel? currentTrack, int delta);

@@ -142,6 +142,36 @@ public class FreeDriveCrossTrackTests
         });
     }
 
+    // T, 25 Dec 2026: the light bar read 0 on a SureTrack line with AutoSteer off. A line with no passes beside it (a
+    // SureTrack row, a boundary-follow line) is measured to as it lies.
+    [TestCase(Models.Track.TrackType.Row, 0.0, 1.0)]
+    [TestCase(Models.Track.TrackType.Row, 180.0, 1.0)]
+    [TestCase(Models.Track.TrackType.Row, 0.0, -1.5)]
+    [TestCase(Models.Track.TrackType.Curve, 0.0, 1.0)]
+    public void FreeDrive_ReportsTheDistanceToALineWithNoPasses(Models.Track.TrackType type, double heading, double lineEasting)
+    {
+        _pipeline.SetAutoSteerEngaged(false);
+        _pipeline.SetActiveTrack(new Models.Track.Track
+        {
+            Name = "line",
+            Type = type,
+            NoPassOffset = true,
+            Points = Enumerable.Range(-10, 21).Select(i => new Vec3(lineEasting, i * 10.0, 0)).ToList(),
+        }, passNumber: 0, nudgeOffset: 0);
+        _gpsService.UpdateGpsData(FixAtOrigin(heading));
+        var freeDrive = Last.Guidance!;
+
+        _pipeline.SetAutoSteerEngaged(true);
+        _gpsService.UpdateGpsData(FixAtOrigin(heading));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Math.Abs(freeDrive.CrossTrackError), Is.EqualTo(Math.Abs(lineEasting)).Within(0.05));
+            Assert.That(freeDrive.CrossTrackError, Is.EqualTo(Last.Guidance!.CrossTrackError).Within(0.05), "sign included");
+            Assert.That(freeDrive.XteToPass, Is.True);
+        });
+    }
+
     // Sourcery on fork #477: the implement GPS's file writes the pass beside the distance only when the distance is to
     // that pass, which the cycle says (GuidanceSnapshot.XteToPass): on the line and in free drive, not with no line.
     [Test]

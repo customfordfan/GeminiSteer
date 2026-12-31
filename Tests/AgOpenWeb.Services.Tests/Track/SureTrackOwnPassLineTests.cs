@@ -118,6 +118,27 @@ public class SureTrackOwnPassLineTests
         Assert.That(svc.CurrentSnapshot.Passes, Has.Count.EqualTo(2));
     }
 
+    [TestCase(0.0)] // dead straight: thinned to its ends and a point on the way
+    [TestCase(0.0005)] // and with a gentle bend in its second half
+    public void A_line_runs_to_the_end_of_rows_with_long_straight_pieces(double bend)
+    {
+        double E(double n) => n <= 100 ? 0 : bend * (n - 100) * (n - 100);
+        var field = new List<TrackModel>();
+        for (int r = 0; r < Rows; r++)
+        {
+            double across = (r - (Rows - 1) / 2.0) * Spacing;
+            var points = new[] { 0, 100, 150, 200, 300 }.Select(n => new Vec3(E(n) + across, n, 0)).ToList();
+            field.Add(TrackModel.FromRow($"P1 R{r + 1}", points, new RowMetadata("corn", "corn", Spacing, 1, r, Rows)));
+        }
+        var svc = new SureTrackGuidanceService(Tool(Rows));
+        var passes = svc.Enable(field, null).Passes;
+
+        Assert.That(passes, Has.Count.EqualTo(1));
+        Assert.That(passes[0].Track.Points.Min(p => p.Northing), Is.EqualTo(0).Within(0.5));
+        // The bent rows end side by side across the field, not square to the pass: 11 degrees over half the implement.
+        Assert.That(passes[0].Track.Points.Max(p => p.Northing), Is.EqualTo(300).Within(bend == 0 ? 0.5 : 1.2));
+    }
+
     [Test]
     public void A_field_saved_before_the_rows_in_a_pass_were_kept_has_its_own_paths_too()
     {

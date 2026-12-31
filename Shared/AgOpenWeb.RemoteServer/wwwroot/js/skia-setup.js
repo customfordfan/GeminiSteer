@@ -232,6 +232,9 @@ function buildSkPaints() {
     allLinesHidden: mk('rgba(170,170,170,0.85)', 2, [8, 6]), allLinesPick: mk('rgb(255,226,60)', 6),
     track: mk('#ffd24a', 4), reference: mk('rgb(180,100,255)', 5, [9, 7]),
     guidance: mk('rgb(252,86,186)', 5), guidanceOutline: mk('rgb(0,0,0)', 15), uturn: mk('rgb(77,242,77)', 5), next: mk('rgb(0,200,200)', 4),
+    // The line in use when it is a SureTrack one (fork only): cyan over the same black, so it is told from an AB
+    // line or a curve (magenta) by day and by night.
+    sureTrackLine: mk('rgb(0,229,255)', 5),
     entryOffer: mk('rgb(77,242,77)', 5, [10, 8]), // the way to the start of the pass, offered (fork only)
     // An area selected on the map to see what is left to paint in it (fork only): white, dashed, over a
     // dark edge so it reads on the green coverage and on the aerial image alike. Fixed widths (px).
@@ -259,9 +262,9 @@ function buildSkPaints() {
     recPath: mk('rgb(250,235,117)', 2), contourStrip: mk('rgb(250,235,107)', 2),
     // Individual finite row paths (#292 / #954) — distinct teal for inactive visible rows.
     rowPath: mk('rgba(0,220,180,0.65)', 2),
-    // SureTrack cross-width guidance passes (sky blue dashed) & guess-row seams (amber dashed).
-    sureTrackPass: mk('rgba(56,189,248,0.88)', 2.5, [10, 6]),
-    guessRow: mk('rgba(251,191,36,0.78)', 2, [5, 5]),
+    // SureTrack cross-width guidance passes (sky blue) & guess-row seams (amber): plain lines, no dashes.
+    sureTrackPass: mk('rgba(56,189,248,0.45)', 2),
+    guessRow: mk('rgba(251,191,36,0.6)', 2),
   };
   // Section footprint bars: one stroke paint per ColorCode (butt cap so adjacent
   // sections abut without rounded overhang), matching the 2D SECTION_COLORS.

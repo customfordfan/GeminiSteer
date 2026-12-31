@@ -24,6 +24,45 @@
 #rn-readonly { color: #ff7a3d; font: 600 10px ui-monospace, monospace; text-align: center; min-height: 12px; }
 /* Dimmed when this client doesn't hold control — the buttons are inert. */
 #rightnav.locked .rn-btn { opacity: 0.5; cursor: default; }
+/* The three bars folded away on a small screen (js/bar-folds.js): a tab at the bar's side, 48 px for a finger, drawn
+   narrower (::before) so it covers little of the map. The side bars' tabs stay at the top, where the bar's first
+   button is; the bottom bar's is at its left. */
+.bar-fold { display: none; position: fixed; top: calc(var(--bar-bottom) + 10px); width: 48px; height: 64px; padding: 0;
+  border: 0; background: none; cursor: pointer; touch-action: manipulation; pointer-events: auto; z-index: 11; }
+body.small-screen .bar-fold:not([hidden]) { display: block; }
+.bar-fold::before { content: ''; position: absolute; top: 0; bottom: 0; width: 28px; box-sizing: border-box;
+  background: var(--float-bg); border: 1px solid var(--border-2); }
+.bar-fold::after { content: ''; position: absolute; top: 50%; width: 11px; height: 11px; margin-top: -7px; box-sizing: border-box;
+  border: solid var(--text-muted); border-width: 0 3px 3px 0; transform: rotate(var(--fold-turn)); }
+#fold-left { left: calc(64px + var(--nav-l, var(--sal))); --fold-turn: 135deg; }
+#fold-left::before { left: 0; border-left: 0; border-radius: 0 10px 10px 0; }
+#fold-left::after { left: 10px; }
+#fold-right { right: calc(73px + var(--sar)); --fold-turn: -45deg; }
+#fold-right::before { right: 0; border-right: 0; border-radius: 10px 0 0 10px; }
+#fold-right::after { right: 10px; }
+body.fold-left #leftnav { display: none; }
+body.fold-left #fold-left { left: var(--nav-l, var(--sal)); --fold-turn: -45deg; }
+/* AutoSteer stays: what stops the machine is never folded away. */
+body.fold-right #rightnav > :not(#rn-steer) { display: none !important; }
+body.fold-right #fold-right { --fold-turn: 135deg; }
+/* The bottom bar's tab stands in its row, the bar narrower by it; folded, it stands beside the rows above. */
+body.small-screen #bottomnav.open { display: flex; align-items: flex-end; }
+body.small-screen #bottomnav .bn-bar { max-width: calc(100 * var(--vw) - 228px - var(--win-sal) - var(--win-sar)); }
+#fold-bottom { position: relative; top: auto; flex: none; width: 56px; height: 48px; --fold-turn: 45deg; }
+#fold-bottom::before { top: auto; bottom: 0; left: 0; right: 0; width: auto; height: 32px; border-bottom: 0; border-radius: 10px 10px 0 0; }
+#fold-bottom::after { top: auto; bottom: 13px; left: 50%; margin: 0 0 0 -5px; }
+body.fold-bottom #bottomnav .bn-bar { display: none; }
+body.fold-bottom #bottomnav { position: absolute; bottom: 0;
+  right: min(100%, 50% + 50 * var(--vw) - 140px - max(var(--win-sal), var(--win-sar))); }
+body.fold-bottom #fold-bottom { --fold-turn: -135deg; }
+body.fold-bottom #fold-bottom::after { bottom: 7px; }
+/* A narrow screen's bars are as wide as it is (map-hud.css): the button bar takes all but its tab, and there is no room
+   beside the rows, so the folded tab has a low, wide row of its own under them. */
+@media (max-width: 700px) {
+  body.small-screen #bottomnav .bn-bar { flex: 1 1 0; width: auto; min-width: 0; max-width: none; }
+  body.fold-bottom #bottomnav { position: relative; right: auto; justify-content: center; }
+  body.fold-bottom #fold-bottom { width: 120px; height: 40px; }
+}
 /* Lower-right cluster: roll gauge + camera/mode pad. Clock separate. */
 #lowerright { position: fixed; right: calc(14px + var(--sar)); bottom: calc(72px + var(--sab)); display: flex; flex-direction: column;
   align-items: flex-end; gap: 10px; pointer-events: none; }

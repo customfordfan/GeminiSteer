@@ -67,18 +67,21 @@ public sealed class SimulatorTimeLapse
         int fixes = 0;
         while (keepGoing() && motionNow - _reached >= fixTicks)
         {
-            IsStepBetweenFixes = true;
+            // every step of this fix, between or the fix itself, stands for the fix's instant: the implement's sentence
+            // raised in one is stamped with it (heard at "now", all of a burst's sentences were later than their fixes)
+            _sim.TimeLapseInstant = _reached + fixTicks;
+            IsStepBetweenFixes = _sim.IsBetweenFixes = true;
             try
             {
                 for (int i = 0; i < StepsPerFix - 1; i++)
                     _sim.Tick(steerDegrees(), stepSeconds);
             }
-            finally { IsStepBetweenFixes = false; }
+            finally { IsStepBetweenFixes = _sim.IsBetweenFixes = false; }
 
             _reached += fixTicks;
             FixTimestamp = _reached;
             try { _sim.Tick(steerDegrees(), stepSeconds); }
-            finally { FixTimestamp = 0; }
+            finally { FixTimestamp = 0; _sim.TimeLapseInstant = 0; }
             fixes++;
         }
         return fixes;

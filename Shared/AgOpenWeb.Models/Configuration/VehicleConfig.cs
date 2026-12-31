@@ -255,6 +255,10 @@ public class VehicleConfig : SettingsObject
     // Computed properties
     public double MinTurningRadius => Wheelbase / Math.Tan(MaxSteerAngle * Math.PI / 180.0);
 
+    /// <summary>About how long the tractor is, bumper to hitch (metres): there is no setting for it, so it is the length
+    /// the map draws the tractor at for its wheelbase.</summary>
+    public double ApproximateLength => 1.75 * Wheelbase;
+
 
     /// <summary>
     /// Gets a user-friendly display name for the current vehicle type

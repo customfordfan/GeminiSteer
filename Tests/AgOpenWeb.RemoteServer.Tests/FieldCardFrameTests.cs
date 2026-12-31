@@ -176,13 +176,13 @@ public class FieldCardFrameTests
             + "where its sections are placed (ImplementSectionsFrameTests), Smart WAS's three (SmartWasFrameTests), the "
             + "implement's own steer angle in work (SteerTrimFrameTests), the session's count (SessionCountFrameTests), the "
             + "tractor's roll zero card (TractorRollTurnCardTests), then the fork's own end: the tow-between tool's two "
-            + "fields, the simulator's realistic tick box, the implement steering's part and the implement receiver's fix for the top bar card (ImplementGpsTowBetweenFrameTests, ImplementReceiverCardTests), then upstream's control loop rate and the installer lock (TractorRollTurnCardTests, InstallerLockPageTests) and the distance to the base (DistanceToBaseTests)");
+            + "fields, the simulator's realistic byte, the implement steering's part and the implement receiver's fix for the top bar card (ImplementGpsTowBetweenFrameTests, ImplementReceiverCardTests), then upstream's control loop rate and the installer lock (TractorRollTurnCardTests, InstallerLockPageTests) and the distance to the base (DistanceToBaseTests)");
         string afterRollTurn = status[status.IndexOf("var tt = s.TractorRollTurn;", StringComparison.Ordinal)..];
         Assert.That(afterRollTurn, Does.Contain(
                 "w.Write((byte)(ig is { TowBetween: true } ? 1 : 0));\n        w.Write((float)(ig?.AntennaBehindHitch ?? 0));\n"),
             "the tow-between tool's two fields after upstream's tail");
         Assert.That(afterRollTurn, Does.Contain("w.Write((byte)(s.SimRealistic ? 1 : 0));\n"),
-            "the sim bar's realistic roll, pitch and side draft");
+            "the simulator's realistic roll, pitch and side draft");
         Assert.That(status[status.IndexOf("s.SimRealistic ? 1 : 0", StringComparison.Ordinal)..],
             Does.Contain("var ist = s.ImplementSteer;\n        w.Write((byte)(ist != null ? 1 : 0));"),
             "then the implement steering's part, last (phase 8)");

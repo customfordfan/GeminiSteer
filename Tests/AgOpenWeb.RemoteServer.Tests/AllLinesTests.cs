@@ -60,6 +60,39 @@ public class AllLinesTests
             "the line as recorded: no offset pass, no extension");
     }
 
+    private static readonly AllLineDto Pass =
+        new(-1, "Corn Pass 1", (int)TrackType.Row, true, true, new[] { new Vec2Dto(0, 0), new Vec2Dto(0, 100) });
+
+    // Place 0: an AB line. 1: a curve. 2: a row saved with the field.
+    private static int[] Listed(SureTrackLinesDto? sureTrack)
+    {
+        var state = new ApplicationState();
+        state.Field.Tracks.Add(Line("AB", TrackType.ABLine, true, (9, 0), (9, 100)));
+        state.Field.Tracks.Add(Line("Curve", TrackType.Curve, true, (12, 0), (13, 50), (12, 100)));
+        state.Field.Tracks.Add(Line("Row 1", TrackType.Row, true, (20, 0), (20, 100)));
+        using var projector = Make(state);
+        return projector.BuildAllLines(sureTrack).Select(l => l.Index).ToArray();
+    }
+
+    [Test]
+    public void The_kind_of_line_in_use_is_listed_and_no_other()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Listed(null), Is.EqualTo(new[] { 0, 1 }), "SureTrack lines not in use: none of them");
+            Assert.That(Listed(new SureTrackLinesDto(new[] { Pass })), Is.EqualTo(new[] { -1 }), "a job's passes in use");
+            Assert.That(Listed(new SureTrackLinesDto(new[] { Pass }, SavedRows: true)), Is.EqualTo(new[] { 2, -1 }), "a saved row in use");
+        });
+    }
+
+    [Test]
+    public void A_SureTrack_ends_where_its_rows_end_and_a_pass_has_no_Delete()
+    {
+        var js = Read("js", "all-lines.js");
+        Assert.That(js, Does.Contain("l.type === TRACK_TYPE_ROW ? l.points : extendAbLine(l.points)"), "a row of two points is no AB line");
+        Assert.That(js, Does.Contain("alEl('al-delete').style.display = l.index < 0 ? 'none' : ''"));
+    }
+
     [Test]
     public void The_frame_carries_each_line_in_the_order_the_page_reads_it()
     {

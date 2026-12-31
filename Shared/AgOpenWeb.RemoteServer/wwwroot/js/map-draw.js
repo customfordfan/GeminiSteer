@@ -400,7 +400,7 @@ function drawRowPathsSk(canvas) {
   }
   if (cmds.length) strokeCmdsSk(canvas, cmds, [SKP.rowPath]);
 }
-// Synthesized cross-width SureTrack guidance passes and guess-row seams (Phase 4), batched per style.
+// Synthesized cross-width SureTrack guidance passes and guess-row seams (Phase 4), batched per style. Plain lines.
 function drawSureTrackGuidanceSk(canvas) {
   if (!scene) return;
   const guess = scene.guessRowLines;
@@ -531,10 +531,18 @@ function toolBandEdges(c, w) {
   return _bandEdges = { L, R };
 }
 // The active line's A and B, as AgOpenGPS marks them: a red A and a cyan B at its ends (labels
-// in renderAbDotLabels), so you see which way A→B runs. Not while a line is being made.
+// in renderAbDotLabels), so you see which way A→B runs. Not while a line is being made, nor for a
+// SureTrack row or pass (fork only): recorded at planting and driven as it lies, it has no A and B.
+const TRACK_TYPE_ROW = 512; // Models TrackType.Row
 const ACTIVE_A_COLOR = 'rgb(242,0,0)', ACTIVE_B_COLOR = 'rgb(0,230,242)'; // CABLine pointARed / pointBCyan
+// The line in use is a SureTrack row or pass (fork only): drawn as a plain line in its own colour, with no dot,
+// number or letter on it and no pass number under the light bar (T, 25 Dec 2026).
+function sureTrackLine() {
+  return !!(scene && scene.tracks && scene.tracks.length && scene.tracks[0].type === TRACK_TYPE_ROW);
+}
 function activeAbPoints() {
   if (drawPts.length || abFlow || !scene || !scene.tracks || !scene.tracks.length) return null;
+  if (sureTrackLine()) return null;
   const p = scene.tracks[0].points;
   return p && p.length >= 2 ? [p[0], p[p.length - 1]] : null;
 }
@@ -696,7 +704,7 @@ function drawHitchSk(canvas) {
 // look-ahead shows as the marker sitting further out. Fixed screen size, drawn over the
 // vehicle so a short hold look-ahead under the sprite is still visible.
 function drawGoalSk(canvas) {
-  const g = renderGoal();
+  const g = sureTrackLine() ? null : renderGoal(); // no dot on a SureTrack line
   if (!g || pw(g.e, g.n) < 1.0) return; // none / behind the near plane
   if (!SKP.goalFill) {
     SKP.goalFill = new CK.Paint();
@@ -743,6 +751,7 @@ function updateLineWidths() {
   SKP.boundaryOut.setStrokeWidth(3 * 2 * k);  // out of bounds: AgOpenGPS ABLine.lineWidth × 3 (#494)
   SKP.headland.setStrokeWidth(w(3.0));   // headland 1 × 3
   SKP.guidance.setStrokeWidth(w(1.5));   // trackActive 0.5 × 3
+  SKP.sureTrackLine.setStrokeWidth(w(1.5)); // the line in use when it is a SureTrack one (fork only)
   SKP.guidanceOutline.setStrokeWidth(w(1.5) * 3); // AgOpenGPS draws the current line over black, 3 × its width
   SKP.reference.setStrokeWidth(w(0.9));  // trackBaseDash 0.3 × 3
   SKP.next.setStrokeWidth(w(1.2));       // trackNext 0.4 × 3
@@ -753,7 +762,7 @@ function updateLineWidths() {
   SKP.extraGuideShadow.setStrokeWidth(w(1.2));
   SKP.recPath.setStrokeWidth(2 * k); SKP.contourStrip.setStrokeWidth(2 * k);
   SKP.rowPath.setStrokeWidth(2 * k);
-  SKP.sureTrackPass.setStrokeWidth(2.5 * k);
+  SKP.sureTrackPass.setStrokeWidth(2 * k);
   SKP.guessRow.setStrokeWidth(2 * k);
 }
 // Screen & Alerts › Smoothing (AgOpenGPS isLineSmooth → GL LineSmooth): anti-aliased

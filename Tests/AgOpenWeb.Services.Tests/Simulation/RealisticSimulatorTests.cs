@@ -62,7 +62,7 @@ public class RealisticSimulatorTests
         var rear = new List<double>();
         var body = new List<double>();
         sim.GpsDataUpdated += (_, e) => fixes.Add(e.Data);
-        sim.ImplementSentence += implement.Add;
+        sim.ImplementSentence += (s, _) => implement.Add(s);
         double want = headingDeg * Math.PI / 180;
         for (int i = 0; i < seconds / Dt; i++)
         {
@@ -112,6 +112,66 @@ public class RealisticSimulatorTests
         });
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void The_implements_fix_carries_the_time_of_the_tractors_fix_of_the_same_step(bool realistic)
+    {
+        var c = Machine();
+        c.Connections.ImplementGpsEnabled = true;
+        var sim = new GpsSimulationService(c) { IsRealistic = realistic };
+        sim.Initialize(Start);
+        sim.StepDistance = 0.25;
+        int tractorCs = -1;
+        var times = new List<int>();
+        sim.GpsDataUpdated += (_, e) => tractorCs = e.Data.TimeCentiseconds;
+        sim.ImplementSentence += (_, cs) => { Assert.That(cs, Is.EqualTo(tractorCs)); times.Add(cs); };
+        for (int i = 0; i < 300; i++) sim.Tick(0, Dt);   // 300 steps
+        Assert.That(times, Has.Count.GreaterThan(20));
+        Assert.That(times, Is.Ordered.Ascending.And.Unique);
+        Assert.That(tractorCs, Is.EqualTo(300 * Dt * 100).Within(1), "the time driven");
+    }
+
+    // At 0 behind the hitch (not measured) the antenna stood on the pin: no heading, so the app had no place for it.
+    [Test]
+    public void An_implement_antenna_not_measured_is_simulated_at_the_implements_axle()
+    {
+        var c = Machine();
+        c.Connections.ImplementGpsEnabled = true;
+        c.Connections.ImplementGpsAntennaBehindHitch = 0;
+        c.Connections.ImplementGpsAntennaRight = 0;
+        var sim = new SimulatedImplementGps(c);
+        sim.Step(Start, 0, 2, 0, Dt, 100);   // facing north, the implement straight behind
+        var pivot = sim.Plane!.ConvertWgs84ToGeoCoord(Start);
+        double toAxle = Math.Abs(c.Vehicle.HitchLength) + Math.Abs(c.Tool.TrailingHitchLength);
+        Assert.That(toAxle - Math.Abs(c.Vehicle.HitchLength), Is.GreaterThan(1), "a drawbar worth the name");
+        Assert.That(sim.Antenna.N, Is.EqualTo(pivot.Northing - toAxle).Within(0.01));
+        Assert.That(sim.Antenna.E, Is.EqualTo(pivot.Easting).Within(0.01));
+    }
+
+    // At 10x two of three steps are no fix of the tractor's: a sentence of one of those had no tractor fix of its instant.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void In_the_time_lapse_every_implement_sentence_is_of_a_tractors_fix(bool realistic)
+    {
+        var c = Machine();
+        c.Connections.ImplementGpsEnabled = true;
+        var sim = new GpsSimulationService(c) { IsRealistic = realistic };
+        sim.Initialize(Start);
+        sim.StepDistance = 0.2;
+        var lapse = new SimulatorTimeLapse(sim);
+        var fixes = new System.Collections.Generic.HashSet<int>();
+        var implement = new System.Collections.Generic.List<int>();
+        sim.GpsDataUpdated += (_, e) => { if (!lapse.IsStepBetweenFixes) fixes.Add(e.Data.TimeCentiseconds); };
+        sim.ImplementSentence += (_, t) => implement.Add(t);
+        sim.Tick(0, Dt);   // at 1x before it: the implement's turn to send is out of step with the time-lapse's fixes
+        fixes.Clear(); implement.Clear();
+        lapse.Start(0);
+        for (int i = 1; i <= 100; i++) lapse.Advance(i * 1000, 10_000, () => 0, () => true);
+        Assert.That(implement, Has.Count.GreaterThan(90));
+        Assert.That(implement.Where(t => !fixes.Contains(t)), Is.Empty);
+        Assert.That(sim.IsBetweenFixes, Is.False);
+    }
+
     [Test]
     public void Unticked_the_simulator_never_rolls_or_pitches()
     {
@@ -122,7 +182,7 @@ public class RealisticSimulatorTests
         var fixes = new List<SimulatedGpsData>();
         sim.GpsDataUpdated += (_, e) => fixes.Add(e.Data);
         string? heard = null;
-        sim.ImplementSentence += s => heard = s;
+        sim.ImplementSentence += (s, _) => heard = s;
         for (int i = 0; i < 300; i++) sim.Tick(0, Dt);
         Assert.That(fixes.All(f => f.RollDegrees == 0 && f.PitchDegrees == 0), Is.True);
         Assert.That(heard, Is.Null, "no implement receiver without the tick box");

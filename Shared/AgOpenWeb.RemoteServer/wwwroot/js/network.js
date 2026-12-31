@@ -850,11 +850,14 @@ function dataStreamName(name) {
     case 'Implement GPS position times': return tr('Implement GPS position times');
     case 'Implement GPS position rate': return tr('Implement GPS position rate');
     case 'Implement GPS sentences': return tr('Implement GPS sentences');
+    case 'Implement receiver': return tr('Implement receiver');
     default: return name;
   }
 }
 function dataStreamText(q) {
   const hz = v => v.toFixed(1);
+  if (q.finding === 11) return tr('Not used');
+  if (q.finding === 10) return tr('In use');
   if (q.finding === 9) return tr('{n} damaged in the last minute', { n: Math.round(q.amount) });
   if (q.finding === 8) return tr('Whole');
   if (q.finding === 7) return tr('{rate} Hz, {nominal} Hz expected', { rate: hz(q.rateHz), nominal: hz(q.nominalHz) });

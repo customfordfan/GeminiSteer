@@ -109,6 +109,23 @@ public class CycleInputsTests
         IsValid = true,
     });
 
+    [Test]
+    public void A_simulated_fixs_result_carries_the_simulators_clock_and_a_receivers_its_own_time()
+    {
+        void At(int receiverCs, int simulatorCs) => _gpsService.UpdateGpsData(new GpsData
+        {
+            CurrentPosition = new Position { Latitude = 43.7128, Longitude = -74.006, Heading = 0, Speed = 2 },
+            FixQuality = 4, IsValid = true,
+            FixTimeCentiseconds = receiverCs, SimulatorTimeCentiseconds = simulatorCs,
+        });
+        At(-1, 730);
+        Assert.That(Last.FixTimeCentiseconds, Is.EqualTo(730));
+        At(4_000_000, -1);
+        Assert.That(Last.FixTimeCentiseconds, Is.EqualTo(4_000_000));
+        Fix();
+        Assert.That(Last.FixTimeCentiseconds, Is.EqualTo(-1), "a fix with neither has none");
+    }
+
     private static Models.Track.Track NorthLine(string name, double easting) =>
         Models.Track.Track.FromABLine(name, new Vec3(easting, -100, 0), new Vec3(easting, 100, 0));
 

@@ -297,8 +297,8 @@ const passHud = document.getElementById('pass-hud');
 const passHudLbl = document.getElementById('pass-hud-lbl');
 const passHudTram = document.getElementById('pass-hud-tram'); // the pass shown is a tram pass (fork only)
 function updatePassHud() {
-  // No passes on a contour (#110).
-  if (!tick || !tick.guidanceActive || !tick.op || tick.op.contour) { passHud.style.display = 'none'; return; }
+  // No passes on a contour (#110), and no pass number on a SureTrack line (fork only).
+  if (!tick || !tick.guidanceActive || !tick.op || tick.op.contour || sureTrackLine()) { passHud.style.display = 'none'; return; }
   const pass = tick.op.passNumber | 0;
   const nudgeM = tick.op.nudgeOffset || 0;
   const nudge = Math.round(Math.abs(nudgeM) * (isMetric() ? 100 : 39.3701));
@@ -490,6 +490,8 @@ const inLauncher = !!(window.external && typeof window.external.sendMessage === 
 // ignores the Fullscreen API: the button shows and hides Android's bars through the app
 // (window.agscreen, WebScreenBridge, from Android 11, where the app hides them).
 const inAndroidApp = !!(window.agscreen && typeof window.agscreen.showBars === 'function');
+// The left bar sits at the screen's edge in the Android app, not beside the camera cut-out (html.android-app, css/panels.css).
+document.documentElement.classList.toggle('android-app', inAndroidApp);
 document.addEventListener('click', function startFs() {
   document.removeEventListener('click', startFs, true);
   if (inLauncher || inAndroidApp) return;
@@ -921,9 +923,6 @@ function renderSimBar() {
   if (!s || s.simPanelVisible === false) return;
   SIM.enable.classList.toggle('on', !!s.simEnabled);
   SIM.tenx.classList.toggle('on', !!s.sim10x);
-  const real = simRealShown(!!s.simRealistic);
-  SIM.real.checked = real;
-  SIM.real.parentElement.classList.toggle('on', real);
   // Bench test button: only where it can do something (simulator on, a steer module answering).
   // The host drops the choice when either ends, so it is never on while hidden.
   SIM.drive.classList.toggle('show', !!s.simEnabled && !!s.autoSteerOk);
@@ -934,9 +933,6 @@ function renderSimBar() {
     SIM.steer.value = deg;
     SIM.steerVal.textContent = deg.toFixed(1) + '°';
   }
-  // Speed readout, formatted per units (mirrors SimulatorSpeedDisplay). 10x is time-lapse:
-  // the speed shown is the speed driven (fork only); switched off on the Fork Extras page, ten times the speed set.
-  SIM.speedVal.textContent = fmtUnit((s.simSpeedKph || 0) * (s.sim10x && !extraOn(FX.TIME_LAPSE) ? 10 : 1), 'kmh', 1);
   // GPS (teleport) only while sim disabled.
   SIM.gps.disabled = !!s.simEnabled;
   SIM.gps.style.opacity = s.simEnabled ? '0.4' : '1';
@@ -1206,14 +1202,16 @@ const RN = {
   cycle: document.getElementById('rn-cycle'), cycleBack: document.getElementById('rn-cycleback'),
   allLines: document.getElementById('rn-alllines'), autoTrack: document.getElementById('rn-autotrack'), autoTrackI: document.getElementById('rn-autotrack-i'),
   steerI: document.getElementById('rn-steer-i'), readonly: document.getElementById('rn-readonly'),
+  fold: document.getElementById('fold-right'),
 };
 // Swap an icon only when it actually changes (no per-frame churn).
 function rnIcon(img, name) { if (img && !img.src.endsWith(name)) img.src = '/icons/' + name; }
 function renderRightNav() {
   if (!RN.root) return;
   const op = tick && tick.op;
-  if (!op || !scene || !scene.hasField) { RN.root.style.display = 'none'; return; }
+  if (!op || !scene || !scene.hasField) { RN.root.style.display = 'none'; RN.fold.hidden = true; return; }
   RN.root.style.display = 'flex';
+  RN.fold.hidden = false; // shown on a small screen only (js/bar-folds.js)
   // Dim + hint when we don't hold control (buttons are no-ops then; the host also gates).
   RN.root.classList.toggle('locked', !iHoldControl);
   if (RN.readonly) RN.readonly.textContent = iHoldControl ? '' : tr('observing');
@@ -1236,6 +1234,10 @@ function renderRightNav() {
   RN.allLines.style.display = showPick ? '' : 'none'; // show all lines (fork): js/all-lines.js
   allLinesWatch(op);
   rnIcon(RN.autoTrackI, tick.tools && tick.tools.autoTrack ? 'AutoTrack.png' : 'AutoTrackOff.png');
+  // Dimmed while the SureTrack passes steer: they pick the closest one by themselves, and a press says so (the
+  // host's answer, SureTrackController.RefusesAutoTrack; fork only).
+  const sureTrackSteers = !!scene.sureTrackActiveRowSetId && (scene.sureTrackActivePassNumber > 0 || !(scene.tracks || []).length);
+  RN.autoTrack.classList.toggle('disabled', sureTrackSteers);
   // Name and "n/total" after a cycle tap, like AgOpenGPS's guidance-line label.
   if (activeName !== rnLastTrack) {
     if (rnLastTrack !== null && Date.now() - rnCycleAt < 2000) {

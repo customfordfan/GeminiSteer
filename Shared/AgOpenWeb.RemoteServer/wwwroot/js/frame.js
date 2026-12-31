@@ -53,14 +53,16 @@ function renderSkia(canvas, rp) {
     // line shows. Matches the host's baseTrack = (display track is the reference) ? null : track.
     drawToolBandSk(canvas); // where the tool will land, under the lines
     const _onRef = scene.guidanceLine && scene.tracks.some(t => onPolyline(scene.guidanceLine, t.points));
-    if (!_onRef) for (const tr of scene.tracks)
+    const _st = sureTrackLine(); // a SureTrack row or pass: one plain line, not extended (fork only)
+    if (!_onRef && !_st) for (const tr of scene.tracks)
       strokeFixedPtsSk(canvas, extendAbLine(tr.points), false, SKP.reference);
     // Magenta current pass, extended across the field. The host's DisplayLine is only ~track
     // length (a 2-point offset AB); extendAbLine spans it full-field, so an offset pass isn't a
     // short stub. Curves are >2 points and already host-extended, so they pass through unchanged.
     drawTramPassShownSk(canvas); // the line followed is a tram pass: an orange glow under it (fork only)
     if (scene.guidanceLine)
-      strokeFixedPtsSk(canvas, extendAbLine(scene.guidanceLine), false, [SKP.guidanceOutline, SKP.guidance]);
+      strokeFixedPtsSk(canvas, _st ? scene.guidanceLine : extendAbLine(scene.guidanceLine), false,
+        [SKP.guidanceOutline, _st ? SKP.sureTrackLine : SKP.guidance]);
     drawActiveAbPointsSk(canvas);
     drawFlagsSk(canvas, scene.flags);
   }

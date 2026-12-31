@@ -106,7 +106,30 @@ function syncGpsLost(s) {
       : tr('Disconnect one of the two.');
   }
   document.getElementById('gpslost').classList.toggle('show', !!s.gpsLost && !two);
+  syncReceiverHold(s, !!s.gpsLost || two);
 }
+// The implement receiver's position can't be used: the host holds AutoSteer and the sections off. Shown with a field
+// open (no work without one), and not under the boxes that say the tractor's own GPS is gone.
+function implHoldWhy(why) {
+  switch (why) {
+    case "no position from it":
+    case "no position from the implement's GPS for 2 s": return tr('No signal from the implement receiver.');
+    case "the implement's receiver is not RTK fixed": return tr('The implement receiver has no RTK fix.');
+    case "a receiver is not RTK fixed": return tr('The implement or the tractor receiver has no RTK fix.');
+    case "the tractor's fix is on old corrections or held since RTK was lost": return tr('The tractor receiver has lost its RTK corrections.');
+    default: return tr('The position of the implement receiver can\'t be used.');
+  }
+}
+function syncReceiverHold(s, covered) {
+  const why = s.receiverHold || '';
+  document.getElementById('implhold').classList.toggle('show', !!why && !!s.fieldData && !covered);
+  if (!why) return;
+  document.getElementById('implhold-why').textContent = implHoldWhy(why);
+  document.getElementById('implhold-tractor').disabled = !iHoldControl;
+}
+document.getElementById('implhold-tractor').addEventListener('click', () => {
+  if (iHoldControl) transport.send('implGps.tractorOnly');
+});
 let toastMsg = '';
 function showToast(msg, ms = 4000) {
   const t = document.getElementById('toast');

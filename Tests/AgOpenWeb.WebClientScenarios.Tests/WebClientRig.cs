@@ -277,6 +277,13 @@ public sealed class WebClientRig : IAsyncDisposable
             sp.GetRequiredService<IGpsPipelineService>(), sp.GetService<ILoggerFactory>()));
         services.AddSingleton<IGpsPipelineService, GpsPipelineService>();
         services.AddSingleton<IMapService, NullMapService>();
+        // The implement's rows kept by job, and the lines made from them (SureTrackFlows), as BackendServices
+        services.AddSingleton<IImplementPoseSource, ToolPositionImplementPoseSource>();
+        services.AddSingleton<IRowSelectionService, RowSelectionService>();
+        services.AddSingleton<ISureTrackRecorderService, SureTrackRecorderService>();
+        services.AddSingleton<ISureTrackGuidanceService, SureTrackGuidanceService>();
+        services.AddSingleton<AgOpenWeb.ViewModels.SureTrack.SureTrackController>();
+        services.AddSingleton(AgOpenWeb.RemoteWiring.BackendServices.JobStrips);
     }
 
     // ------------------------------------------------------------------ the job

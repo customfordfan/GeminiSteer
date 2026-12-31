@@ -158,12 +158,11 @@ window.RemoteTransport = {
             onTramPass = !!u8(); tramEvery = i32();
           }
           // SureTrack rows (from GeminiSteer), read only when the frame has them: the visible finite row paths and
-          // whether an SureTrack source pass is being recorded.
-          let rowPaths = [], isSureTrackRecording = false;
-          if (o + 5 <= dv.byteLength) {
+          // the row set of each entry of the track list.
+          let rowPaths = [];
+          if (o + 4 <= dv.byteLength) {
             const rwc = i32(); rowPaths = new Array(rwc);
             for (let k = 0; k < rwc; k++) rowPaths[k] = pts();
-            isSureTrackRecording = !!u8();
             if (o + 4 <= dv.byteLength) {
               const rsc = i32();
               for (let k = 0; k < rsc; k++) {
@@ -172,27 +171,27 @@ window.RemoteTransport = {
               }
             }
           }
-          // SureTrack cross-width guidance, read only when the frame has it: the active row set, the passes made from
-          // it and the one steered, the passes not steered, the guess-row seams and the field's row sets.
-          let sureTrackActiveRowSetId = '', sureTrackPassCount = 0, sureTrackActivePassNumber = 0;
-          let sureTrackPasses = [], guessRowLines = [], rowSets = [];
+          // SureTrack cross-width guidance, read only when the frame has it: the job in use, the passes made from
+          // it and the one steered, the passes not steered, the guess-row seams and the field's jobs with lines.
+          let sureTrackJob = '', sureTrackPassCount = 0, sureTrackActivePassNumber = 0;
+          let sureTrackPasses = [], guessRowLines = [], sureTrackJobs = [];
           if (o + 4 <= dv.byteLength) {
-            sureTrackActiveRowSetId = str();
+            sureTrackJob = str();
             sureTrackPassCount = i32(); sureTrackActivePassNumber = i32();
             const appc = i32(); sureTrackPasses = new Array(appc);
             for (let k = 0; k < appc; k++) sureTrackPasses[k] = pts();
             const grlc = i32(); guessRowLines = new Array(grlc);
             for (let k = 0; k < grlc; k++) guessRowLines[k] = pts();
-            const rsetc = i32(); rowSets = new Array(rsetc);
-            for (let k = 0; k < rsetc; k++)
-              rowSets[k] = { id: str(), name: str(), rowCount: i32(), sourcePassCount: i32(), spacingMeters: f64() };
+            const jobc = i32(); sureTrackJobs = new Array(jobc);
+            for (let k = 0; k < jobc; k++)
+              sureTrackJobs[k] = { name: str(), workType: str(), lastWorked: str() };
           }
           handlers.onScene && handlers.onScene({
             version, originLat, originLon, fieldName, hasField, boundaries, boundaryInner, boundaryKind, boundaryLow, tracks,
             headland, guidanceLine, toolSections, uTurnPath, nextTrack, flags, imagery, trackList,
             headlandSegs, tramSystems, tramLines, recordedPaths, contourStrips, contourRef, contourLocked,
-            guideLines, toolPass, headlandCanUndo, entryPath, entryOffer, areaSelection, tramPasses, onTramPass, tramEvery, rowPaths, isSureTrackRecording,
-            sureTrackActiveRowSetId, sureTrackPassCount, sureTrackActivePassNumber, sureTrackPasses, guessRowLines, rowSets,
+            guideLines, toolPass, headlandCanUndo, entryPath, entryOffer, areaSelection, tramPasses, onTramPass, tramEvery, rowPaths,
+            sureTrackJob, sureTrackPassCount, sureTrackActivePassNumber, sureTrackPasses, guessRowLines, sureTrackJobs,
           });
           break;
         }
@@ -485,7 +484,7 @@ window.RemoteTransport = {
             const towBetween = !!u8(), antennaBehindHitch = f32();
             if (implementGps) { implementGps.towBetween = towBetween; implementGps.antennaBehindHitch = antennaBehindHitch; }
           }
-          // The sim bar's "Add realistic roll, pitch and side draft" is ticked (phase 7b).
+          // The simulator drives with realistic roll, pitch and side draft (phase 7b).
           const simRealistic = o < dv.byteLength && !!u8();
           // Steering the tractor for the implement (phase 8): null with it off.
           let implementSteer = null;
@@ -531,6 +530,8 @@ window.RemoteTransport = {
             baseDistanceM = f32(); baseIsVirtual = !!u8();
             if (o < dv.byteLength) baseByRadio = !!u8(); // ... and whether the corrections come by radio
           }
+          // Why AutoSteer and the sections are held off without the implement's receiver, '' while they are not (last).
+          const receiverHold = installerLock && o < dv.byteLength ? str() : '';
           handlers.onStatusBar && handlers.onStatusBar({
             fixQuality, fixText, age, sats, isMetric,
             gpsOk, imuOk, autoSteerOk, machineOk, imuIp, autoSteerIp, machineIp,
@@ -545,7 +546,7 @@ window.RemoteTransport = {
             gpsLost, isobus, fieldData, sendCorrectedPosition, scanReplySubnet, ntripSession, simDrivesSteering, sprayer,
             lineTune, onTwoLinks, secondLinks, dataQuality, implementGps, simRealistic, implementSteer,
             controlLoopHz, controlLoopTargetHz, controlLoopWorstMs, controlLoopStalled, installerLock,
-            baseDistanceM, baseIsVirtual, baseByRadio,
+            baseDistanceM, baseIsVirtual, baseByRadio, receiverHold,
           });
           break;
         }

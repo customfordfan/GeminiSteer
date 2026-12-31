@@ -221,7 +221,7 @@ public class Cu166SouthBuiltInSimTests
             {
                 IsRealistic = isRealistic
             };
-            Simulator.ImplementSentence += sentence =>
+            Simulator.ImplementSentence += (sentence, _) =>
             {
                 byte[] bytes = Encoding.ASCII.GetBytes(sentence);
                 if (ImplementGpsSentence.TryParse(bytes, out var fix))

@@ -87,6 +87,39 @@ public class ImplementSectionsControlTickTests
         sections.Received(1).Update(Arg.Any<Vec3>(), Arg.Is<double>(h => Math.Abs(h - 0.03) < 1e-12), Arg.Is(0.0), Arg.Is(3.0));
     }
 
+    // T, 27 Dec 2026: the recording never changes source by itself. With the receiver meant to be followed and not,
+    // the tick has the sections paint nothing; only the operator's own switching it off records without it.
+    [Test]
+    public void With_the_receiver_missing_nothing_is_painted_until_it_is_followed_or_switched_off()
+    {
+        var tool = Substitute.For<IToolPositionService>();
+        var sections = Substitute.For<ISectionControlService>();
+        var estimator = Substitute.For<IPositionEstimator>();
+        estimator.GetLatestSnapshot().Returns(new PoseSnapshot(new Vec2(0, 5), 0, 3, 0, 0, 0));
+        estimator.GetPose(Arg.Any<long>()).Returns(new InterpolatedPose(new Vec2(0, 5), 0, 3, 0));
+        var store = new ConfigurationStore();
+        store.Tool.IsToolRearFixed = false;
+        store.Tool.IsToolTrailing = true;
+        store.Connections.ImplementGpsEnabled = true;
+        var heading = new ImplementSectionHeading(store);
+        var tick = new ControlTick(tool, sections, Substitute.For<IAutoSteerService>(), estimator, heading);
+
+        tick.Run(1); // never come up
+        Assert.That(sections.ImplementPlaceMissing, Is.True);
+
+        heading.Set(0, Environment.TickCount64, followed: true); // followed, dead in line with the model
+        tick.Run(2);
+        Assert.That(sections.ImplementPlaceMissing, Is.False);
+
+        heading.Set(0, Environment.TickCount64); // lost
+        tick.Run(3);
+        Assert.That(sections.ImplementPlaceMissing, Is.True);
+
+        store.Connections.ImplementGpsEnabled = false; // the operator chooses the tractor's set-up
+        tick.Run(4);
+        Assert.That(sections.ImplementPlaceMissing, Is.False);
+    }
+
     // 17 Dec 2026 (T): no gentle move. The turn is the host loop's at once, and the model's at once when it has gone
     // stale (the host loop held up, the tractor's GPS silent).
     [Test]

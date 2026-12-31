@@ -803,14 +803,13 @@ public static class WireCodec
         foreach (var line in tram) WritePts(w, line);
         w.Write((byte)(s.OnTramPass ? 1 : 0));
         w.Write(s.TramEvery);
-        // SureTrack rows (from GeminiSteer), last: the visible finite row paths (i32 count, each its points), whether a
-        // source pass is being recorded (u8), then the row set of each entry of the track list, in its order (i32
+        // SureTrack rows (from GeminiSteer), last: the visible finite row paths (i32 count, each its points),
+        // then the row set of each entry of the track list, in its order (i32
         // count, then str id and str name each; "" for a track in no row set).
         var rows = s.RowPaths;
         w.Write(rows?.Count ?? 0);
         if (rows != null)
             foreach (var line in rows) WritePts(w, line);
-        w.Write((byte)(s.IsSureTrackRecording ? 1 : 0));
         var listed = s.TrackList ?? Array.Empty<TrackInfoDto>();
         w.Write(listed.Count);
         foreach (var ti in listed)
@@ -818,11 +817,11 @@ public static class WireCodec
             WriteStr(w, ti.RowSetId ?? "");
             WriteStr(w, ti.RowSetName ?? "");
         }
-        // SureTrack cross-width guidance: the active row set (str, "" off), the passes made from it (i32) and the one
+        // SureTrack cross-width guidance: the job in use (str, "" off), the passes made from it (i32) and the one
         // steered (i32, 1-based, 0 none), the passes not steered (i32 count, each its points), the guess-row seams
-        // (the same), then the row sets of the field (i32 count; str id, str name, i32 rows, i32 source passes,
-        // f64 spacing each).
-        WriteStr(w, s.SureTrackActiveRowSetId ?? "");
+        // (the same), then the field's jobs lines can be made from (i32 count; str name, str work type, str day last
+        // worked each).
+        WriteStr(w, s.SureTrackJob);
         w.Write(s.SureTrackPassCount);
         w.Write(s.SureTrackActivePassNumber);
         var apPasses = s.SureTrackPasses ?? Array.Empty<IReadOnlyList<Vec2Dto>>();
@@ -831,15 +830,13 @@ public static class WireCodec
         var guess = s.GuessRowLines ?? Array.Empty<IReadOnlyList<Vec2Dto>>();
         w.Write(guess.Count);
         foreach (var line in guess) WritePts(w, line);
-        var sets = s.RowSets ?? Array.Empty<RowSetSummaryDto>();
-        w.Write(sets.Count);
-        foreach (var rs in sets)
+        var jobs = s.SureTrackJobs ?? Array.Empty<SureTrackJobDto>();
+        w.Write(jobs.Count);
+        foreach (var job in jobs)
         {
-            WriteStr(w, rs.Id);
-            WriteStr(w, rs.Name);
-            w.Write(rs.RowCount);
-            w.Write(rs.SourcePassCount);
-            w.Write(rs.SpacingMeters);
+            WriteStr(w, job.TaskName);
+            WriteStr(w, job.WorkType);
+            WriteStr(w, job.LastWorked);
         }
 
         return ms.ToArray();
@@ -1317,7 +1314,7 @@ public static class WireCodec
         // (Network IO; 0 and 0 with the implement GPS off).
         w.Write((byte)(ig is { TowBetween: true } ? 1 : 0));
         w.Write((float)(ig?.AntennaBehindHitch ?? 0));
-        // u8: the sim bar's "Add realistic roll, pitch and side draft" is ticked (phase 7b).
+        // u8: the simulator drives with realistic roll, pitch and side draft (phase 7b).
         w.Write((byte)(s.SimRealistic ? 1 : 0));
         // Steering the tractor for the implement (phase 8): u8 there; then u8 flags, str why not, f32 the error now,
         // f32 the error predicted, f32 the plan's share, f32 the map's trust, f32 the gain learned, f32 the plan's ms,
@@ -1371,6 +1368,8 @@ public static class WireCodec
         w.Write((float)(s.BaseDistance?.Metres ?? double.NaN));
         w.Write((byte)(s.BaseDistance is { IsVirtual: true } ? 1 : 0));
         w.Write((byte)(s.BaseDistance is { ByRadio: true } ? 1 : 0));
+        // str: why work is held off without the implement's receiver, "" while it is not (the frame's tail, last).
+        WriteStr(w, s.ReceiverHold ?? "");
         return ms.ToArray();
     }
 

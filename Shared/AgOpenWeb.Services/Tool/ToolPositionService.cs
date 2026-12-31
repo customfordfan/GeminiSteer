@@ -24,7 +24,8 @@ internal readonly record struct ToolPositionSnapshot(
     Vec3 HitchPosition,
     bool IsToolPositionReady,
     bool HasPosition,
-    int Rig);
+    int Rig,
+    Vec3 Pivot);
 
 /// <summary>
 /// Calculates tool/implement position relative to vehicle pivot point.
@@ -115,7 +116,7 @@ public class ToolPositionService : IToolPositionService
         get
         {
             var s = Read();
-            return new ToolPose(s.ToolPosition, s.ToolHeading, s.HasPosition) { Rig = s.Rig };
+            return new ToolPose(s.ToolPosition, s.ToolHeading, s.HasPosition) { Rig = s.Rig, Pivot = s.Pivot };
         }
     }
     public Vec3 HitchPosition => Read().HitchPosition;
@@ -135,7 +136,7 @@ public class ToolPositionService : IToolPositionService
 
     /// <summary>Caller holds _writeLock (the one writer at a time the seqlock needs). <paramref name="rig"/> is
     /// <see cref="RigStamp"/> of the update.</summary>
-    private void PublishSnapshot(int rig)
+    private void PublishSnapshot(int rig, Vec3 vehiclePivot, double vehicleHeading)
     {
         Interlocked.Increment(ref _version);   // odd: being written
         _snapshot = new ToolPositionSnapshot(
@@ -143,7 +144,8 @@ public class ToolPositionService : IToolPositionService
             _tankPosition, _hitchPosition,
             _startCounter >= STARTUP_FRAMES,
             HasPosition: true,
-            rig);
+            rig,
+            new Vec3(vehiclePivot.Easting, vehiclePivot.Northing, vehicleHeading));
         Interlocked.Increment(ref _version);   // even: done
     }
 
@@ -177,7 +179,7 @@ public class ToolPositionService : IToolPositionService
             // as AgOpenGPS's section positions do), so this is the tool's point on the
             // tractor's line. Shifting it as well painted the coverage at twice the offset (#446).
 
-            PublishSnapshot(RigStamp(rigBefore, vehicle, tool));
+            PublishSnapshot(RigStamp(rigBefore, vehicle, tool), vehiclePivot, vehicleHeading);
         }
     }
 
@@ -475,7 +477,7 @@ public class ToolPositionService : IToolPositionService
                 SnapToolBehindVehicle(vehicleHeading, tool);
             }
 
-            PublishSnapshot(RigStamp(rigBefore, vehicle, tool));
+            PublishSnapshot(RigStamp(rigBefore, vehicle, tool), vehiclePivot, vehicleHeading);
         }
     }
 }

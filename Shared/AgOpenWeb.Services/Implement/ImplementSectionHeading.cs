@@ -45,7 +45,8 @@ public sealed class ImplementSectionHeading
 
     // Tool: the tool profile in use when it was set; null for none, which is the model's place for any profile.
     // Forgotten: how many Forgets came before it was set (the tick measures no way from a pin taken before one).
-    private sealed record Turn(double DiffRad, long SetMs, int Generation, string? Tool, int Forgotten);
+    // Followed: the implement's own receiver is measuring it, so the turn is a measure (even one of 0), not the model.
+    private sealed record Turn(double DiffRad, long SetMs, int Generation, string? Tool, int Forgotten, bool Followed = false);
 
     private const int OtherToolGeneration = int.MinValue;
 
@@ -59,7 +60,8 @@ public sealed class ImplementSectionHeading
 
     // the control tick's own
     private double _placedRad;
-    private long _placedBits;   // _placedRad as the tick last placed, for the screens (written whole, read on any thread)
+    // _placedRad as the tick last placed, NaN where no receiver was followed (written whole, read on any thread)
+    private long _placedBits = BitConverter.DoubleToInt64Bits(double.NaN);
     private int _placedGeneration = -1;
 
     /// <param name="store">The configuration, for the tool profile in use (none: a turn is placed whatever the profile,
@@ -76,12 +78,13 @@ public sealed class ImplementSectionHeading
     /// another profile in use by then it puts the sections on the model's place at once, as for a turn. A 0 for no
     /// profile let the last implement's turn be eased out on the next one until the host loop had looked (Sourcery on
     /// fork #654).</remarks>
-    public void Set(double diffRad, long nowMs)
+    public void Set(double diffRad, long nowMs, bool? followed = null)
     {
         string tool = _store?.ActiveToolProfileName ?? "";
-        if (double.IsFinite(diffRad) && diffRad != 0)
+        if (!double.IsFinite(diffRad)) diffRad = 0;
+        if (followed ?? diffRad != 0)
         {
-            _turn = new Turn(diffRad, nowMs, _generation, tool, _forgotten);
+            _turn = new Turn(diffRad, nowMs, _generation, tool, _forgotten, Followed: true);
             _turnedSinceForget = true;
             return;
         }
@@ -112,7 +115,26 @@ public sealed class ImplementSectionHeading
 
     /// <summary>The turn the control tick placed the sections by at its last tick (radians, + clockwise; 0 the model's):
     /// what the screens show once the host loop's view is stale. Any thread; no allocation.</summary>
-    public double PlacedRad => BitConverter.Int64BitsToDouble(System.Threading.Volatile.Read(ref _placedBits));
+    public double PlacedRad => ReceiverTurnRad ?? 0;
+
+    /// <summary>The turn the control tick placed the sections by at its last tick while the implement's own receiver was
+    /// followed (0 for one measured in line with the model); null with none followed: the model's place. Any thread; no
+    /// allocation.</summary>
+    public double? ReceiverTurnRad
+    {
+        get
+        {
+            double placed = BitConverter.Int64BitsToDouble(System.Threading.Volatile.Read(ref _placedBits));
+            return double.IsNaN(placed) ? null : placed;
+        }
+    }
+
+    /// <summary>Implement GPS is on for a trailed tool, so the implement's receiver is what says where it is, and the
+    /// tick is not following it (not heard, not RTK fixed, or never come up). Nothing is recorded then: the recording
+    /// never changes source by itself (T). The operator switches Implement GPS off to record from the tractor. Any
+    /// thread; no allocation.</summary>
+    public bool ReceiverMissing => _store is { } store && store.Connections.ImplementGpsEnabled
+        && RigGeometry.Mount(store.Tool) == ToolMount.Trailing && ReceiverTurnRad == null;
 
     /// <summary>The turn the host loop asks for at <paramref name="nowMs"/> (radians, + clockwise); 0 with none, or with
     /// one older than <see cref="StaleMs"/>. Any thread; no allocation.</summary>
@@ -134,6 +156,7 @@ public sealed class ImplementSectionHeading
     {
         var t = _turn;   // one read: the turn and the Forget it was set after, together
         double target;
+        bool followed = false;
         int generation;
         // a turn set for another tool profile than the one in use, or a tool in use that is not trailed (the profile's own
         // type changed in place, before the host loop has seen it: Sourcery on fork #654): the model's place at once
@@ -147,6 +170,7 @@ public sealed class ImplementSectionHeading
         else
         {
             target = Asked(t, nowMs);
+            followed = t is { Followed: true } && nowMs - t.SetMs >= 0 && nowMs - t.SetMs <= StaleMs;
             generation = t?.Generation ?? -1;
         }
         if (generation != _placedGeneration)
@@ -156,7 +180,7 @@ public sealed class ImplementSectionHeading
         }
         _placedRad = target;
         if (Math.Abs(_placedRad) < 1e-12) _placedRad = 0;
-        System.Threading.Volatile.Write(ref _placedBits, BitConverter.DoubleToInt64Bits(_placedRad));
+        System.Threading.Volatile.Write(ref _placedBits, BitConverter.DoubleToInt64Bits(followed ? _placedRad : double.NaN));
         if (_placedRad == 0) return (toolPosition, toolHeading);
         var (e, n, h) = ImplementSectionPlacement.TurnAboutPin(pin.Easting, pin.Northing,
             toolPosition.Easting, toolPosition.Northing, toolHeading, _placedRad);

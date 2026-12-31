@@ -467,7 +467,7 @@ const transport = RemoteTransport.create({
     applyFieldCardLook(); // how solid the field card's background is (fork only, js/overlays.js)
     BarButtons.onConfig(c); // the buttons hidden on the Bar Buttons page (fork only, js/bar-buttons.js)
     MachinePictures.onConfig(c); // the machine pictures users imported (fork only, js/machine-pictures.js)
-    if (typeof renderRowCaptureControls === 'function') renderRowCaptureControls(); // SureTrack row capture controls (js/tracks.js)
+    if (typeof renderSureTrackControls === 'function') renderSureTrackControls(); // js/tracks.js
   },
   onProfiles(p) { profiles = p; profilesDirty = true; },
   onNtripProfiles(p) { ntripProfiles = p; ntripDirty = true; },

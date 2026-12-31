@@ -29,12 +29,18 @@ public interface IRowSelectionService
     /// <paramref name="maxHeadingDiffDegrees"/> of <paramref name="headingRadians"/> (either direction).
     /// Returns null if no qualifying row is found.
     /// </summary>
+    /// <param name="lookAheadMeters">How far ahead of the pivot to look, the way the tractor faces; 0 looks where the
+    /// pivot is. With a look ahead, a row's distance is the nearer of two: from the point ahead to the row, and, where
+    /// the row runs beside the pivot, how far beside it the tractor will be after driving that far on at its angle to
+    /// it. So a row turned towards is found before the tractor is there, and one driven along keeps its place round a
+    /// bend and to its end.</param>
     RowCaptureResult? FindNearestRow(
         IReadOnlyList<TrackModel> tracks,
         Vec2 pivot,
         double headingRadians,
         double maxCaptureDistanceMeters,
-        double maxHeadingDiffDegrees);
+        double maxHeadingDiffDegrees,
+        double lookAheadMeters = 0);
 
     /// <summary>Clear the cached spatial index (call on field close or track list mutation).</summary>
     void Invalidate();

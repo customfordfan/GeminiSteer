@@ -5,18 +5,21 @@
 namespace AgOpenWeb.Services.Interfaces;
 
 /// <summary>
-/// Implement working-point pose in field-local coordinates (metres, heading radians clockwise from North).
+/// The place a strip is recorded from, in field-local coordinates (metres, heading radians clockwise from North): the
+/// implement's working point as its own receiver measures it, or with <paramref name="FromTractor"/> the tractor's pivot.
 /// </summary>
 public readonly record struct ImplementPose(
     double Easting,
     double Northing,
     double HeadingRadians,
-    bool IsReady);
+    bool IsReady,
+    bool FromTractor = false,
+    bool SourceLost = false);
 
 /// <summary>
 /// Decoupled read-only source of the current implement pose for SureTrack source-pass recording.
-/// Defaults to <see cref="IToolPositionService"/> (Torriem trailing kinematics), turned to where the implement's own GPS
-/// receiver puts it while that is followed.
+/// The implement's own GPS receiver's place while that is followed, else the tractor's own, as contour strips were
+/// recorded: never a place calculated for the implement.
 /// </summary>
 public interface IImplementPoseSource
 {

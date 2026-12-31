@@ -340,6 +340,8 @@
       </svg>
     </button>
   </div>
+  <!-- Folds the left bar away on a screen smaller than the app is laid out for (js/bar-folds.js). -->
+  <button id="fold-left" class="bar-fold" data-fold="left"></button>
   <!-- Screen & Alerts — non-modal flyout; display, units, alerts and the card layout
        (config.set|…). -->
   <div id="screenalerts" class="ln-panel sa-panel">
@@ -2331,6 +2333,7 @@
     <button id="rn-steer" class="rn-btn"><img id="rn-steer-i" class="rn-ic" alt="AutoSteer"></button>
     <div id="rn-readonly"></div>
   </div>
+  <button id="fold-right" class="bar-fold" data-fold="right" hidden></button>
   <!-- Lower-right: roll gauge (SVG) + camera pad (folded to − and + with Fork Extras › cameraPad, fork only). -->
   <div id="lowerright">
     <svg id="rollgauge" width="200" height="80" viewBox="0 0 200 80">
@@ -2383,14 +2386,9 @@
       <button id="sim-steerreset" class="sim-btn" data-cmd="sim.steerReset" title="Reset steering to 0">&gt;0&lt;</button>
       <span class="sim-sep"></span>
       <button id="sim-speeddown" class="sim-btn" data-cmd="sim.speedDown" title="Slower (−0.5 km/h)">▼</button>
-      <span id="sim-speedval" class="sim-speed" translate="no">0.0 km/h</span>
       <button id="sim-speedup" class="sim-btn" data-cmd="sim.speedUp" title="Faster (+0.5 km/h)">▲</button>
       <button id="sim-stop" class="sim-btn sim-stopbtn" data-cmd="sim.stop" title="Stop">Stop</button>
       <button id="sim-10x" class="sim-toggle" data-cmd="sim.toggle10x" title="10× time: the simulation runs ten times faster, at the speed shown">10x</button>
-      <!-- Realistic roll, pitch and side draft (phase 7b of the passive implement steering plan): the ground
-           rolls and pitches, the tyres slip and the implement is pulled to one side, as on an ordinary field.
-           One tick box, nothing to set; off at every start. -->
-      <label id="sim-real" class="sim-real" title="The ground rolls and pitches, the tyres slip and the implement is pulled to one side, as on an ordinary field"><input type="checkbox"><span>Add realistic roll, pitch and side draft</span></label>
       <!-- Bench test: on, AutoSteer on the simulator makes the steer module steer. Off (the
            default), the module is never asked to steer on the simulator. Shown only with the
            simulator on and a steer module answering; asked before it goes on. -->
@@ -2465,6 +2463,7 @@
           <input id="bn-snapdist" class="cfg-num" data-unit="cm" data-key="autosteer.nudgeDistance" type="number" step="1" min="1">
         </div>
       </div>
+      <button id="fold-bottom" class="bar-fold" data-fold="bottom"></button>
       <div class="bn-bar">
         <button class="bn-btn bn-abdep" id="bn-skipcycle" data-bb="skipRows" data-cmd="youturn.skipCycle" data-t2 title="U-Turn skip rows (tap to cycle 0–9)"><span id="bn-skipnum">0</span></button>
         <button class="bn-btn bn-abdep" id="bn-skiptoggle" data-bb="skipMode" data-cmd="youturn.skipToggle" data-t2 title="U-Turn skip mode: normal / alternative / skip worked tracks"><img class="bn-ic" id="bn-skip-ic" alt="Skip"></button>
@@ -2607,6 +2606,9 @@
   <div id="linklost"><div class="gl-title">No connection to AgOpenWeb</div><div class="gl-body">This screen is out of date. Reconnecting…<br>If it had control, AutoSteer and the sections were turned off.</div></div>
   <div id="gpslost"><div class="gl-title">GPS data lost</div><div class="gl-body">Reconnect the GPS module, or start the simulator.<br>Autosteer and sections are off.</div></div>
   <div id="twolinks"><div class="gl-title">Connected to the modules twice</div><div class="gl-body"><span id="twolinks-who" translate="no"></span><br><span id="twolinks-fix" translate="no"></span><br>Autosteer and sections are off until then.</div></div>
+  <!-- The implement receiver's position can't be used: the host holds AutoSteer and the sections off until it is back
+       or the operator chooses the tractor only. -->
+  <div id="implhold"><div class="gl-title">Implement receiver problem</div><div class="gl-body"><span id="implhold-why"></span><br>AutoSteer and sections stay off until it is fixed, or you switch to tractor only.</div><button type="button" id="implhold-tractor">Use tractor only</button></div>
   <div id="hwmsg"></div>
   <div id="osk" hidden></div>
   <div id="dialoghost">
@@ -2757,16 +2759,22 @@
         <span class="trk-sep"></span>
         <button class="trk-tool" id="trk-import" title="Import tracks from another field"><img src="/icons/FileOpen.png" alt="Import"></button>
         <button class="trk-tool" id="trk-recpaths" data-t2 title="Toggle recorded-path display"><img src="/icons/RecPath.png" alt="Rec paths"></button>
+        <button class="trk-tool" id="trk-suretrack" title="SureTrack lines"><svg viewBox="0 0 26 26" width="28" height="28" aria-hidden="true"><path d="M4 25V2M9 25V2M17 25V2M22 25V2" stroke="#2f9e44" stroke-width="2.6" stroke-dasharray="3.4 1.6" fill="none"/><path d="M13 25V6" stroke="#0284c7" stroke-width="2.4"/><path d="M13 1l4 6.5H9z" fill="#0284c7"/></svg></button>
       </div>
       <div class="trk-head"><span>Track</span><span>Type</span><span>Active</span></div>
       <div id="trk-list" class="trk-list"></div>
-      <div class="trk-apbar" id="trk-apbar" style="color:var(--text);display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 4px;border-top:1px solid rgba(255,255,255,0.12);font-size:12px;">
-        <button class="dlg-btn" id="trk-ap-toggle" data-t2 style="padding:4px 10px;font-size:12px;" title="Record all planter/implement rows automatically while sections are active">Record SureTrack</button>
-      </div>
-      <div class="trk-apgbar" id="trk-apgbar" style="color:var(--text);display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 4px;border-top:1px solid rgba(255,255,255,0.12);font-size:12px;">
-        <button class="dlg-btn" id="trk-apg-toggle" data-t2 style="padding:4px 10px;font-size:12px;" title="Steer on the closest recorded SureTrack line, centred for the current implement">Guide SureTrack</button>
-      </div>
       <div class="dlg-buttons"><button id="dlg-tracks-close" class="dlg-btn dlg-cancel">Close</button></div>
+    </div>
+    <!-- The jobs SureTrack lines can be made from (js/tracks.js). -->
+    <div id="dlg-suretrack" class="dlg-card dlg-wide">
+      <div class="dlg-title">SureTrack Lines</div>
+      <div class="dlg-msg" id="st-msg"></div>
+      <div id="st-jobs" class="st-jobs"></div>
+      <div class="dlg-buttons">
+        <button id="st-back" class="dlg-btn dlg-cancel">AB Lines</button>
+        <button id="st-stop" class="dlg-btn" data-t2>Stop SureTrack Lines</button>
+        <button id="st-close" class="dlg-btn dlg-cancel">Close</button>
+      </div>
     </div>
     <!-- Flag list — colour/rename/locate/delete. -->
     <div id="dlg-flags" class="dlg-card dlg-wide">
@@ -2836,6 +2844,8 @@
   <script src="/js/wizards.js"></script>
   <script src="/js/control.js"></script>
   <script src="/js/projection.js"></script>
+  <script src="/js/bar-scroll.js"></script>
+  <script src="/js/bar-folds.js"></script>
   <script src="/js/overlays.js"></script>
   <script src="/js/xte-filter.js"></script>
   <script src="/js/hud-tools.js"></script>

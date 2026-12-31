@@ -41,6 +41,31 @@ public class SectionBarMinimizeTests
             Is.GreaterThanOrEqualTo(Px(css, "#sectionbar .sec-handle {", "width") + 4), "clear of the section buttons");
     }
 
+    [Test]
+    public void The_section_buttons_squeeze_to_fit_an_upright_screen()
+    {
+        var css = Read("css", "map-hud.css");
+        Assert.That(css, Does.Contain("max-width: calc(100 * var(--vw) - var(--win-sal) - var(--win-sar))"));
+        Assert.That(css, Does.Contain("width: 46px; min-width: 0; flex-shrink: 1;"));
+    }
+
+    [Test]
+    public void Folded_the_stack_closes_up_and_the_android_left_bar_keeps_to_the_screens_edge()
+    {
+        var css = Read("css", "map-hud.css");
+        Assert.That(css, Does.Contain("#bottomstack:has(#sectionbar.minimized) { gap: 0; }"));
+        var nav = Read("css", "panels.css");
+        Assert.That(nav, Does.Contain("html.android-app { --nav-l: var(--map-l); }").And.Contain("left: var(--nav-l, var(--sal));"));
+        Assert.That(Read("js", "overlays.js"), Does.Contain("classList.toggle('android-app', inAndroidApp)"));
+    }
+
+    [Test]
+    public void The_bottom_bar_and_both_side_bars_scroll_under_a_finger()
+    {
+        Assert.That(Read("css", "map-hud.css"), Does.Contain("overflow-x: auto; overflow-y: hidden;").And.Contain("touch-action: pan-x;"));
+        Assert.That(Read("css", "panels.css"), Does.Contain("#leftnav, #rightnav { touch-action: pan-y;"));
+    }
+
     private static int Px(string css, string rule, string property)
     {
         int at = css.IndexOf(rule, StringComparison.Ordinal);
